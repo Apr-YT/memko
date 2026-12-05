@@ -65,25 +65,39 @@ itest + stealth 覆盖。
 `pte_mkwrite` 开始读 `vm_page_prot` / `vm_ops`，就不是清零能解决的，得传真实 vma。
 届时是编译期报错，不是静默错，能及时发现。
 
-## P0 · 死代码与孤立组件（3,300 行 / 953 KB，删了零损失）
+## ✅ 已清理 · 死代码与孤立组件（2026-12-06 执行，-2,833 行）
 
-判据只有两条：不产生能力，或让别的工作变慢（搜不到、读错、改漏）。
+判据只有两条：不产生能力，或让别的工作变慢（搜不到、读错、改漏）。六项里五项执行，
+一项判断有误撤回。
 
-| 项 | 规模 | 处置 |
+| 项 | 规模 | 结果 |
 |---|---|---|
-| `ko/upstream/` | 953 KB / 142 文件 | 压成 `ko/upstream.tar.gz` 或移出仓库。不参与构建，但污染 grep |
-| `proc_maps.h` 前 20 份拷贝 | 2,779 行 | 留 3–4 个近期版本，其余删；删前确认没有老设备在用 |
-| `anon_ring.h` + `CONFIG_ANON_RING` | 340 行 | 已实测 `err -2`（`kthread_use_mm` 不在 KMI）。要么三个月内换实现，要么删 |
-| `server/proxy-server.cpp` + 2 个 bat | 60 行 | 与主链路无关，删 |
-| `test.h` | 138 行 | 被 `rw_driver.h` include 进生产，内容基本是注释掉的调试函数。删 include，函数留档到 docs |
-| `exports/`、`annotations.json` | 空目录 / 25 B | 删 |
+| `ko/upstream/` | 953 KB / 148 文件 | ✅ 压成 `ko/upstream.tar.gz`（117 KB），原目录删除 |
+| `proc_maps.h` 前 19 份拷贝 | 2,635 行 | ✅ 归档到 `ko/legacy/proc_maps_versions_3.10-6.1.h.gz`，主文件 2,925 → 290 行 |
+| `server/proxy-server.cpp` + 2 个 bat | 60 行 | ✅ 删除（`NAMING.md` B1 早有计划） |
+| `test.h` | 138 行 × 2 | ✅ 删除，`rw_driver.h:24` 的 include 一并去掉 |
+| `exports/`、`annotations.json` | 空目录 / 25 B | ✅ 删除（均未被 git 跟踪，属本地残留） |
+| `anon_ring.h` + `CONFIG_ANON_RING` | 340 行 | ❌ **撤回，不是死代码** |
 
-`ko/upstream` 是最大的一笔，但性质是**认知负担**不是代码负担：每次搜
-`get_proc_maps_list` 命中两份，每次改驱动先要判断哪份是活的。这类负担在长期维护里
-比体积更贵。
+### 为什么 `anon_ring.h` 不能删
 
-`proc_maps.h` 那 20 份已经出现修复分歧：6.12 那份在 `:2874` 修了 `snprintf` 源目标
-重叠（`-Wrestrict`），另外 20 份同样的写法没修——不在活跃分支上没人看。
+原判断"340 行死代码"错了。它在**无条件 include 链**上：
+`rw_driver.h:38` → `anon_channel.h:92` → `anon_ring.h`。`CONFIG_ANON_RING` 只包住
+`:71–324` 的实现体，`:325` 的 `#else` 是空桩，而 `anon_channel.h:165` 无条件调用
+`anon_ring_set_dispatcher()`。删文件 = 编译失败，删 `#else` 空桩 = 符号未定义。
+
+真正死的是 `#ifdef` 里面那 254 行——但它有对照价值（`kthread_use_mm` 的用法、
+控制环布局），删了要重做就从零写。**保留，不再列为负担。**
+
+### 两条验证证据
+
+删 `test.h` 与删 `proc_maps.h` 19 份拷贝后，`rw-driver.ko` 的 sha 均为
+`9ff11da86198b7ca`，与改前**逐字节相同**。两者都不在 6.12 的预处理路径上，
+产物不变是预期结果；若变了，说明删到了活跃代码。
+
+`proc_maps.h` 那 19 份存在修复分歧：6.12 那份在归档前修了 `snprintf` 源目标重叠
+（`-Wrestrict`），另外 19 份同样的写法没修——不在活跃分支上没人看。这是"每份拷贝
+各自演化"的典型后果，也是把它们收成一份的理由。
 
 ## P1 · 驱动读路径合并连续物理页
 

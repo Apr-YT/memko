@@ -58,6 +58,10 @@
 AFEI_CHANGES.md、7 个示例工程），目录名已不含项目名。`docs/archive/` 的两个文件名不动
 ——那是历史留档，改名反而丢了对照价值。
 
+**2026-12-06 起目录已归档为 `ko/upstream.tar.gz`**（953 KB → 117 KB，148 文件）。它不进
+构建、不比对，唯一作用是反汇编对照，而目录形态会让每次 `grep` 都多命中一份同名函数。
+解压即还原：`tar -xzf ko/upstream.tar.gz -C ko`。
+
 ### A3. UI 放在工具脚本目录里
 
 `tools/memko-ui/` 2,538 行、两个文件，是产品组件（AI 与人的共享操作界面），却和 20 个一次性
@@ -85,7 +89,8 @@ AFEI_CHANGES.md、7 个示例工程），目录名已不含项目名。`docs/arc
 （104 个文件、628K）/ `testMemSearch` / `testHwBp` / `testHwBpClient` / `testHwBpServer`。
 这些都不参与 `rw-driver.ko` / `brk-driver.ko` 的构建。
 
-**落地情况**：全部移到 `ko/upstream/`，与 `ko/rw-driver`（23 文件）/ `ko/brk-driver`（17 文件）
+**落地情况**：全部移到 `ko/upstream/`（2026-12-06 归档为 `ko/upstream.tar.gz`），与
+`ko/rw-driver`（23 文件）/ `ko/brk-driver`（17 文件）
 分开。副作用是 `check_ko_src_sync.py` 改为只比那两个目录，文件数从 182 降到 40
 ——不再把示例程序的改动当成源码漂移。
 
@@ -550,7 +555,7 @@ Makefile 指回仓库路径，那会把构建机绝对路径写进 `.ko` 的 `.r
 |---|---|---|
 | `ko/rwProcMem33/rwProcMem33Module/rw_driver/` | `ko/rw-driver/` | 23 文件 |
 | `ko/rwProcMem33/hwBreakpointProcModule/brk_driver/` | `ko/brk-driver/` | 17 文件 |
-| `ko/rwProcMem33/{docs-afei,tools,README.md,AFEI_CHANGES.md}` + 7 个示例工程 | `ko/upstream/` | 148 文件，不构建不比对 |
+| `ko/rwProcMem33/{docs-afei,tools,README.md,AFEI_CHANGES.md}` + 7 个示例工程 | `ko/upstream.tar.gz`（原 `ko/upstream/`） | 148 文件 / 953 KB，已归档，不构建不比对 |
 | — | `ko/common/` | **没建**，见 D16 |
 
 同步了 5 个脚本：`build_ko.sh`（`mksrc`）、`check_ko_shared.py`（`BASE_REL` + 3 对相对路径）、
@@ -609,7 +614,7 @@ D9（63 个工具名统一，新旧名并存一个周期）、C1（`GHOST` → `
 - `scripts/check_stealth.sh` 的 `rwproc33|rwNova` 模式：它就是要查出旧符号残留，
   改成新名等于把检测面让出去。
 - `scripts/install_ko.sh` 的 `rwNova33*` 兼容分支：设备上可能还留着上一版 KO。
-- `docs/archive/`、`ko/upstream/`、`docs/research/`：历史留档与上游原样。
+- `docs/archive/`、`ko/upstream.tar.gz`、`docs/research/`：历史留档与上游原样。
 - `build/rwProcMem33/` 及各脚本里的 `rwProcMem33Module/rw_driver`：上游克隆的目录形状
   由上游决定，`PAIRS` 表负责与快照配对（见 D16 的同类论证）。
 

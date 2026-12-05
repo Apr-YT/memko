@@ -10,18 +10,18 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（30,351 行，不含测试与第三方）
+## 2. 进程边界与代码量（27,517 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 14 | 4,214 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,154 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
 | 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 11,009 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 255 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 40 | 12,335 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,561 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧 12,335 行里 `proc_maps.h`（2,925）与 `brk_driver.c`（1,471）占大头。
+内核侧 9,561 行里 `proc_maps.h`（2,925）与 `brk_driver.c`（1,471）占大头。
 
 ## 3. 通信链路
 
@@ -46,7 +46,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（14 文件 / 4,214 行）
+### PC 侧 `server/`（13 文件 / 4,154 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
@@ -58,7 +58,6 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `shared_ctx.h` | 177 | UI ↔ AI 共享上下文的文件通道（header-only） |
 | `mcp/protocol.cpp` | 157 | JSON-RPC 分层、错误码、batch |
 | `net_guard.h` | 133 | 监听地址白名单（header-only，可单测） |
-| `proxy-server.cpp` | 60 | 独立代理进程，与主链路无关 |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
 ### 设备侧 `agentd/`（32 文件 / 11,009 行）
@@ -90,7 +89,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（40 文件 / 12,335 行）
+### 内核侧 `ko/`（39 文件 / 9,561 行）
 
 下表只列主要文件，全量文件数与行数以 §2 为准。
 
@@ -98,7 +97,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 |---|---|---:|---|
 | `rw_driver/` | `rw_driver.c` | 875 | 命令分发、页表遍历读物理内存 |
 | | `memko_touch.c` | 284 | 复用真实触屏 input_dev 注入触摸事件 |
-| | `proc_maps.h` | 2925 | VMA 遍历、`vm_file` 偏移自适应、maps 输出 |
+| | `proc_maps.h` | 290 | VMA 遍历（单一实现）、maps 输出；19 份历史版本已归档到 `ko/legacy/` |
 | | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` | 686 | 隐蔽性（`kallsyms_lookup_api.h` 只在 brk 侧） |
