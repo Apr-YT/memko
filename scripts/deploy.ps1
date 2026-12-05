@@ -70,8 +70,21 @@ function Adb-Cmd {
     if ($LASTEXITCODE -ne 0) { throw "adb 失败: $($AdbArgs -join ' ')" }
 }
 
-Write-Host "== GG-MCP 部署（KO）==" -ForegroundColor Cyan
+# gzip 压缩（.NET 自带 GZipStream，不依赖系统 gzip/WSL）。
+# 用途：推送到设备的模块只以 *.ko.gz 形态存在，设备侧现解现加载、用完即删。
+# 不写 mtime、不写原文件名 —— 同一份 .ko 每次压出来的字节一致，便于对账。
+function Compress-ToGz([string]$Src, [string]$Dst) {
+    $in = [System.IO.File]::OpenRead($Src)
+    try {
+        $out = [System.IO.File]::Create($Dst)
+        try {
+            $gz = New-Object System.IO.Compression.GZipStream($out, [System.IO.Compression.CompressionLevel]::Optimal)
+            try { $in.CopyTo($gz) } finally { $gz.Dispose() }
+        } finally { $out.Dispose() }
+    } finally { $in.Dispose() }
+}
 
+Write-Host "== GG-MCP 部署（KO）==" -ForegroundColor Cyan
 # 0) 设备检查（多设备且无 -Serial 时拒绝，避免误操作）
 # PS 5.1 会把 native 命令的 stderr（adb daemon 启动提示等）包装成终止性错误，
 # 且 2>$null 也拦不住 —— 暂时降级为 Continue，这段结束后立刻恢复 Stop。
@@ -250,12 +263,24 @@ if (-not $SkipKo) {
         }
         Adb-Sh "rm -rf $TmpDir/ko" | Out-Null
         Adb-Sh "mkdir -p $TmpDir/ko" | Out-Null
-        # 按 staging 目录推送，而不是按 $koFiles：自编译的 brk-driver 是后补进
+        # 推送的不是 .ko 本身，是 gzip 后的 *.ko.gz —— 设备上任何时刻不存明文模块。
+        # 加载脚本（install_ko.sh / ko-boot.sh）现解到私有暂存目录、insmod、立即删。
+        # 压缩在这里做（.NET GZipStream，无外部依赖、不写 mtime），产物可复现。
+        $gzStage = "$Stage\ko_gz"
+        if (Test-Path $gzStage) { Remove-Item $gzStage -Recurse -Force }
+        New-Item -ItemType Directory -Force -Path $gzStage | Out-Null
+        # 按 staging 目录遍历，而不是按 $koFiles：自编译的 brk-driver 是后补进
         # staging 的，不在 $koFiles 里。原实现靠"自编译版与 prebuilt 同名覆盖"
         # 蹭到推送，改名后这个便宜没了 —— 只遍历 $koFiles 会把 brk-driver 漏掉，
         # 部署完设备上就没有硬件断点模块（甚至一个 hwbp 都没有）。
         $stageKos = Get-ChildItem "$Stage\ko" -Filter *.ko -ErrorAction SilentlyContinue
-        foreach ($f in $stageKos) { Adb-Cmd "push" $f.FullName "$TmpDir/ko/" }
+        foreach ($f in $stageKos) {
+            $dst = Join-Path $gzStage ($f.Name + ".gz")
+            Compress-ToGz $f.FullName $dst
+        }
+        $gzFiles = Get-ChildItem $gzStage -Filter *.gz -ErrorAction SilentlyContinue
+        foreach ($f in $gzFiles) { Adb-Cmd "push" $f.FullName "$TmpDir/ko/" }
+        Write-Host ("  已压缩推送 {0} 个模块包（.ko.gz，设备上无明文 .ko）" -f @($gzFiles).Count) -ForegroundColor DarkGray
         # 覆盖前先把设备上现有的 .ko 归档到 ko_rollback/<时间戳>/。
         # 为什么必须有：hide_by_default 的模块 rmmod 不可用，ko 装错只能靠
         # 手工回滚文件再重启；没有归档就得重新从 build/ 里翻对应版本，
@@ -263,21 +288,24 @@ if (-not $SkipKo) {
         # 归档放在 rm 之前 —— rm 之后就只剩新文件了。
         $stamp = Get-Date -Format 'yyyyMMdd_HHmm'
         $rbDir = "$DevDir/ko_rollback/$stamp"
-        Adb-Sh "su -c ""mkdir -p $rbDir && cp $DevDir/ko/*.ko $rbDir/ 2>/dev/null; true""" | Out-Null
-        $rbCount = (Adb-Sh "su -c ""ls $rbDir/*.ko 2>/dev/null | wc -l""" | Out-String).Trim()
+        Adb-Sh "su -c ""mkdir -p $rbDir && cp $DevDir/ko/*.ko.gz $DevDir/ko/*.ko $rbDir/ 2>/dev/null; true""" | Out-Null
+        $rbCount = (Adb-Sh "su -c ""ls $rbDir/* 2>/dev/null | wc -l""" | Out-String).Trim()
         if ($rbCount -match '^[1-9]') {
             Write-Host "  已归档现有 ko 到 ko_rollback/$stamp（$rbCount 个文件）" -ForegroundColor DarkGray
         }
         # 保留策略：只留最近 10 份归档。ko 每个几十到几百 KB，设备空间有限；
         # 10 份足够回退到近期任意版本。
         Adb-Sh "su -c ""ls -1dt $DevDir/ko_rollback/*/ 2>/dev/null | tail -n +11 | xargs -r rm -rf""" | Out-Null
-        # 清空目标目录再复制：文件名规范变化后旧 .ko 会残留，
+        # 清空目标目录再复制：文件名规范变化后旧文件会残留，
         # 而 install_ko.sh 会挨个 insmod —— 结果同一模块被加载多份实例
         # （hide_by_default 下 rmmod 不可用，只能重启清理）。
+        # 明文 .ko 一并清掉：那是上一版部署留下的形态，留着就等于设备上仍有明文模块。
         # 先 push 到 tmp 成功后再清，避免中途失败把设备上的 KO 删空。
-        Adb-Sh "su -c ""rm -f $DevDir/ko/*.ko""" | Out-Null
-        Adb-Sh "su -c ""cp $TmpDir/ko/*.ko $DevDir/ko/""" | Out-Null
-        Adb-Sh "su -c ""chmod 644 $DevDir/ko/*.ko""" | Out-Null
+        Adb-Sh "su -c ""rm -f $DevDir/ko/*.ko.gz $DevDir/ko/*.ko""" | Out-Null
+        Adb-Sh "su -c ""cp $TmpDir/ko/*.gz $DevDir/ko/""" | Out-Null
+        # 600 而不是 644：包内就是驱动本体，除 root 外没必要可读（目录本身 0700，
+        # 这里再收紧一层，防止哪天目录权限被改宽）
+        Adb-Sh "su -c ""chmod 600 $DevDir/ko/*.gz""" | Out-Null
         Adb-Sh "su -c ""sh $DevDir/install_ko.sh""" | ForEach-Object { Write-Host "  $_" }
     } else {
         Write-Host "  build\ko\ 下没有 .ko 文件，跳过加载。"
@@ -375,23 +403,35 @@ function Get-DevSha([string]$Path) {
     return (($o[0] -split '\s+')[0]).ToLower()
 }
 
+# 设备上只有 *.ko.gz，磁盘对账要在设备侧解开再算哈希 —— 解出来的字节就是
+# insmod 真正吃进去的那份，与 PC 侧构建产物同源可比。
+# 解压失败时 sha256sum 会拿到空流，得到空串的 sha 而不是报错，所以这里再核对
+# 解压后的长度：0 字节一律按"读不到"处理，避免假 OK。
+function Get-DevKoSha([string]$Path) {
+    try { $o = @(Adb-Sh "su -c ""gzip -dc $Path 2>/dev/null | wc -c; gzip -dc $Path 2>/dev/null | sha256sum""") } catch { return "" }
+    if (-not $o -or $o.Count -lt 2) { return "" }
+    $size = ($o[0] | Out-String).Trim()
+    if (-not $size -or $size -eq "0") { return "" }
+    return (($o[1] -split '\s+')[0]).ToLower()
+}
+
 $loadedLines = @()
 try { $loadedLines = @(Adb-Sh "su -c ""cat $DevDir/ko-loaded.txt 2>/dev/null""") } catch { $loadedLines = @() }
 
 $selfCheckFail = 0
-foreach ($pair in @(@{ Tag = "mem"; Pat = 'rw-driver_*.ko'; Dev = 'rw-driver.ko' },
-                    @{ Tag = "brk"; Pat = 'brk-driver_*.ko'; Dev = 'brk-driver.ko' })) {
+foreach ($pair in @(@{ Tag = "mem"; Pat = 'rw-driver_*.ko'; Dev = 'rw-driver.ko.gz' },
+                    @{ Tag = "brk"; Pat = 'brk-driver_*.ko'; Dev = 'brk-driver.ko.gz' })) {
     $tag = $pair.Tag
     $b = Get-ChildItem "$Root\build\ko_built" -Filter $pair.Pat -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $b) { Write-Host "  [WARN] $tag : build\ko_built 里没有 $($pair.Pat)，跳过" -ForegroundColor DarkYellow; continue }
     $builtSha = (Get-FileHash $b.FullName -Algorithm SHA256).Hash.ToLower()
 
-    # 磁盘
-    $diskSha = Get-DevSha "$DevDir/ko/$($pair.Dev)"
+    # 磁盘（设备上存的是 .ko.gz，解开再比 —— 比的是 insmod 真正吃进去的字节）
+    $diskSha = Get-DevKoSha "$DevDir/ko/$($pair.Dev)"
     if ($diskSha -eq $builtSha) {
         Write-Host ("  [OK]   {0} 磁盘 == 构建 ({1}...)" -f $tag, $builtSha.Substring(0,12)) -ForegroundColor Green
     } elseif (-not $diskSha) {
-        Write-Host ("  [FAIL] {0} 磁盘读不到 $($pair.Dev)" -f $tag) -ForegroundColor Red; $selfCheckFail++
+        Write-Host ("  [FAIL] {0} 磁盘读不到或解压为空: $($pair.Dev)" -f $tag) -ForegroundColor Red; $selfCheckFail++
     } else {
         Write-Host ("  [FAIL] {0} 磁盘 = {1}... != 构建 {2}..." -f $tag, $diskSha.Substring(0,12), $builtSha.Substring(0,12)) -ForegroundColor Red; $selfCheckFail++
     }

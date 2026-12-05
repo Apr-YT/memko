@@ -8,8 +8,9 @@
 #   - 目录    /data/adb/memko
 #   - 配置    /data/adb/memko/agentd.conf（0600），键名 NK_MEM / NK_BRK
 #             （旧名 RWPROC_MEM_KEY / RWPROC_BP_KEY 仍被识别）
-#   - 模块    ko/rw-driver_*.ko（内存）、ko/brk-driver_*.ko（断点）
+#   - 模块    ko/rw-driver_*.ko.gz（内存）、ko/brk-driver_*.ko.gz（断点）
 #             文件名带版本后缀，insmod 时按当前内核挑选
+#             设备上不存明文 .ko：解到 $D/.t（0700）→ insmod → 立刻删
 #   - 参数    nk=<key>（proc_key= 是旧名别名，模块仍支持）
 #
 # 为什么这个脚本只做「兜底自启」而不复用 install_ko.sh：
@@ -55,7 +56,8 @@ KVER=$(uname -r | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
 
 pick_ko() {
     # $1 = 文件名前缀（如 rw-driver）。输出匹配的完整路径，无匹配则空。
-    for f in "$D"/ko/"$1"_*.ko; do
+    # 优先取 *.ko.gz（现行存储形态）；旧的明文 *.ko 兜底，避免历史设备重启后驱动消失。
+    for f in "$D"/ko/"$1"_*.ko.gz "$D"/ko/"$1"_*.ko; do
         [ -f "$f" ] || continue
         v=$(echo "$(basename "$f")" | sed -n 's/.*_\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
         if [ -z "$v" ] || [ -z "$KVER" ] || [ "$v" = "$KVER" ]; then
@@ -66,16 +68,35 @@ pick_ko() {
     return 1
 }
 
-# insmod 一个模块：$1=路径 $2=key $3=标签
+# 明文 .ko 只在 insmod 前后存在：解到 $D/.t（0700，与 ko/ 同上下文），用完即删。
+# 不放 /dev 之类 tmpfs：那里的 SELinux 上下文是 device，enforcing 下 insmod 会被拒。
+STAGE=$D/.t
+mkdir -p "$STAGE" 2>/dev/null || true
+chmod 700 "$STAGE" 2>/dev/null || true
+trap 'rm -rf "$STAGE" 2>/dev/null || true' EXIT INT TERM
+
+# insmod 一个模块：$1=源路径（可能是 .gz） $2=key $3=标签
 load_one() {
-    _ko="$1"; _key="$2"; _tag="$3"
-    [ -n "$_ko" ] || { log "$_tag: no ko file"; return 0; }
+    _src="$1"; _key="$2"; _tag="$3"
+    [ -n "$_src" ] || { log "$_tag: no ko file"; return 0; }
     # 节点已存在说明模块在跑（hide_by_default 下 /proc/modules 看不到它，
     # 只能靠自己的 proc 节点判断）
     [ -d "/proc/$_key" ] && { log "$_tag: already loaded"; return 0; }
+    case "$_src" in
+        *.gz)
+            _ko="$STAGE/$(basename "$_src" .gz)"
+            if ! gzip -dc "$_src" > "$_ko" 2>/dev/null; then
+                log "$_tag: decompress failed: $(basename "$_src")"
+                rm -f "$_ko" 2>/dev/null
+                return 0
+            fi
+            chmod 600 "$_ko" 2>/dev/null || true
+            ;;
+        *) _ko="$_src" ;;
+    esac
     insmod "$_ko" nk="$_key" 2>>"$LOG"
     _rc=$?
-    log "$_tag: insmod rc=$_rc file=$(basename "$_ko")"
+    log "$_tag: insmod rc=$_rc file=$(basename "$_src")"
     # 开机也记指纹：开机加载是最常见的一条路径，漏记会让部署侧无法判断
     # "内存里是不是仓库那份"。格式与 install_ko.sh 一致（tag file sha256 epoch）。
     if [ "$_rc" -eq 0 ]; then
@@ -85,6 +106,8 @@ load_one() {
             tail -n 40 "$LOADED" > "$LOADED.tmp" 2>/dev/null && mv "$LOADED.tmp" "$LOADED" 2>/dev/null || true
         fi
     fi
+    # 成败都删：盘上不留明文模块
+    if [ "$_ko" != "$_src" ]; then rm -f "$_ko"; fi
 }
 
 MEM_KO=$(pick_ko rw-driver)

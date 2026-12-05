@@ -140,16 +140,30 @@ if [ -n "$pid" ]; then
     fi
 fi
 
-# 11. .ko 静态特征（2026-11-27）：交付物里不许带构建机痕迹。
+# 11. 模块包静态特征（2026-11-27；2026-12-06 改为检查 .ko.gz）
+#     设备上不该再有明文 .ko：驱动以 gzip 存放，加载时现解、insmod 完即删。
+#     所以这里先判"有没有明文 .ko"（有就是 FAIL），再把 gzip 解开查构建机痕迹。
 #     .debug_* 只可能来自未 strip 的产物；.symtab 反过来必须保留（内核加载要解析重定位）。
 #     不依赖 readelf/llvm-objdump：段名与字符串都是 ASCII，tr 掉 NUL 后直接 grep。
 KO_DIR=/data/adb/memko/ko
+CHK=/data/adb/memko/.chk
 if [ -d "$KO_DIR" ]; then
-    for ko in "$KO_DIR"/*.ko; do
-        [ -f "$ko" ] || continue
-        b=$(basename "$ko")
+    n=$(ls "$KO_DIR"/*.ko 2>/dev/null | wc -l)
+    [ "$n" -eq 0 ] && ok "ko/ 下无明文 .ko（只有压缩包）" \
+                   || bad "ko/ 下有 $n 个明文 .ko（应只存 *.ko.gz）"
+
+    rm -rf "$CHK" 2>/dev/null; mkdir -p "$CHK" 2>/dev/null; chmod 700 "$CHK" 2>/dev/null
+    for pkg in "$KO_DIR"/*.ko.gz; do
+        [ -f "$pkg" ] || continue
+        b=$(basename "$pkg")
+        ko="$CHK/${b%.gz}"
+        if ! gzip -dc "$pkg" > "$ko" 2>/dev/null || [ ! -s "$ko" ]; then
+            bad "$b 解压失败或为空（包损坏，重启后加载会失败）"
+            rm -f "$ko" 2>/dev/null
+            continue
+        fi
         if tr -d '\000' < "$ko" 2>/dev/null | grep -qE '\.debug_(info|line|str|abbrev)'; then
-            bad "$b 残留 .debug_*（未 strip）"
+            bad "$b 内含 .debug_*（未 strip）"
         else
             ok "$b 无 .debug_*"
         fi
@@ -163,9 +177,20 @@ if [ -d "$KO_DIR" ]; then
         n=$(tr -d '\000' < "$ko" 2>/dev/null | grep -c "$MEMKEY")
         [ "$n" -eq 0 ] && ok "$b 无驱动 key 明文" \
                        || bad "$b 含驱动 key 明文（运行期常量，需改代码：运行期传入或加载后擦除）"
+        rm -f "$ko" 2>/dev/null
     done
+    rm -rf "$CHK" 2>/dev/null
+
+    # 自解压暂存目录必须不存在（或空）—— 加载完还留着明文模块，等于白做压缩
+    if [ -d /data/adb/memko/.t ]; then
+        n=$(ls /data/adb/memko/.t 2>/dev/null | wc -l)
+        [ "$n" -eq 0 ] && ok "自解压暂存目录已清空" \
+                       || bad "自解压暂存目录残留 $n 个文件（明文模块没删）"
+    else
+        ok "自解压暂存目录不存在（加载后已清理）"
+    fi
 else
-    bad "找不到 $KO_DIR，无法检查 .ko 静态特征"
+    bad "找不到 $KO_DIR，无法检查模块包静态特征"
 fi
 
 # 12. agentd 二进制静态特征：可执行文件不需要 .symtab，带着就是白送符号名；

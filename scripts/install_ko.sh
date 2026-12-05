@@ -3,9 +3,13 @@
 # 用法: su -c 'sh /data/adb/memko/install_ko.sh'
 #
 # 说明：
-#   - KO 驱动文件放入 /data/adb/memko/ko/ 目录
-#   - 文件名可带版本号（如 driverQX114_6.12.9.ko），agentd 会按版本族模式
-#     （默认 6.12.*）选择加载，同族补丁号任意均可加载
+#   - **设备上不存明文 .ko**：驱动以 gzip 压缩后放在 /data/adb/memko/ko/（*.ko.gz）。
+#     加载时解到私有暂存目录（$DIR/.t，0700）→ insmod → 立即删除，全程只活几百毫秒。
+#     这样即使有人拿到 root 去翻部署目录，翻到的是一坨 gzip 流，strings 里没有
+#     模块名、没有符号名、没有路径。明文 .ko 只在 insmod 那一下存在于内存盘上。
+#   - 兼容：ko/ 下如果还有旧的明文 .ko，照旧加载（并打一行提示），不再新增这种文件。
+#   - 文件名可带版本号（如 rw-driver_6.12.69-android16-6-4k.ko.gz），agentd 会按
+#     版本族模式（默认 6.12.*）选择加载，同族补丁号任意均可加载
 #   - SELinux：仅加载期间临时 permissive，完成后立即恢复 enforcing
 #     （长期 permissive 是反作弊最高优先级检测点）
 #   - dev 型 KO 的设备节点由 agentd 启动时按 /proc/misc 自动创建
@@ -25,6 +29,32 @@ umask 077
 chmod 600 "$LOG" 2>/dev/null || true
 
 log() { echo "[install_ko] $1" | tee -a "$LOG"; }
+
+# ── 自解压暂存目录 ────────────────────────────────────────────────────────
+# 明文 .ko 只在 insmod 前后这几百毫秒里存在，位置选在部署目录内的私有子目录
+# （0700，与 ko/ 同文件系统、同 SELinux 上下文 —— 换到 /dev 这类 tmpfs 上
+# 上下文会变成 device，enforcing 下 insmod 可能被拒，开机路径尤其明显）。
+# 退出（含 set -e 提前退出）一律清掉，不留半截。
+STAGE=$DIR/.t
+rm -rf "$STAGE" 2>/dev/null || true
+mkdir -p "$STAGE" 2>/dev/null || true
+chmod 700 "$STAGE" 2>/dev/null || true
+trap 'rm -rf "$STAGE" 2>/dev/null || true' EXIT INT TERM
+
+# 把「存储形态」变成「可 insmod 的路径」。*.gz 现解，明文原样返回。
+# 输出到 stdout，失败返回非 0（调用方按失败处理，不要静默跳过）。
+stage_ko() {
+    _src="$1"
+    case "$_src" in
+        *.gz)
+            _out="$STAGE/$(basename "$_src" .gz)"
+            gzip -dc "$_src" > "$_out" 2>/dev/null || return 1
+            chmod 600 "$_out" 2>/dev/null || true
+            echo "$_out"
+            ;;
+        *)  echo "$_src" ;;
+    esac
+}
 
 # key 在日志/控制台里只以不可逆指纹出现：长度 + md5 前 8 位，够区分"换没换 key"，
 # 又反推不出 key 本身。
@@ -85,9 +115,15 @@ if [ "$SE_BEFORE" = "1" ]; then
 fi
 
 # 2) 检查 KO 文件
-KOS=$(ls "$KO_DIR"/*.ko 2>/dev/null || true)
-if [ -z "$KOS" ]; then
-    log "ko/ 目录下没有 .ko 文件。请把 KO 驱动（如 driverQX114_6.12.9.ko）放入 $KO_DIR/"
+# 存储形态优先 *.ko.gz（设备上不存明文）；旧的明文 *.ko 仍认，但每次都会提示。
+KOS=$(ls "$KO_DIR"/*.ko.gz 2>/dev/null || true)
+LEGACY_KOS=$(ls "$KO_DIR"/*.ko 2>/dev/null || true)
+if [ -n "$LEGACY_KOS" ]; then
+    log "[WARN] ko/ 下还有明文 .ko（旧部署残留，加载后请清理）：$(echo "$LEGACY_KOS" | xargs -n1 basename | tr '\n' ' ')"
+fi
+KOS="$KOS $LEGACY_KOS"
+if [ -z "$(echo $KOS)" ]; then
+    log "ko/ 目录下没有驱动包（*.ko.gz）。把 gzip 压缩后的模块放进去，或跑 scripts/deploy.ps1"
     exit 2
 fi
 
@@ -131,8 +167,11 @@ restore_selinux_early() {
     fi
 }
 
-for ko in $KOS; do
-    name=$(basename "$ko" .ko)
+for src in $KOS; do
+    # 版本与模块名都从「源文件名」判：*.ko.gz 去掉两层后缀，兼容旧明文 *.ko
+    name=$(basename "$src")
+    name=${name%.gz}
+    name=${name%.ko}
 
     # 提取文件名里的 x.y.z；build_ko.sh 的产物名带完整 release
     # （rw-driver_6.12.69-android16-6-4k），不能要求版本号在末尾。
@@ -185,6 +224,12 @@ for ko in $KOS; do
         KEYARG=""
         KEYDESC=""
     fi
+    # 现解到私有暂存目录：明文 .ko 从这一步才开始存在，insmod 完立刻删
+    ko=$(stage_ko "$src") || {
+        log "[FAIL] 解压失败: $(basename "$src")（文件损坏或被截断）"
+        restore_selinux_early
+        exit 5
+    }
     log "insmod $ko $KEYDESC"
     set +e
     err=$(insmod "$ko" $KEYARG 2>&1)
@@ -192,7 +237,8 @@ for ko in $KOS; do
     set -e
     if [ $rc -eq 0 ]; then
         log "加载成功: $name"
-        # 记下这次真正载入的指纹（供 deploy.ps1 判断内存版本，见 record_loaded 注释）
+        # 记下这次真正载入的指纹（供 deploy.ps1 判断内存版本，见 record_loaded 注释）。
+        # 必须在删暂存文件之前算 —— 那才是内核真正吃进去的那份字节。
         case "$name" in
             rw-driver*)  record_loaded mem "$ko" ;;
             brk-driver*) record_loaded brk "$ko" ;;
@@ -205,6 +251,8 @@ for ko in $KOS; do
     else
         log "加载失败: $name -> $err"
     fi
+    # 无论成败都删：失败的半截模块同样不该留在盘上
+    if [ "$ko" != "$src" ]; then rm -f "$ko"; fi
 done
 
 # 4) 恢复 SELinux enforcing

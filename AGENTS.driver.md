@@ -177,9 +177,10 @@ hwbp 的 handler 由内核在**自己的调用点**调用，检查在调用方�
   内核里同样落 `filldir64`），实测 0 vs 0。**不要写成"修复已验证"**，
   只能说"本环境不可证伪"。按 `dir_context` 索引的小表版本已在代码里。
 - **proc 节点删不掉、key 不能随机化**，理由见 §4。
-- **`ko_rollback/` 不是随时可退的安全网**：那两份 `.ko` 是旧 key 编的，用当前
+- **`ko_rollback/` 不是随时可退的安全网**：那两份包（`.ko.gz`）是旧 key 编的，用当前
   `agentd.conf` 的 key 加载会对不上节点名。回滚要么临时改回旧 key（用完立刻换回、
-  不写回仓库），要么 `insmod proc_key=<旧 key>`。
+  不写回仓库），要么 `insmod proc_key=<旧 key>`。回滚时要先 `gzip -dc` 解出 `.ko`
+  再 insmod —— 设备上不存明文模块（见 TOUCH.md §7.1）。
 - 换完 KO 后 agentd 手里的 fd 全指向死 inode，要么重启 agentd，要么
   `memko_kernel_status{"op":"reconnect"}` 热重连。热重连不动 `session_pid`，
   但已装载的 hwbp 属于旧模块实例，**要重新 set**。

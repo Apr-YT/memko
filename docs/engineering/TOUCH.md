@@ -246,8 +246,16 @@ PC 端 `schema.cpp` 与 `cmd_touch.c` 的兜底判断必须一起改，只改一
   改名只在 `.ko` 文件本体可见；文件在 `/data/adb`（root 0700 / 目录 0700）内，
   非 root 应用读不到。改一次要同步 `install_ko.sh` / `deploy.ps1` 白名单 / 归档路径，
   回归面大于收益，暂不做。
-- ⬜ **固件化加载（`.fw`）**：同上，部署目录外部不可读；且会牵动 `install_ko.sh`
-  的文件匹配、`deploy.ps1` 的哈希对账、`ko-boot.sh` 的开机加载三处。暂不做。
+- ✅ **自解压加载后删除（2026-12-06）**：设备上**不存明文 `.ko`**，驱动只以 `*.ko.gz`
+  形态放在 `ko/`。加载脚本（`install_ko.sh` / `ko-boot.sh`）现解到私有暂存目录
+  `/data/adb/memko/.t`（0700）→ `insmod` → 立即删除，成败都删；脚本 `trap` 保证
+  提前退出也清干净。部署侧 `deploy.ps1` 用 .NET `GZipStream` 压好再推，哈希对账改成
+  在设备上 `gzip -dc | sha256sum`（比的是内核真正吃进去的字节）。
+  暂存目录**不选 tmpfs**（`/dev` 的 SELinux 上下文是 `device`，enforcing 下 `insmod`
+  会被拒，开机路径首当其冲）；选 `ko/` 同级私有目录，上下文与原来的 `ko/*.ko` 一致。
+  收益：拿到 root 翻部署目录，看到的是一坨 gzip 流 —— 没有模块名、没有 `rwProcMem_*`
+  符号名、没有构建路径。代价：加载窗口内（几百毫秒）盘上有一个明文 `.ko`，
+  `ls ko/` 看不到（在 `.t` 里，目录 0700），期间目录不可穿越。
 - ⬜ **proc 节点改厂商短名**：节点名就是运行期 `nk=` 传入的 key，改短名等于换 key，
   必须同时重编两端 .ko 并重部署；现在靠 `hide_procfs_dir` 过滤 readdir + 0600 权限顶住。
 - ✅ **无痕读取**：`page_address` 直读 shmem 页缓存 + 手写 xarray 遍历，零缺页（不 fault-in）、
