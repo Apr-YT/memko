@@ -262,6 +262,49 @@ if (-not $SkipKo) {
         # 产物名带完整 release，用通配取，不再写死版本号。
         $selfMem = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($selfMem) {
+            # -- 源码新鲜度断言 -------------------------------------------------
+            # 这一段防的是 2026-12-06 实测到的断链：改了源码不重新编译，部署照样
+            # 成功并打印"磁盘、内存、构建产物三者一致"——因为三者是同一个文件的
+            # 三个副本，恒等，它们证明不了"这份 KO 对应现在的源码"。
+            # 判据换成外部真值：build 时写下的 *.ko.json，与现在重算的源码指纹比对。
+            $srcDir = "$Root\build\rwProcMem33\rwProcMem33Module\rw_driver"
+            $manifest = "$($selfMem.FullName).json"
+            $koRev = $null; $manifestShaOk = $false
+            if (Test-Path $manifest) {
+                try {
+                    $m = Get-Content $manifest -Raw | ConvertFrom-Json
+                    $koRev = $m.src_rev
+                    $actualSha = (Get-FileHash $selfMem.FullName -Algorithm SHA256).Hash.ToLower()
+                    $manifestShaOk = ($actualSha -eq $m.sha256)
+                } catch { }
+            }
+            if ($koRev -and -not $manifestShaOk) {
+                Write-Host "  [FAIL] KO 与构建清单对不上，产物被替换过" -ForegroundColor Red
+                throw "manifest mismatch: $($selfMem.Name)"
+            }
+            $curRev = $null
+            $fpScript = "$Root\scripts\ko_src_fingerprint.py"
+            if ((Test-Path $fpScript) -and (Get-Command python -ErrorAction SilentlyContinue)) {
+                try {
+                    $out = & python $fpScript $srcDir --with-commit $Root 2>$null
+                    if ($LASTEXITCODE -eq 0 -and $out) { $curRev = ("$out").Trim().Split("`n")[0].Trim() }
+                } catch { }
+            }
+            if ($koRev -and $curRev -and $koRev -ne $curRev) {
+                Write-Host "  [FAIL] 产物与源码不符，拒绝部署" -ForegroundColor Red
+                Write-Host "         产物: $koRev  ($($selfMem.Name))" -ForegroundColor Red
+                Write-Host "         源码: $curRev" -ForegroundColor Red
+                Write-Host "         先跑: scripts\build_ko.bat rw" -ForegroundColor Yellow
+                throw "stale artifact: 源码已改但 KO 未重新编译"
+            }
+            if (-not $koRev) {
+                Write-Host "  [WARN] 缺少构建清单 $($selfMem.Name).json，无法判断新鲜度" -ForegroundColor Yellow
+            } elseif (-not $curRev) {
+                Write-Host "  [WARN] python 不可用，跳过源码比对（产物 $koRev）" -ForegroundColor Yellow
+            } else {
+                Write-Host "  源码新鲜度: $koRev（与当前源码一致）" -ForegroundColor DarkGreen
+            }
+
             Copy-Item $selfMem.FullName "$Stage\ko\$($selfMem.Name)" -Force
             # 不再额外放一份规范名 rw-driver.ko。两份同名内容看着"无害"，实际有两个坑：
             #   ① ko-boot.sh 的 pick_ko 只认 `rw-driver_<x.y.z>.ko.gz`，短名那份开机用不上；

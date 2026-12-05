@@ -99,6 +99,77 @@ itest + stealth 覆盖。
 （`-Wrestrict`），另外 19 份同样的写法没修——不在活跃分支上没人看。这是"每份拷贝
 各自演化"的典型后果，也是把它们收成一份的理由。
 
+## ✅ 已修 · 源码→产物→设备的新鲜度链（2026-12-06）
+
+### 断链实测
+
+改 `rw_driver.c` 加一行字符串、**不重新编译**，直接跑 `deploy.ps1`：
+
+| 状态 | 源码 md5 | 产物 sha | 设备 sha | deploy 报告 |
+|---|---|---|---|---|
+| 基线 | `a29107` | `9ff11da8` | `9ff11da8` | — |
+| 加探针、不编译 | `dd717d` | `9ff11da8` | `9ff11da8` | **"磁盘、内存、驱动自检三者一致" / "部署完成"** |
+| 加探针、编译 | `dd717d` | **`8b075df7`** | `9ff11da8` | — |
+
+第二行是断点：源码已漂移，而 deploy 报的三个判据（磁盘 KO / 内存 KO / 构建产物）**是同一个文件的三个副本，恒等**。它能证明"抄写没抄错"，不能回答"这份 KO 是不是现在的源码编的"。
+
+### 修补
+
+`scripts/ko_src_fingerprint.py`（新增）：算驱动源码目录指纹，输出 `commit+hash`。算法只此一份——build 和 deploy 都调它，各写一份必然漂。
+
+`scripts/build_ko.sh`：编译后在 `build/ko_built/<ko>.json` 写清单
+（`sha256` / `src_rev` / `src_dir` / `built_utc`）。
+
+`scripts/deploy.ps1`：部署前断言两条——
+1. KO 的实际 sha == 清单记录的 sha（防产物被替换）
+2. 清单的 `src_rev` == 现在重算的源码指纹（防源码漂移）
+
+负向验证：改源码不编译 → `[FAIL] 产物与源码不符，拒绝部署`，退出码 1。
+
+**为什么不做进 .ko**：试过在 `rw_driver.c` 里加一个 `.rodata` 字符串（`MEMKO_SRC_REV`），换上去之后 agentd 启动自检报 `self-test: both reads FAILED`，通道被判不可用。同一份代码去掉那个字符串就正常，唯一变量就是它。段布局对驱动读路径有什么影响没查清之前，不往 KO 里加东西。旁路清单能满足断言，且零侵入。
+
+另外记一条被证伪的方案：`-D` 传字符串走过弯路——内核 make 的 `KCFLAGS` 会把引号吃掉，`-DMEMKO_SRC_REV=a+b` 展开成非法 token。要用可以，得像 `clang -DMEMKO_SRC_REV="\"abc\""` 那样内联转义，或者生成头文件 + `-I`。
+
+## P0 · `driver_self_test` 把"读自身失败"当成"通道不通"
+
+这一条是上面那次实验的副产品，比新鲜度链严重。
+
+`agentd/driver.c:932` 之后：
+
+```c
+log_msg("self-test: both reads FAILED ...");
+set_err(d, "rwproc self-test read failed");
+d->state = ST_UNAVAILABLE;
+return -1;
+```
+
+而同一函数开头的注释写的是：
+
+> 自检不能当硬门禁：同一台设备同一个 KO，干净重启后第一次是 OK，之后会出现
+> "读成功但内容全 0"（驱动对「目标 == 当前进程」这条路径有缺陷），而同一时刻
+> 读目标进程完全正常。拿它判死整条通道，等于让自检缺陷把内存读写、搜索、冻结全废掉。
+
+注释的意图是宽容，代码却在"读失败"分支上判死。两个分支处理不一致：
+- 读成功但值不对 → WARN，按可用处理
+- 读失败（r1=r2=0）→ 判死
+
+可"读自身失败"和"跨进程读失败"不是一回事。前者有已知缺陷，后者才是真不通。
+
+**后果是自举环死锁**，2026-12-06 实测走了一遍：
+
+```
+self-test FAILED → state=UNAVAILABLE → memko_module_unhide 下发不了
+  → 模块停在隐藏态 → rmmod 按名找不到 → 换不回可用的 KO
+  → 只能 reboot
+```
+
+逃生舱依赖被救对象。建议的改法：`both reads FAILED` 时按 `WARN self-read failed` 处理，
+把判死只留给 `rwproc_open_process` 失败和 attach 阶段；或者加一条"读自身失败但能读
+另一个存活进程"的旁证，用旁证决定 state。
+
+**未解**：那个 `.rodata` 字符串为什么会让读自身失败，没有查清。可能是段布局影响了
+某个偏移自适应扫描，也可能只是该 self-test 本身的脆弱性。查清之前别往 KO 里加符号。
+
 ## P1 · 驱动读路径合并连续物理页
 
 现状：`fast_read_linear` 每页一次 `kmap_local_page` + `memcpy`，物理读部分 559ns/页。

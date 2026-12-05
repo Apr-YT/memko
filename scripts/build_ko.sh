@@ -310,6 +310,18 @@ build_one() {
   [ -d "$dir" ] || die "模块源码目录不存在: $dir"
 
   echo "== 构建 $name =="
+
+  # ── 构建指纹 ────────────────────────────────────────────────────────────
+  # 编进 .rodata 的字符串，回答"这份 KO 是哪份源码编的"。
+  # 光有 sha 不够：两份 KO 相同只证明它们一样，不能证明它对应现在的源码。
+  # 2026-12-06 实测过改源码不编译直接 deploy，脚本照样报"三者一致"。
+  # 算法只在 ko_src_fingerprint.py 里有一份——build 和 deploy 都调它，
+  # 各写一份必然漂，而漂的后果是"该拦没拦"或"误拦"，两种都难查。
+  local src_rev build_id
+  src_rev="$(python3 "$ROOT/scripts/ko_src_fingerprint.py" "$dir"         --with-commit "$ROOT" 2>/dev/null)"
+  [ -n "$src_rev" ] || src_rev="nogit+nohash"
+  build_id="$(date -u +%Y%m%dT%H%M%SZ)"
+  echo "  指纹: $src_rev  build=$build_id"
   if [ -n "$stage" ]; then
     # check_ko_src_sync.py 把 Makefile 当事实源比对；hwbp 需要 obj-m brk-driver，
     # 就地生成会报漂移。原 build_hwbp_ko.sh 同样 stage 到 /root/hwbp-src。
@@ -376,6 +388,26 @@ build_one() {
   cp "$OUT_DIR/$name.ko" "$ROOT/build/ko_built/$out"
   echo "  -> $OUT_DIR/$name.ko"
   echo "  -> build/ko_built/$out"
+
+  # ── 构建清单 ────────────────────────────────────────────────────────────
+  # 与 .ko 并列的一份 JSON，记录"这个产物是哪个源码版本编的"。
+  # 为什么不做进 .ko：试过在 rw_driver.c 里加一个 .rodata 字符串，
+  # 结果 agentd 启动自检读自身进程失败（both reads FAILED），通道被判不可用。
+  # 同一份代码去掉那个字符串就正常，唯一变量就是它。段布局对驱动的读路径
+  # 有影响这件事没有查清之前，不在 KO 里加东西。
+  # 旁路清单能满足 deploy 的断言，且完全不碰产物。
+  local ko_sha
+  ko_sha="$(sha256sum "$ROOT/build/ko_built/$out" | cut -d' ' -f1)"
+  cat > "$ROOT/build/ko_built/$out.json" <<JSON
+{
+  "ko": "$out",
+  "sha256": "$ko_sha",
+  "src_rev": "$src_rev",
+  "src_dir": "${dir#$ROOT/}",
+  "built_utc": "$build_id"
+}
+JSON
+  echo "  -> build/ko_built/$out.json  ($src_rev)"
 }
 
 DRY_RUN=0
