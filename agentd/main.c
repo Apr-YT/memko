@@ -119,7 +119,8 @@ int parse_force(const cJSON *p) {
     if (!j) return 0;
     if (cJSON_IsBool(j)) return cJSON_IsTrue(j) ? 1 : 0;
     if (cJSON_IsNumber(j)) return j->valueint ? 1 : 0;
-    if (cJSON_IsString(j) && j->valuestring) return atoi(j->valuestring) ? 1 : 0;
+    if (cJSON_IsString(j) && j->valuestring)
+        return strtol(j->valuestring, NULL, 10) ? 1 : 0;
     return 0;
 }
 

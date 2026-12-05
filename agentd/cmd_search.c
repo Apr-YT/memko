@@ -78,7 +78,7 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
             send_err(fd, GGCMD_SEARCH, seq, GGERR_BAD_REQUEST, "group pattern too long");
             return;
         }
-        strcpy(gbuf, vs);
+        snprintf(gbuf, sizeof(gbuf), "%s", vs);
         /* 拆 span："...::512" */
         char *dcolon = strstr(gbuf, "::");
         if (dcolon) {

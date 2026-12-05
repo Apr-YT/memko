@@ -55,7 +55,7 @@ static pid_t *list_threads(pid_t pid, int *out_n) {
             if (!na) { free(arr); closedir(dp); return NULL; }
             arr = na;
         }
-        arr[n++] = (pid_t)atoi(de->d_name);
+        arr[n++] = (pid_t)strtol(de->d_name, NULL, 10);
     }
     closedir(dp);
     *out_n = n;

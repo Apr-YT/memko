@@ -64,7 +64,7 @@ int version_match_family(const char *version, const char *pattern) {
     char *t = strtok_r(pt, ".", &save);
     while (t && nt < 3) {
         if (strcmp(t, "*") == 0) wild[nt] = 1;
-        else tok[nt] = atoi(t);
+        else tok[nt] = (int)strtol(t, NULL, 10);
         nt++;
         t = strtok_r(NULL, ".", &save);
     }

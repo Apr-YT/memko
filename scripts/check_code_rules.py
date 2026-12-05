@@ -13,6 +13,7 @@
   new[] 与 delete 配对、malloc 与 new 混用
   delete 后同作用域未置 nullptr
   错误码 enum 取值重复；C++ 侧 enum 未用 enum class
+  C 侧禁用函数（strcpy/sprintf/...）、atoi 家族、malloc 未判 NULL
   格式（调用 clang-format --dry-run）        RAII 是否真正接管所有权  人工审查
                                             [[nodiscard]] 返回值丢弃  -Wunused-result
                                             有符号 / 无符号混用       -Wsign-compare
@@ -135,6 +136,48 @@ RE_MEMBER = re.compile(
 )
 
 RE_DELETE = re.compile(r"\bdelete(?:\[\])?\s+([A-Za-z_]\w*(?:\s*(?:\.|->)\s*[A-Za-z_]\w*)*)\s*;")
+
+# ── C 侧：没有类型系统兜底，这几类错误编译器抓不到 ──────────────────────
+RE_C_BANNED = re.compile(r"\b(strcpy|strcat|sprintf|gets|alloca)\s*\(")
+RE_C_ATOI = re.compile(r"\b(atoi|atol|atof)\s*\(")
+RE_C_MALLOC = re.compile(
+    r"\b([A-Za-z_]\w*(?:\s*(?:->|\.)\s*[A-Za-z_]\w*|\s*\[[^\]]*\]\s*)*)\s*=\s*"
+    r"(?:\([^()]*\)\s*)?(?:malloc|calloc|realloc)\s*\("
+)
+
+
+def rule_c_banned(path, text, is_cpp):
+    """C 侧禁用无边界检查的字符串/栈分配函数。"""
+    if is_cpp:
+        return
+    for m in RE_C_BANNED.finditer(text):
+        yield lineno(text, m.start(1)), "%s 无边界检查，改用 snprintf / 静态缓冲" % m.group(1)
+
+
+def rule_c_atoi(path, text, is_cpp):
+    """atoi 家族无法区分「0」和「解析失败」，改 strtol 并查 endptr。"""
+    if is_cpp:
+        return
+    for m in RE_C_ATOI.finditer(text):
+        yield lineno(text, m.start(1)), "%s 无法报告解析失败，改用 strtol/strtod" % m.group(1)
+
+
+def rule_c_malloc_check(path, text, is_cpp):
+    """malloc 返回 NULL 时直接解引用就是段错误，必须判。"""
+    if is_cpp:
+        return
+    for m in RE_C_MALLOC.finditer(text):
+        # 成员链里的 `] ` 会带出尾随空格，不 strip 会让后续匹配多一个空格
+        name = m.group(1).strip()
+        tail = text[m.end() : m.end() + 300]
+        if re.search(
+            r"(?:!\s*%s(?![A-Za-z0-9_])|%s\s*(?:==|!=)\s*(?:NULL|nullptr)"
+            r"|(?:NULL|nullptr)\s*(?:==|!=)\s*%s|\bif\s*\(\s*%s\s*\))"
+            % (re.escape(name), re.escape(name), re.escape(name), re.escape(name)),
+            tail,
+        ):
+            continue
+        yield lineno(text, m.start()), "分配后未检查 %s 是否为 NULL" % name
 
 
 def source_files():
@@ -462,6 +505,9 @@ PER_FILE_RULES = (
     ("bare_new", rule_bare_new),
     ("new_delete", rule_new_delete),
     ("delete_nullptr", rule_delete_nullptr),
+    ("c_banned", rule_c_banned),
+    ("c_atoi", rule_c_atoi),
+    ("c_malloc_check", rule_c_malloc_check),
 )
 
 

@@ -862,7 +862,7 @@ int rwproc_hwbp_start_all(gg_driver_t *d, pid_t pid, uint64_t addr, int type, in
     struct dirent *de;
     while ((de = readdir(dp)) != NULL && n < cap) {
         if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
-        pid_t tid = (pid_t)atoi(de->d_name);
+        pid_t tid = (pid_t)strtol(de->d_name, NULL, 10);
         uint64_t id = 0;
         /* 单个线程失败不致命：线程可能刚退出，或该 task 已被释放 */
         if (rwproc_hwbp_start(d, tid, addr, type, len, &id) != 0) continue;

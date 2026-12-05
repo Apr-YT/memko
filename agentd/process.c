@@ -74,7 +74,7 @@ gg_proc_entry_t *process_list(size_t *out_count, const char *filter) {
     struct dirent *de;
     while ((de = readdir(dp)) != NULL) {
         if (!is_pid_dir(de->d_name)) continue;
-        pid_t pid = (pid_t)atoi(de->d_name);
+        pid_t pid = (pid_t)strtol(de->d_name, NULL, 10);
         gg_proc_entry_t e;
         memset(&e, 0, sizeof(e));
         e.pid = pid;
@@ -418,7 +418,7 @@ int process_uid(pid_t pid) {
     int uid = -1;
     while (fgets(line, sizeof(line), f)) {
         if (strncmp(line, "Uid:", 4) == 0) {
-            uid = atoi(line + 4);
+            uid = (int)strtol(line + 4, NULL, 10);
             break;
         }
     }

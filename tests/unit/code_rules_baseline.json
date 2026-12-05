@@ -14,6 +14,9 @@
     "bare_new": 1,
     "new_delete": 0,
     "delete_nullptr": 3,
+    "c_banned": 0,
+    "c_atoi": 0,
+    "c_malloc_check": 0,
     "malloc_new_mix": 0,
     "errno_unique": 0,
     "format": 48
@@ -132,6 +135,9 @@
       "ui/main.cpp|delete 后未置 nullptr: j.sess": 1,
       "ui/main.cpp|delete 后未置 nullptr: j->sess": 1
     },
+    "c_banned": {},
+    "c_atoi": {},
+    "c_malloc_check": {},
     "malloc_new_mix": {},
     "errno_unique": {},
     "format": {
