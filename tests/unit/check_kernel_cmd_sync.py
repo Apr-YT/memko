@@ -27,6 +27,7 @@ case 分发（见上 2）。wire 层的一致性由 check_dispatch_consistency.p
 用法: python check_kernel_cmd_sync.py <gg-root>
 退出码: 0=通过（可能有 WARN）, 1=有 ERR, 2=参数/IO 错误
 """
+
 import os
 import re
 import sys
@@ -36,14 +37,18 @@ AGENTD_HDR = os.path.join("agentd", "driver.h")
 
 MODULES = (
     # (标签, 驱动头文件, 驱动实现, agentd 前缀)
-    ("mem",
-     os.path.join(KO_REL, "rw-driver", "rw_driver.h"),
-     os.path.join(KO_REL, "rw-driver", "rw_driver.c"),
-     "MC_"),
-    ("bp",
-     os.path.join(KO_REL, "brk-driver", "brk_driver.h"),
-     os.path.join(KO_REL, "brk-driver", "brk_driver.c"),
-     "BC_"),
+    (
+        "mem",
+        os.path.join(KO_REL, "rw-driver", "rw_driver.h"),
+        os.path.join(KO_REL, "rw-driver", "rw_driver.c"),
+        "MC_",
+    ),
+    (
+        "bp",
+        os.path.join(KO_REL, "brk-driver", "brk_driver.h"),
+        os.path.join(KO_REL, "brk-driver", "brk_driver.c"),
+        "BC_",
+    ),
 )
 
 # 已知分叉：key=(模块, 命令号)，value=(驱动名|None, agentd 名|None, 理由)
@@ -130,9 +135,9 @@ def repo_texts(root, skip_names):
 def normalize(driver_name, agentd_prefix):
     """MC_ANON_GET_FD / BC_ANON_GET_FD -> ANON_GET_FD"""
     if driver_name and driver_name.startswith(agentd_prefix):
-        return driver_name[len(agentd_prefix):]
+        return driver_name[len(agentd_prefix) :]
     if driver_name and driver_name.startswith(agentd_prefix):
-        return driver_name[len(agentd_prefix):]
+        return driver_name[len(agentd_prefix) :]
     return driver_name
 
 
@@ -162,15 +167,19 @@ def main():
             return 2
         cli = parse_enum(agentd_text, agentd_prefix)
 
-        print("== %s: 驱动 %d 条（实现 %d 条 case）/ agentd %d 条 =="
-              % (label, len(drv), len(impl), len(cli)))
+        print(
+            "== %s: 驱动 %d 条（实现 %d 条 case）/ agentd %d 条 =="
+            % (label, len(drv), len(impl), len(cli))
+        )
 
         # 1) 驱动声明 -> 有没有 case 实现
         for num in sorted(drv):
             name = drv[num]
             if name not in impl:
-                errs.append("%s cmd %d: 驱动头文件声明了 %s，但 .c 里没有 case（声明未实现）"
-                            % (label, num, name))
+                errs.append(
+                    "%s cmd %d: 驱动头文件声明了 %s，但 .c 里没有 case（声明未实现）"
+                    % (label, num, name)
+                )
 
         # 2) 编号逐一比对（两个方向 + 同名检查）
         for num in sorted(set(drv) | set(cli)):
@@ -178,24 +187,37 @@ def main():
             if (label, num) in KNOWN_DIVERGENCES:
                 kd, kc, why = KNOWN_DIVERGENCES[(label, num)]
                 if d_name == kd and c_name == kc:
-                    notes.append("%s cmd %d: 驱动 %s / agentd %s —— %s"
-                                 % (label, num, d_name or "(无)", c_name or "(无)", why))
+                    notes.append(
+                        "%s cmd %d: 驱动 %s / agentd %s —— %s"
+                        % (label, num, d_name or "(无)", c_name or "(无)", why)
+                    )
                     continue
-                errs.append("%s cmd %d: 已知分叉登记与实际不符（登记 驱动=%s agentd=%s，"
-                            "实际 驱动=%s agentd=%s）—— 分叉变了，请重新评估"
-                            % (label, num, kd or "-", kc or "-", d_name or "-", c_name or "-"))
+                errs.append(
+                    "%s cmd %d: 已知分叉登记与实际不符（登记 驱动=%s agentd=%s，"
+                    "实际 驱动=%s agentd=%s）—— 分叉变了，请重新评估"
+                    % (label, num, kd or "-", kc or "-", d_name or "-", c_name or "-")
+                )
                 continue
             if d_name and not c_name:
-                errs.append("%s cmd %d: 驱动有 %s，agentd 缺常量（客户端无法发这条命令）"
-                            % (label, num, d_name))
+                errs.append(
+                    "%s cmd %d: 驱动有 %s，agentd 缺常量（客户端无法发这条命令）"
+                    % (label, num, d_name)
+                )
             elif c_name and not d_name:
                 driver_same_num = drv.get(num)
-                errs.append("%s cmd %d: agentd 有 %s，驱动侧没有这个命令号%s"
-                            % (label, num, c_name,
-                               "（同号驱动命令是 %s）" % driver_same_num if driver_same_num else ""))
+                errs.append(
+                    "%s cmd %d: agentd 有 %s，驱动侧没有这个命令号%s"
+                    % (
+                        label,
+                        num,
+                        c_name,
+                        "（同号驱动命令是 %s）" % driver_same_num if driver_same_num else "",
+                    )
+                )
             elif normalize(d_name, agentd_prefix) != normalize(c_name, agentd_prefix):
-                errs.append("%s cmd %d: 同号不同名 —— 驱动 %s vs agentd %s"
-                            % (label, num, d_name, c_name))
+                errs.append(
+                    "%s cmd %d: 同号不同名 —— 驱动 %s vs agentd %s" % (label, num, d_name, c_name)
+                )
 
         # 3) agentd 常量 -> 全仓调用点
         for num in sorted(cli):

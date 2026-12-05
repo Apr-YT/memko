@@ -1,0 +1,20 @@
+# ruff.toml — Python 侧格式与 lint，与 C++ 侧 .clang-format 对称
+#
+# 一条规则：格式不讨论，工具说了算。要改风格改这里，不改代码。
+# 判定口径见 docs/engineering/CODE_RULES.md 的 Python 章节。
+
+line-length = 100
+target-version = "py38"
+
+[format]
+# 与 .gitattributes 的 `* text=auto eol=lf` 对齐，不把 CRLF 带回仓库
+line-ending = "lf"
+
+[lint]
+# E/W = pycodestyle，F = pyflakes，I = isort，B = bugbear
+# 不启用 UP（pyupgrade）：`"%s" % x` 在日志拼接里没有错，批量改 f-string 有风险
+select = ["E", "F", "W", "I", "B"]
+
+[lint.per-file-ignores]
+# 构建脚本里 print 到 stdout 是它的输出协议，不是调试残留
+"scripts/*.py" = ["T201"]

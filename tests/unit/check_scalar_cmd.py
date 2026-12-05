@@ -25,6 +25,7 @@ SCALAR_CMDS 中的命令。出现即失败。
 
 用法: python tests/unit/check_scalar_cmd.py <repo_root>
 """
+
 import os
 import re
 import sys
@@ -45,7 +46,7 @@ def find_calls(src, name):
         # 不能见 "ssize_t" 就跳：调用点常写成 "ssize_t r = rwproc_call_ex(...)"，
         # 那样会把一半调用点漏掉（第一版就是这么错的，7 个只数到 2 个）。
         line_start = src.rfind("\n", 0, m.start()) + 1
-        head = src[line_start:m.start()].strip()
+        head = src[line_start : m.start()].strip()
         if head.startswith("static") or head == "ssize_t":
             continue
         # 从 '(' 起配对到对应的 ')'
@@ -64,7 +65,7 @@ def find_calls(src, name):
             i += 1
         if end is None:
             continue
-        out.append((m.start(), src[m.start():end + 1]))
+        out.append((m.start(), src[m.start() : end + 1]))
     return out
 
 
@@ -74,8 +75,7 @@ def main():
     if len(sys.argv) > 1:
         root = sys.argv[1]
     else:
-        root = os.path.abspath(os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+        root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     path = os.path.join(root, "agentd", "driver.c")
     if not os.path.exists(path):
         print("[scalar-cmd-check] SKIP: %s 不存在" % path)
@@ -96,14 +96,13 @@ def main():
 
     if bad:
         print("[scalar-cmd-check] FAIL: 标量返回值命令不能走 rwproc_call_ex")
-        print("  它把返回值当\"回写字节数\"做溢出检查，fd 号大一点就误报 overflow。")
+        print('  它把返回值当"回写字节数"做溢出检查，fd 号大一点就误报 overflow。')
         print("  改用 rwproc_call(...)（out=NULL，返回值就是标量）。")
         for line, cmd, snippet in bad:
             print("  - driver.c:%d  %s\n      %s" % (line, cmd, snippet))
         return 1
 
-    print("[scalar-cmd-check] OK (%d 个 rwproc_call_ex 调用点，无一使用标量命令)"
-          % len(calls))
+    print("[scalar-cmd-check] OK (%d 个 rwproc_call_ex 调用点，无一使用标量命令)" % len(calls))
     return 0
 
 

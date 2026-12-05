@@ -215,7 +215,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
 | PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,371 行 |
-| 结构护栏 | ✅ | 14 道，挂在 `run_tests.bat`，任一失败即退出 |
+| 结构护栏 | ✅ | 16 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
 | 性能基准 | ✅ | `scripts\benchmark.bat` 转调 `tests\bench\bench_mcp.py`（端到端延迟）。搜索/冻结/指针链类指标仍未测 |
@@ -238,7 +238,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 `test_process_maps`、`test_freeze`、`test_dump`、`test_watch`、`test_elfsym`、
 `test_version`、`test_shell_security`、`test_async_runner`。
 
-**结构护栏 14 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
+**结构护栏 16 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
 标量命令不走 `call_ex`、工具参数双向覆盖、驱动命令码三方同步、驱动 key 明文、
 ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言、
 编码规则（`scripts\check_code_rules.py`，走基线棘轮）

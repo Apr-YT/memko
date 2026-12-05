@@ -31,6 +31,7 @@ memko-mcp 工具参数一致性护栏（schema ↔ handler 参数键）
 默认 gg_repo_root 取本脚本上一级的上级（tests/unit -> gg 根）。
 退出码：0 = 无 ERR（WARN 只打印不影响退出码），1 = 有 ERR 或解析失败。
 """
+
 import os
 import re
 import sys
@@ -141,7 +142,7 @@ def strip_comments(text):
 
 # ---------------------------------------------------------------- schema 侧
 
-TOOL_PREFIX = "memko_"   # 工具名前缀；改项目名时只改这里和 schema/session 里的字符串
+TOOL_PREFIX = "memko_"  # 工具名前缀；改项目名时只改这里和 schema/session 里的字符串
 TOOL_CALL_RE = re.compile(r"\btool\(\s*\"(" + TOOL_PREFIX + r"[A-Za-z0-9_]+)\"")
 
 
@@ -154,7 +155,7 @@ def props_keys(props_text):
     end = find_matching(props_text, start, "{", "}")
     if end < 0:
         return set()
-    body = props_text[start + 1:end]
+    body = props_text[start + 1 : end]
     keys = set()
     # props 是 json{{"a", prop()}, {"b", prop()}}：每个键在自身 {".."} 块内
     # depth==1 处；depth>=2 是嵌套对象属性的子键（如 {"kv", json{{"x",..}}}），
@@ -169,7 +170,7 @@ def props_keys(props_text):
             val = []
             while j < n:
                 if body[j] == "\\" and j + 1 < n:
-                    val.append(body[j:j + 2])
+                    val.append(body[j : j + 2])
                     j += 2
                     continue
                 if body[j] == '"':
@@ -205,7 +206,7 @@ def extract_schema(root):
         rp = find_matching(text, lp, "(", ")")
         if rp < 0:
             continue
-        args = split_top(text[lp + 1:rp])
+        args = split_top(text[lp + 1 : rp])
         # tool(name, desc, props, required)
         tools[name] = props_keys(args[2]) if len(args) >= 3 else set()
     return tools
@@ -213,9 +214,12 @@ def extract_schema(root):
 
 # ---------------------------------------------------------------- session 侧
 
-KTABLE_RE = re.compile(r"\{\s*\"(" + TOOL_PREFIX + r"[A-Za-z0-9_]+)\"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,")
+KTABLE_RE = re.compile(
+    r"\{\s*\"(" + TOOL_PREFIX + r"[A-Za-z0-9_]+)\"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,"
+)
 FUNC_DEF_RE = re.compile(
-    r"(?:static\s+)?(?:json|void|bool|int)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{")
+    r"(?:static\s+)?(?:json|void|bool|int)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{"
+)
 
 # args 上取键的四种写法
 ARG_KEY_RES = (
@@ -225,12 +229,14 @@ ARG_KEY_RES = (
 )
 
 # 动态键循环：for (const char* k : {"pc","fp"}) —— 循环变量在体内当键名用
-FOR_LIST_RE = re.compile(r"for\s*\(\s*(?:const\s+)?char\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\{([^}]*)\}")
+FOR_LIST_RE = re.compile(
+    r"for\s*\(\s*(?:const\s+)?char\s*\*\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*\{([^}]*)\}"
+)
 
 
 def func_body(text, brace_pos):
     end = find_matching(text, brace_pos, "{", "}")
-    return text[brace_pos + 1:end] if end > brace_pos else ""
+    return text[brace_pos + 1 : end] if end > brace_pos else ""
 
 
 def json_param_names(sig):
@@ -302,9 +308,8 @@ def extract_session(root):
 # 键写 "*" 表示该工具全部键都放过（只用于「整包透传」这类 handler）。
 # 加白名单必须写清理由 —— 它是「这条为什么不修」的唯一记录。
 WARN_ALLOW = {
-    ("memko_annotate_add", "*"):
-        "整包委派 AnnotationStore::add()：它遍历 args 的所有键写进标注库，"
-        "schema 里的字段只是给 AI 看的文档（自由格式标注），handler 不逐个读取",
+    ("memko_annotate_add", "*"): "整包委派 AnnotationStore::add()：它遍历 args 的所有键写进标注库，"
+    "schema 里的字段只是给 AI 看的文档（自由格式标注），handler 不逐个读取",
 }
 
 # 已知的「handler 读但 schema 未声明」白名单：理论上不该有，留着记录历史例外。
@@ -320,8 +325,11 @@ ERR_ALLOW = {
 
 
 def main(argv):
-    root = norm_root(argv[1]) if len(argv) > 1 else norm_root(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    root = (
+        norm_root(argv[1])
+        if len(argv) > 1
+        else norm_root(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    )
     schema = extract_schema(root)
     table, func_keys = extract_session(root)
 
@@ -343,21 +351,23 @@ def main(argv):
         for k in sorted(read - declared):
             if (name, k) in ERR_ALLOW:
                 continue
-            errs.append("%s: handler(%s) 读取 \"%s\"，但 schema 未声明 → AI 传不出该参数"
-                        % (name, fn, k))
+            errs.append(
+                '%s: handler(%s) 读取 "%s"，但 schema 未声明 → AI 传不出该参数' % (name, fn, k)
+            )
         for k in sorted(declared - read):
             if (name, k) in WARN_ALLOW or (name, "*") in WARN_ALLOW:
                 continue
-            warns.append("%s: schema 声明 \"%s\"，handler(%s) 从不读取 → 传了无效"
-                         % (name, k, fn))
+            warns.append('%s: schema 声明 "%s"，handler(%s) 从不读取 → 传了无效' % (name, k, fn))
 
     for w in warns:
         print("[warn] " + w)
     for e in errs:
         print("[err ] " + e)
 
-    print("[tool-params] 工具 %d 个（schema %d / kTools %d），ERR %d / WARN %d"
-          % (len(set(schema) & set(table)), len(schema), len(table), len(errs), len(warns)))
+    print(
+        "[tool-params] 工具 %d 个（schema %d / kTools %d），ERR %d / WARN %d"
+        % (len(set(schema) & set(table)), len(schema), len(table), len(errs), len(warns))
+    )
     return 1 if errs else 0
 
 

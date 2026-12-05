@@ -20,13 +20,14 @@ KO 驱动」整条链。适合部署后冒烟、CI 之外的现场排查、以�
 前置：设备上 agentd 在跑，且 `adb forward tcp:34127 tcp:34127` 已建立。
 密钥：设备 /data/adb/memko/wire.key（root 读）；不传则不带 key（agentd 无鉴权时才通）。
 """
+
 import argparse
 import json
 import socket
 import struct
 import sys
 
-MAGIC = 0x47474D43          # "GGMC"
+MAGIC = 0x47474D43  # "GGMC"
 VER = 1
 REQ, RESP, ERR, EVENT, ENC, MORE = 0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020
 XOR_SEED = 0xA5
@@ -34,14 +35,40 @@ HDR = "<IHHIII"
 
 # wire_protocol.h 的枚举顺序（PING 显式 =1，其余顺序递增）
 CMD = {
-    "PING": 1, "SELF_TEST": 2, "LIST_PROCESSES": 3, "ATTACH": 4, "DETACH": 5,
-    "TARGET_INFO": 6, "MODULE_LIST": 7, "SEARCH": 8, "SEARCH_UNKNOWN_INIT": 9,
-    "SEARCH_REFINE": 10, "SEARCH_RANGE": 11, "RESULT_COUNT": 12, "GET_RESULTS": 13,
-    "CLEAR_RESULTS": 14, "READ": 15, "READ_BYTES": 16, "HEX_DUMP": 17, "WRITE": 18,
-    "SET_RESULTS": 19, "FREEZE": 20, "UNFREEZE": 21, "MODULE_BASE": 22,
-    "CALC_OFFSET": 23, "POINTER_SCAN": 24, "PAUSE": 25, "RESUME": 26,
-    "KERNEL_STATUS": 27, "DEVICE_INFO": 31, "WATCH": 32, "DISASSEMBLE": 33,
-    "VIEW_MEMORY": 34, "RESOLVE_SYMBOL": 35, "POINTER_CHAIN": 36, "AUTH": 42,
+    "PING": 1,
+    "SELF_TEST": 2,
+    "LIST_PROCESSES": 3,
+    "ATTACH": 4,
+    "DETACH": 5,
+    "TARGET_INFO": 6,
+    "MODULE_LIST": 7,
+    "SEARCH": 8,
+    "SEARCH_UNKNOWN_INIT": 9,
+    "SEARCH_REFINE": 10,
+    "SEARCH_RANGE": 11,
+    "RESULT_COUNT": 12,
+    "GET_RESULTS": 13,
+    "CLEAR_RESULTS": 14,
+    "READ": 15,
+    "READ_BYTES": 16,
+    "HEX_DUMP": 17,
+    "WRITE": 18,
+    "SET_RESULTS": 19,
+    "FREEZE": 20,
+    "UNFREEZE": 21,
+    "MODULE_BASE": 22,
+    "CALC_OFFSET": 23,
+    "POINTER_SCAN": 24,
+    "PAUSE": 25,
+    "RESUME": 26,
+    "KERNEL_STATUS": 27,
+    "DEVICE_INFO": 31,
+    "WATCH": 32,
+    "DISASSEMBLE": 33,
+    "VIEW_MEMORY": 34,
+    "RESOLVE_SYMBOL": 35,
+    "POINTER_CHAIN": 36,
+    "AUTH": 42,
 }
 
 
@@ -85,7 +112,7 @@ class Client:
             if rflags & ENC:
                 payload = bytes(xor_payload(bytearray(payload)))
                 self.enc = True
-            if rflags & EVENT:      # 事件帧不占 seq，跳过继续等响应
+            if rflags & EVENT:  # 事件帧不占 seq，跳过继续等响应
                 continue
             if seq != self.seq:
                 continue
@@ -102,8 +129,9 @@ class Client:
                     if f2 & ENC:
                         piece = bytes(xor_payload(bytearray(piece)))
                     if s2 != seq or c2 != rcmd or not (f2 & RESP):
-                        raise RuntimeError("fragment out of order (seq %d/%d cmd %d/%d)"
-                                           % (s2, seq, c2, rcmd))
+                        raise RuntimeError(
+                            "fragment out of order (seq %d/%d cmd %d/%d)" % (s2, seq, c2, rcmd)
+                        )
                     parts += piece
                     if not (f2 & MORE):
                         break
@@ -126,21 +154,42 @@ def main():
 
     sub.add_parser("ping")
     sub.add_parser("info")
-    p = sub.add_parser("ls"); p.add_argument("--filter", default="")
-    p = sub.add_parser("attach"); p.add_argument("pid", type=int)
-    p = sub.add_parser("read"); p.add_argument("addr"); p.add_argument("--len", type=int, default=16)
-    p = sub.add_parser("search"); p.add_argument("value"); p.add_argument("--type", default="dword")
+    p = sub.add_parser("ls")
+    p.add_argument("--filter", default="")
+    p = sub.add_parser("attach")
+    p.add_argument("pid", type=int)
+    p = sub.add_parser("read")
+    p.add_argument("addr")
+    p.add_argument("--len", type=int, default=16)
+    p = sub.add_parser("search")
+    p.add_argument("value")
+    p.add_argument("--type", default="dword")
     p.add_argument("--region", default="anonymous")
-    p = sub.add_parser("results"); p.add_argument("--limit", type=int, default=5)
-    p = sub.add_parser("disasm"); p.add_argument("addr"); p.add_argument("--len", type=int, default=32)
-    p = sub.add_parser("resolve"); p.add_argument("addr")
-    p = sub.add_parser("dump"); p.add_argument("addr"); p.add_argument("--len", type=int, default=256)
+    p = sub.add_parser("results")
+    p.add_argument("--limit", type=int, default=5)
+    p = sub.add_parser("disasm")
+    p.add_argument("addr")
+    p.add_argument("--len", type=int, default=32)
+    p = sub.add_parser("resolve")
+    p.add_argument("addr")
+    p = sub.add_parser("dump")
+    p.add_argument("addr")
+    p.add_argument("--len", type=int, default=256)
     p.add_argument("--out", default=None)
-    p = sub.add_parser("ptrscan"); p.add_argument("addr"); p.add_argument("--lookback", type=int, default=0)
-    p = sub.add_parser("chain"); p.add_argument("addr"); p.add_argument("--depth", type=int, default=4)
-    p = sub.add_parser("freeze"); p.add_argument("addr"); p.add_argument("value"); p.add_argument("--type", default="dword")
-    p = sub.add_parser("unfreeze"); p.add_argument("addr", nargs="?", default=None)
-    p = sub.add_parser("watch"); p.add_argument("subop", choices=["set", "poll", "clear"])
+    p = sub.add_parser("ptrscan")
+    p.add_argument("addr")
+    p.add_argument("--lookback", type=int, default=0)
+    p = sub.add_parser("chain")
+    p.add_argument("addr")
+    p.add_argument("--depth", type=int, default=4)
+    p = sub.add_parser("freeze")
+    p.add_argument("addr")
+    p.add_argument("value")
+    p.add_argument("--type", default="dword")
+    p = sub.add_parser("unfreeze")
+    p.add_argument("addr", nargs="?", default=None)
+    p = sub.add_parser("watch")
+    p.add_argument("subop", choices=["set", "poll", "clear"])
     p.add_argument("addr", nargs="?", default=None)
 
     a = ap.parse_args()
@@ -186,7 +235,10 @@ def main():
             hx = root.get("hex") or ""
             got = root.get("bytes") or 0
             if got == 0:
-                sys.stdout.write("read stopped at +0x%x: %s\n" % (done, json.dumps(root, ensure_ascii=False)[:160]))
+                sys.stdout.write(
+                    "read stopped at +0x%x: %s\n"
+                    % (done, json.dumps(root, ensure_ascii=False)[:160])
+                )
                 break
             chunks.append(bytes.fromhex(hx))
             done += got

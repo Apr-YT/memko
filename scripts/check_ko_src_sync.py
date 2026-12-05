@@ -20,6 +20,7 @@ build/rwProcMem33/（保留上游 history 与 remote）。本脚本负责发现�
 同步方法（在工作副本改动**已经验证过**之后执行）:
     python scripts/sync_ko_src.py <gg-root>
 """
+
 import hashlib
 import os
 import sys
@@ -90,6 +91,7 @@ def check_retired_ggtouch(root):
         return 1
     return 0
 
+
 def main():
     if len(sys.argv) < 2:
         print("[ko-sync] usage: check_ko_src_sync.py <gg-root>", file=sys.stderr)
@@ -124,8 +126,10 @@ def main():
             continue
 
         failures += 1
-        print("[ko-sync] FAIL: %s 与工作副本不一致（%d 个文件）"
-              % (name, len(only_snap) + len(only_work) + len(differ)))
+        print(
+            "[ko-sync] FAIL: %s 与工作副本不一致（%d 个文件）"
+            % (name, len(only_snap) + len(only_work) + len(differ))
+        )
         if only_work:
             print("  只在工作副本（build/）里 —— 改了但没同步到 ko/：")
             for p in only_work[:10]:

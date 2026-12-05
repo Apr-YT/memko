@@ -57,10 +57,11 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 
 
 ## 约定
 
-- **编码规则**：写任何代码前读 `docs/engineering/CODE_RULES.md`。命名、格式、
-  资源、错误处理、禁止项都在那里，且每条标了"谁来判定"——能静态判的进
-  `check_code_rules.py`（挂在 `run_tests.bat`），编译器能判的靠编译选项，
-  只能人工的不假装检查过。格式一律由 `.clang-format` 决定，不手工调。
+- **编码规则**：写任何代码前读 `docs/engineering/CODE_RULES.md`。C++ 与 Python
+  各一套，每条都标了"谁来判定"——能静态判的进 `check_code_rules.py` /
+  `check_py_rules.py`（都挂在 `run_tests.bat`），编译器与 lint 能判的靠编译选项和
+  ruff，只能人工的不假装检查过。格式一律由 `.clang-format` / `ruff.toml` 决定，
+  不手工调。
 - 提交信息：`<域>: <动词开头的一句话>`（域 = agentd / server / wire / ko / scripts / docs / tests / chore）
 - 新增工具三处同步：`schema.cpp`、`session.cpp` 的 `kTools[]`、agentd handler。
   前两处由 `check_dispatch_consistency.py` 守，第三处由 `check_wire_dispatch.py` 守

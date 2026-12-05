@@ -13,6 +13,7 @@
   因此映射表必须来自**设备自带的厂商模块**（/vendor/lib/modules），
   它们与设备内核是同一套源码编出来的。
 """
+
 import glob
 import json
 import os
@@ -20,32 +21,34 @@ import struct
 import sys
 
 MODULE_NAME_LEN = 56
-OLD_ENTRY = 8 + MODULE_NAME_LEN          # struct modversion_info: u32 crc + char name[56]
+OLD_ENTRY = 8 + MODULE_NAME_LEN  # struct modversion_info: u32 crc + char name[56]
 
 
 def sections(data):
     """返回 {section_name: (offset, size)}，仅解析 64 位 ELF。"""
-    if data[:4] != b'\x7fELF':
+    if data[:4] != b"\x7fELF":
         raise SystemExit("not ELF")
     if data[4] != 2:
         raise SystemExit("not ELF64")
-    endian = '<' if data[5] == 1 else '>'
-    e_shoff = struct.unpack_from(endian + 'Q', data, 0x28)[0]
-    e_shentsize = struct.unpack_from(endian + 'H', data, 0x3A)[0]
-    e_shnum = struct.unpack_from(endian + 'H', data, 0x3C)[0]
-    e_shstrndx = struct.unpack_from(endian + 'H', data, 0x3E)[0]
-    shstr_off = struct.unpack_from(endian + 'Q', data, e_shoff + e_shstrndx * e_shentsize + 0x18)[0]
-    shstr_size = struct.unpack_from(endian + 'Q', data, e_shoff + e_shstrndx * e_shentsize + 0x20)[0]
-    shstr = data[shstr_off:shstr_off + shstr_size]
+    endian = "<" if data[5] == 1 else ">"
+    e_shoff = struct.unpack_from(endian + "Q", data, 0x28)[0]
+    e_shentsize = struct.unpack_from(endian + "H", data, 0x3A)[0]
+    e_shnum = struct.unpack_from(endian + "H", data, 0x3C)[0]
+    e_shstrndx = struct.unpack_from(endian + "H", data, 0x3E)[0]
+    shstr_off = struct.unpack_from(endian + "Q", data, e_shoff + e_shstrndx * e_shentsize + 0x18)[0]
+    shstr_size = struct.unpack_from(endian + "Q", data, e_shoff + e_shstrndx * e_shentsize + 0x20)[
+        0
+    ]
+    shstr = data[shstr_off : shstr_off + shstr_size]
 
     out = {}
     for i in range(e_shnum):
         off = e_shoff + i * e_shentsize
-        name_off = struct.unpack_from(endian + 'I', data, off)[0]
-        sh_offset = struct.unpack_from(endian + 'Q', data, off + 0x18)[0]
-        sh_size = struct.unpack_from(endian + 'Q', data, off + 0x20)[0]
-        end = shstr.find(b'\0', name_off)
-        name = shstr[name_off:end].decode('ascii', 'replace')
+        name_off = struct.unpack_from(endian + "I", data, off)[0]
+        sh_offset = struct.unpack_from(endian + "Q", data, off + 0x18)[0]
+        sh_size = struct.unpack_from(endian + "Q", data, off + 0x20)[0]
+        end = shstr.find(b"\0", name_off)
+        name = shstr[name_off:end].decode("ascii", "replace")
         out[name] = (sh_offset, sh_size)
     return out
 
@@ -56,20 +59,24 @@ def crc_sites(data):
     sites = {}
 
     # 旧式 __versions: 每条 = u32 crc + char name[56]
-    if '__versions' in sec:
-        off, size = sec['__versions']
+    if "__versions" in sec:
+        off, size = sec["__versions"]
         for j in range(size // OLD_ENTRY):
             eoff = off + j * OLD_ENTRY
-            sym = data[eoff + 8:eoff + 8 + MODULE_NAME_LEN].split(b'\0')[0].decode('ascii', 'replace')
+            sym = (
+                data[eoff + 8 : eoff + 8 + MODULE_NAME_LEN]
+                .split(b"\0")[0]
+                .decode("ascii", "replace")
+            )
             if sym:
                 sites.setdefault(sym, []).append(eoff)
 
     # 扩展式: __version_ext_names（NUL 分隔）与 __version_ext_crcs（u32 数组）一一对应
-    if '__version_ext_names' in sec and '__version_ext_crcs' in sec:
-        noff, nsize = sec['__version_ext_names']
-        coff, csize = sec['__version_ext_crcs']
-        blob = data[noff:noff + nsize]
-        names = [x.decode('ascii', 'replace') for x in blob.split(b'\0') if x]
+    if "__version_ext_names" in sec and "__version_ext_crcs" in sec:
+        noff, nsize = sec["__version_ext_names"]
+        coff, csize = sec["__version_ext_crcs"]
+        blob = data[noff : noff + nsize]
+        names = [x.decode("ascii", "replace") for x in blob.split(b"\0") if x]
         n = min(len(names), csize // 4)
         for i in range(n):
             sites.setdefault(names[i], []).append(coff + i * 4)
@@ -80,29 +87,35 @@ def crc_sites(data):
 def build_map(ko_dir):
     """扫描设备厂商模块，建 symbol -> crc。ext 优先（与内核读取顺序一致）。"""
     m = {}
-    files = sorted(glob.glob(os.path.join(ko_dir, '*.ko')))
+    files = sorted(glob.glob(os.path.join(ko_dir, "*.ko")))
     for fp in files:
         try:
-            data = open(fp, 'rb').read()
+            data = open(fp, "rb").read()
             sec = sections(data)
         except Exception as e:
             print(f"  skip {os.path.basename(fp)}: {e}")
             continue
         # 先旧式，再 ext 覆盖（ext 更权威）
-        if '__versions' in sec:
-            off, size = sec['__versions']
+        if "__versions" in sec:
+            off, size = sec["__versions"]
             for j in range(size // OLD_ENTRY):
                 eoff = off + j * OLD_ENTRY
-                crc = struct.unpack_from('<I', data, eoff)[0]
-                sym = data[eoff + 8:eoff + 8 + MODULE_NAME_LEN].split(b'\0')[0].decode('ascii', 'replace')
+                crc = struct.unpack_from("<I", data, eoff)[0]
+                sym = (
+                    data[eoff + 8 : eoff + 8 + MODULE_NAME_LEN]
+                    .split(b"\0")[0]
+                    .decode("ascii", "replace")
+                )
                 if sym:
                     m[sym] = crc
-        if '__version_ext_names' in sec and '__version_ext_crcs' in sec:
-            noff, nsize = sec['__version_ext_names']
-            coff, csize = sec['__version_ext_crcs']
-            names = [x.decode('ascii', 'replace') for x in data[noff:noff + nsize].split(b'\0') if x]
+        if "__version_ext_names" in sec and "__version_ext_crcs" in sec:
+            noff, nsize = sec["__version_ext_names"]
+            coff, csize = sec["__version_ext_crcs"]
+            names = [
+                x.decode("ascii", "replace") for x in data[noff : noff + nsize].split(b"\0") if x
+            ]
             for i in range(min(len(names), csize // 4)):
-                m[names[i]] = struct.unpack_from('<I', data, coff + i * 4)[0]
+                m[names[i]] = struct.unpack_from("<I", data, coff + i * 4)[0]
     print(f"map: {len(files)} modules, {len(m)} unique symbols")
     return m
 
@@ -112,17 +125,22 @@ def build_map(ko_dir):
 # 覆盖不到，模块加载会报 "disagrees about version of symbol"。该表来自设备内核本身。
 KCRCTAB_DEFAULT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
-    '..', 'build', 'rwProcMem33', 'assets', 'kcrctab_6.12.69.json')
+    "..",
+    "build",
+    "rwProcMem33",
+    "assets",
+    "kcrctab_6.12.69.json",
+)
 
 
 def load_kcrctab(path):
-    with open(path, 'r', encoding='utf-8') as f:
+    with open(path, "r", encoding="utf-8") as f:
         raw = json.load(f)
-    return {k: int(v) & 0xffffffff for k, v in raw.items()}
+    return {k: int(v) & 0xFFFFFFFF for k, v in raw.items()}
 
 
 def patch(target, m):
-    data = open(target, 'rb').read()
+    data = open(target, "rb").read()
     sites = crc_sites(data)
     if not sites:
         print(f"{target}: 没有 __versions / __version_ext_* 段")
@@ -137,28 +155,29 @@ def patch(target, m):
             continue
         dcr = m[sym]
         for off in offs:
-            cur = struct.unpack_from('<I', buf, off)[0]
+            cur = struct.unpack_from("<I", buf, off)[0]
             if cur == dcr:
                 same += 1
                 continue
-            struct.pack_into('<I', buf, off, dcr)
+            struct.pack_into("<I", buf, off, dcr)
             patched += 1
             print(f"  {os.path.basename(target)}: {sym} 0x{cur:08x} -> 0x{dcr:08x}")
 
     if patched:
-        open(target, 'wb').write(buf)
+        open(target, "wb").write(buf)
     print(f"{target}: patched={patched} same={same} missing={len(missing)}")
     if missing:
         print(f"  MISSING from device map: {', '.join(sorted(missing))}")
     return patched
 
 
-if __name__ == '__main__':
-    if len(sys.argv) < 3:
-        raise SystemExit(__doc__)
-    ko_dir, targets = sys.argv[1], sys.argv[2:]
+def main(argv) -> int:
+    if len(argv) < 3:
+        print(__doc__)
+        return 2
+    ko_dir, targets = argv[1], argv[2:]
     mapping = build_map(ko_dir)
-    tab_path = os.environ.get('KCRCTAB', KCRCTAB_DEFAULT)
+    tab_path = os.environ.get("KCRCTAB", KCRCTAB_DEFAULT)
     if os.path.exists(tab_path):
         tab = load_kcrctab(tab_path)
         filler = {k: v for k, v in tab.items() if k not in mapping}
@@ -168,3 +187,8 @@ if __name__ == '__main__':
         print(f"kcrctab: 缺 {tab_path}，仅用设备模块映射")
     for t in targets:
         patch(t, mapping)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

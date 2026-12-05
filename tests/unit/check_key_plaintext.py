@@ -18,6 +18,7 @@ key 从哪来（按顺序取，取到即用）：
 用法: python check_key_plaintext.py <gg-root>
 退出码: 0=未命中, 1=命中 / git 不可用, 2=没有 key 可查(SKIP)
 """
+
 import os
 import subprocess
 import sys
@@ -26,8 +27,7 @@ ENV_KEYS = ("GG_PROC_MEM_KEY", "GG_PROC_BP_KEY")
 CONF_REL = os.path.join("configs", "agentd.local.conf")
 # 当前键名在前，两代旧名在后：48f41cb 把 RWPROC_* 迁到 NK_*，本脚本没跟改，
 # 于是配置换成新名后 load_keys 一条都匹配不上，护栏静默降级成 SKIP。
-CONF_NAMES = ("NK_MEM", "NK_BRK",
-              "RWPROC_MEM_KEY", "RWPROC_BP_KEY", "GG_MEM_KEY", "GG_BRK_KEY")
+CONF_NAMES = ("NK_MEM", "NK_BRK", "RWPROC_MEM_KEY", "RWPROC_BP_KEY", "GG_MEM_KEY", "GG_BRK_KEY")
 MIN_LEN = 16
 
 
@@ -53,8 +53,7 @@ def load_keys(root):
 
 
 def tracked_files(root):
-    out = subprocess.run(["git", "-C", root, "ls-files", "-z"],
-                         capture_output=True)
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True)
     if out.returncode != 0:
         return None
     return [p for p in out.stdout.split(b"\0") if p]
@@ -68,8 +67,10 @@ def main():
 
     keys = load_keys(root)
     if not keys:
-        print("SKIP: no driver key available (set GG_PROC_MEM_KEY/GG_PROC_BP_KEY "
-              "or write %s)" % CONF_REL)
+        print(
+            "SKIP: no driver key available (set GG_PROC_MEM_KEY/GG_PROC_BP_KEY "
+            "or write %s)" % CONF_REL
+        )
         return 2
 
     files = tracked_files(root)
@@ -106,8 +107,7 @@ def main():
         print("tracked files scanned: %d, hits: %d" % (scanned, len(hits)))
         return 1
 
-    print("OK: %d tracked files scanned, %d key(s) absent in plaintext"
-          % (scanned, len(keys)))
+    print("OK: %d tracked files scanned, %d key(s) absent in plaintext" % (scanned, len(keys)))
     return 0
 
 

@@ -10,21 +10,29 @@
 
 依赖 gg MCP（127.0.0.1:8788）。
 """
+
 import argparse
 import json
 import struct
+import sys
 import urllib.request
 from collections import defaultdict
 
 MCP = "http://127.0.0.1:8788/mcp"
-GUOBJ_OFF = 0xA76B028        # base + 这个 = GUObjectArray 指针槽（今天实测）
-ITEM_SIZE = 0x18             # FUObjectItem
-READ_CHUNK = 0x10000         # 单次读取上限（64KB）
+GUOBJ_OFF = 0xA76B028  # base + 这个 = GUObjectArray 指针槽（今天实测）
+ITEM_SIZE = 0x18  # FUObjectItem
+READ_CHUNK = 0x10000  # 单次读取上限（64KB）
 
 
 def call(name, args, timeout=120):
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": name, "arguments": args}}).encode()
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+    ).encode()
     req = urllib.request.Request(MCP, body, {"Content-Type": "application/json"})
     j = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
     if j["result"].get("isError"):
@@ -50,7 +58,7 @@ def rd(addr, n):
             break
         out += b
         got += len(b)
-        if len(b) < want:      # 短读：下一页可能没驻留，跳过去
+        if len(b) < want:  # 短读：下一页可能没驻留，跳过去
             break
     return out
 
@@ -78,11 +86,11 @@ def enum_objects(base):
     b = rd(guobj, 0x30)
     if len(b) < 0x30:
         raise SystemExit("读 FUObjectArray 失败")
-    num = i32(b, 0x00)            # 实测这个字段是对象总数
-    objs_ptr = q(b, 0x10)         # FUObjectItem** 块指针数组
+    num = i32(b, 0x00)  # 实测这个字段是对象总数
+    objs_ptr = q(b, 0x10)  # FUObjectItem** 块指针数组
     chunk0 = q(rd(objs_ptr, 8), 0)
 
-    per_chunk = 65536             # UE4 默认 64K item/块
+    per_chunk = 65536  # UE4 默认 64K item/块
     ptrs = []
     for ci in range((num + per_chunk - 1) // per_chunk):
         cb = q(rd(objs_ptr + ci * 8, 8), 0)
@@ -120,9 +128,9 @@ def main():
         b = rd(p, 0x28)
         if len(b) < 0x28:
             continue
-        cls = q(b, 0x10)          # UClass*
+        cls = q(b, 0x10)  # UClass*
         flags = i32(b, 0x08)
-        name_idx = i32(b, 0x18)   # FName 的 index 部分
+        name_idx = i32(b, 0x18)  # FName 的 index 部分
         groups[cls].append((p, flags, name_idx))
 
     total_sampled = sum(len(v) for v in groups.values())
@@ -132,15 +140,19 @@ def main():
     for cls, items in sorted(groups.items(), key=lambda kv: -len(kv[1]))[:15]:
         p, flags, nidx = items[0]
         pct = 100.0 * len(items) / max(1, total_sampled)
-        print(f"0x{cls:>12X}  {len(items):>8}  {pct:>6.1f}%  0x{p:X} (idx={nidx}, flags=0x{flags:X})")
+        print(
+            f"0x{cls:>12X}  {len(items):>8}  {pct:>6.1f}%  0x{p:X} (idx={nidx}, flags=0x{flags:X})"
+        )
 
     # 反查：这些 Class 对象自己在对象数组里吗（能拿到 Class 的 Name）
     print()
     pset = set(ptrs)
     in_arr = [c for c in groups if c in pset]
-    print(f"其中 {len(in_arr)}/{len(groups)} 个 Class 指针本身也在对象数组里"
-          f"（说明可以顺着 Class 拿它的 FName）")
+    print(
+        f"其中 {len(in_arr)}/{len(groups)} 个 Class 指针本身也在对象数组里"
+        f"（说明可以顺着 Class 拿它的 FName）"
+    )
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

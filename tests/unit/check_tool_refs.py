@@ -18,6 +18,7 @@ check_dispatch_consistency.py 会放行；而 ui/main.cpp、tools/*.py、tests/*
 用法: python check_tool_refs.py <gg-root>
 退出码: 0=通过（可能有 WARN）, 1=有 ERR, 2=前置缺失
 """
+
 import os
 import re
 import sys
@@ -42,8 +43,11 @@ SKIP_PATH_FRAG = ("ko\\upstream", "docs\\archive", "docs\\audit")
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    )
     root = re.sub(r"^/([a-zA-Z])/", lambda m: m.group(1).upper() + ":/", root)
     root = os.path.normpath(root)
 
@@ -52,11 +56,17 @@ def main():
         print("[tool-refs] SKIP: 找不到 server/mcp/schema.cpp")
         return 2
 
-    auth = set(re.findall(r'tool\(\s*"(' + TOOL_PREFIX + r'[a-z_]+)"',
-                          open(sc, encoding="utf-8", errors="replace").read()))
+    auth = set(
+        re.findall(
+            r'tool\(\s*"(' + TOOL_PREFIX + r'[a-z_]+)"',
+            open(sc, encoding="utf-8", errors="replace").read(),
+        )
+    )
     if len(auth) < MIN_AUTH:
-        print(f"[tool-refs] FAIL: schema 只解析到 {len(auth)} 个工具名，应 ≥{MIN_AUTH}"
-              f"（前缀改了？正则失效必须炸）")
+        print(
+            f"[tool-refs] FAIL: schema 只解析到 {len(auth)} 个工具名，应 ≥{MIN_AUTH}"
+            f"（前缀改了？正则失效必须炸）"
+        )
         return 1
 
     # 扫全仓：每个工具名字符串 -> 出现在哪些文件
@@ -116,11 +126,12 @@ def main():
         print()
         for f in fails:
             print(f"[FAIL] {f}")
-        print(f"\n 改名要改全：schema/、session/、ui/、tools/、tests/、scripts/ 都引用工具名。")
+        print("\n 改名要改全：schema/、session/、ui/、tools/、tests/、scripts/ 都引用工具名。")
         return 1
 
-    print(f"[tool-refs] OK：{ref_total} 处引用全部落在 schema 的 {len(auth)} 个名字内，"
-          f"无旧前缀残留")
+    print(
+        f"[tool-refs] OK：{ref_total} 处引用全部落在 schema 的 {len(auth)} 个名字内，无旧前缀残留"
+    )
     return 0
 
 

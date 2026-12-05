@@ -3,9 +3,9 @@
 2026-12-06 定稿。规则本体在第一节，判定口径在第二节。**一条规则如果没有可
 执行的检查，它就只是建议**，所以每条都要能回答"谁在我违规时告诉我"。
 
-执行入口：`scripts/check_code_rules.py`，挂在 `tests/unit/run_tests.bat` 最后一道。
+执行入口：`tests/unit/run_tests.bat`，C++ 与 Python 各两道。
 
-## 一、规则
+## 一、C++ 规则
 
 ### 语言边界
 
@@ -58,10 +58,40 @@
 
 ### 错误处理
 
-- **项目统一禁用异常**，接口用错误码返回
+**自研代码不得 `throw`。** 与第三方库交互处允许 `try/catch`，但必须同时满足：
+
+1. 作用域最小——只包住那一次调用
+2. catch 后立即转成错误码或协议错误
+3. 不 rethrow 穿越自研接口
+
+新增 `catch` 需注释说明兜的是哪个库的哪种失败。
+
+为什么不连 `-fno-exceptions` 一起关，见第五节。
+
+其余：
+
 - 错误码定义在 `enum class` 中，语义唯一，不复用
 - 禁止静默吞错；早返回分支必须经过统一清理（RAII 或作用域守卫）
 - 禁止在析构函数中抛异常
+
+### 整数与内存布局
+
+进程内存读写与 wire 协议是这个项目的主干，宽度错一位就是错地址：
+
+- 协议结构体、内核交互一律固定宽度（`uint32_t` 而非 `unsigned`）
+- 结构体加 `static_assert(sizeof(x) == N)` 锁布局，禁止依赖隐式 padding
+- 禁止用 `int` 存地址偏移；地址与偏移一律 `uint64_t` / `uintptr_t`
+
+### 未定义行为
+
+- 指针类型双关用 `memcpy`，不用 `reinterpret_cast` 后再解引用
+- 移位量必须小于位宽
+- 不依赖有符号溢出
+
+### 隐式转换
+
+- 单参构造一律 `explicit`
+- 只读成员函数标 `const`
 
 ### 禁止项
 
@@ -69,7 +99,66 @@
 - 未使用 `[[nodiscard]]` 返回值
 - 裸 `new` / `delete` 承担所有权
 
-## 二、判定分工
+## 二、Python 规则
+
+项目里 Python 只有一类角色：**结构护栏与设备工具**（27 个文件、约 4.6k 行）。
+规则围绕这个角色定，不套通用工程规范。
+
+### 格式与 lint
+
+**ruff 一家管**，格式不讨论。配置在根 `ruff.toml`：
+
+| 项 | 值 |
+|---|---|
+| `line-length` | 100 |
+| `target-version` | `py38` |
+| `lint.select` | `E` `F` `W` `I` `B` |
+
+不启用 `UP`（pyupgrade）：`"%s" % x` 在日志拼接里没有错，批量改 f-string 有风险。
+
+ruff 未安装时 `run_tests.bat` 打印 `[SKIP]` 并继续——**不静默跳过**，因为静默跳过
+看起来和通过一样。
+
+### 脚本契约
+
+每个可执行脚本必须满足：
+
+```python
+def main(argv) -> int:
+    ...
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+```
+
+- 退出码语义固定：`0` 通过、`1` 检查失败、`2` 环境或参数错误
+- 输出前缀统一 `[脚本名]`，成功一行 `OK`，失败 `FAIL` + 明细
+- 被 import 的模块（无入口）在 `check_py_rules.py` 的 `NO_MAIN_OK` 里登记并写理由
+
+### 禁止吞错
+
+这几条都是踩出来的：
+
+- 禁止 `except: pass`、`except Exception: pass`
+- 禁止 `stderr=subprocess.DEVNULL`
+- `check=False` 之后必须在同一函数内检查 `returncode`
+- 禁止在 `.py` / `.bat` / `.sh` 里用 `2>/dev/null` 藏命令错误
+
+`clang-format` 键名打错被 `2>/dev/null` 藏起来，表现成"整份文件被删"的假 diff，
+查了两轮才发现。
+
+### 文件 IO
+
+- 文本 `open` 必须显式 `encoding="utf-8"`（Windows 默认 GBK，出过假乱码）
+- 写文件必须显式 `newline="\n"`，避免 CRLF 进仓库
+- 需要保留原始行尾的工具（如二进制安全修补）用 `newline=""`，并注释说明
+
+`newline` 这条是当天踩的：命令行里 `open(..., "w")` 把 618 行脚本写成 CRLF，
+差点提交。
+
+## 三、判定分工
 
 规则分三类：能静态判定的、编译器能判的、只能人工的。**分不清哪类，就会误以为
 检查过了。**
@@ -91,7 +180,12 @@
 | `new[]` / `delete` 配对 | 同上 | 0 |
 | `malloc` / `new` 混用 | 同上 | 0 |
 | 同一 `enum` 内取值重复 | 同上 | 0 |
-| 格式 | `clang-format --dry-run --Werror` | 48 个文件 |
+| C++ 格式 | `clang-format --dry-run --Werror` | 48 文件 |
+| Python 格式与 lint | `ruff format --check` + `ruff check` | 0 |
+| Python 脚本契约 / 吞错 / 编码 | `check_py_rules.py` | 0 |
+| 整数宽度与结构体布局 | **人工审查** + `static_assert` | — |
+| 未定义行为 | `-fsanitize=undefined`（测试构建） | — |
+| `explicit` / `const` 正确性 | clang-tidy（未接入） | — |
 | RAII 是否真正接管所有权 | **人工审查** | — |
 | 裸管理三条例外是否成立 | **人工审查** | — |
 | 错误码是否跨语义复用 | **人工审查** | — |
@@ -99,23 +193,24 @@
 | `[[nodiscard]]` 返回值被丢弃 | 编译器 `-Wunused-result` | — |
 | 有符号 / 无符号混用 | 编译器 `-Wsign-compare` | — |
 
-最后五行**没有自动化检查**。`run_tests.bat` 全绿不代表它们被验证过。
+最后六行**没有自动化检查**。`run_tests.bat` 全绿不代表它们被验证过。
 
-`throw` 检查只能抓显式 `throw` 语句。析构函数里调用一个会抛的函数（隐式抛出）
-抓不到——这部分归人工。
+`throw` 检查只能抓显式 `throw`。析构函数里调用一个会抛的函数（隐式抛出）抓不到，
+归人工。
 
-## 三、基线棘轮
+## 四、基线棘轮
 
-存量违规冻结在 `tests/unit/code_rules_baseline.json`，判定依据是 `文件|说明`
-的集合（**不含行号** —— 行号随编辑漂移，会导致假新增）。
+C++ 侧存量违规冻结在 `tests/unit/code_rules_baseline.json`，判定依据是
+`文件|说明 → 出现次数`（**不含行号**——行号随编辑漂移，会导致假新增；记次数是
+因为同一文件里 15 处 `(int)` 强转只留 1 个 key 的话，第 16 处就查不出来）。
 
 - 新增违规 → 检查失败，退出码 1
 - 修掉违规 → 自动通过，不必同步基线
 - 存量整改完成后，跑 `--update-baseline` 把基线降下来
 
-旧债不阻塞当前工作，新债进不来。
+Python 侧存量已清零（10 处全部修掉），不需要基线。
 
-## 四、存量清单与整改顺序
+## 五、C++ 存量清单与整改顺序
 
 共 141 处规则违规 + 48 个文件待格式化。按"改错代价"排序，不按数量：
 
@@ -135,31 +230,38 @@
 先做 1–7：不改变运行时语义，编译器能证明改对了。8–9 动控制流，需单测覆盖。
 10 放最后，因为它会把前面所有改动都卷进同一个大 diff。
 
-## 五、已知冲突：禁异常 vs 第三方库
+## 六、为什么不关 `-fno-exceptions`
 
-规则要求"项目统一禁用异常"，但 `server/` 依赖 `nlohmann::json`，而这个库靠异常
-报错：
+规则要求"自研代码不抛异常"，但**不关编译期的异常支持**。这是刻意的，理由如下。
+
+`server/` 依赖 `nlohmann::json`，这个库靠异常报错：
 
 | 调用 | 何时抛 | 用量 |
 |---|---|---:|
 | `json::parse(s)` | 语法错误 | 10 |
-| `json::parse(s)` 后 `.get<T>()` | 类型不符（`type_error`） | 102 |
+| `.get<T>()` | 类型不符（`type_error`） | 102 |
 | `.value(key, default)` | 键存在但类型不符 —— **有默认值也会抛** | 140 |
 | `.dump()` | 内容含非法 UTF-8（`type_error.316`） | 12 |
 
-`server/mcp/protocol.cpp` 里那段注释记录过真实事故：`dump()` 在 try 外，读到
-非法 UTF-8 直接 terminate 整个进程，表现为"server 莫名退出"。
+关掉 `-fno-exceptions` 必须同时定义 `JSON_NOEXCEPTION`，否则 nlohmann 内部的
+`throw` 编译不过。而 `JSON_NOEXCEPTION` 把库的错误路径换成 `std::abort()`：
 
-严格禁异常意味着 242 处取值全部改成"先 `is_xxx()` 再取"，加上
-`parse(raw, nullptr, false)` + `is_discarded()`、`dump(-1, ' ', false,
-error_handler_t::replace)`。这是一次协议层重写，不是顺手改。
+| | 现在 | `-fno-exceptions` + `JSON_NOEXCEPTION` |
+|---|---|---|
+| 畸形 JSON-RPC | 返回 `-32700` / `-32600` | **进程 abort** |
+| 字段类型不符 | 返回 `-32602` / `-32603` | **进程 abort** |
+| 完备性 | 靠 16 处 catch | 编译器保证 |
 
-两条路，**未定之前 4 处 `throw` 留在基线里**：
+不是让程序更健壮，是让程序死得更确定。这个 server 的 http 模式绑 `127.0.0.1:8788`
+加 token，对端是同机任意进程，AI 客户端发畸形 JSON 是常态（流式截断、版本不一致、
+超大整数）。一次 abort 就是所有会话同时断，排查时只能看到"进程没了"。
 
-- **A 严格**：按上段重写。自研代码零 `throw`、零 `catch`，所有错误走返回码。
-  工作量大，好处是行为可穷举、无隐藏控制流。
-- **B 边界例外**（建议）：自研代码不主动 `throw`（`throw` 语句归零），与第三方
-  库交互处允许 `try/catch`，但必须①作用域最小 ②catch 后立刻转成错误码或协议
-  错误 ③不 rethrow 穿越自研接口。这样规则可执行，代价是承认"异常只存在于边界"。
+`server/mcp/protocol.cpp` 里那段注释记着真实事故：`dump()` 写在 try 外，读到非法
+UTF-8 直接 terminate，表现为"server 莫名退出"。后来才补上 catch。
 
-选 B 需要把这句话写进规则正文，否则检查器与文档会长期不一致。
+所以规则停在"自研不抛、边界转换"这一层。**如果将来要关 `-fno-exceptions`**，
+需要同时接受"畸形输入 = 进程 abort"，并补 fuzz 覆盖边界——这是一次协议层重写，
+不是改编译选项。
+
+另：`_t` 后缀严格说归 POSIX 保留，自定义类型用它在标准层面属未定义命名域。Linux
+内核、GLib、FreeBSD 都在用，实际风险接近零。项目 C 侧已大量 `_t`，一致性优先。

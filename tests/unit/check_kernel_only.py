@@ -14,6 +14,7 @@
 用法: python check_kernel_only.py <gg-root>
 退出码: 0=通过, 1=违反, 2=参数/IO 错误
 """
+
 import re
 import sys
 
@@ -60,7 +61,7 @@ def find_if_block(lines, start, guard_re):
 
 
 def block_text(lines, span):
-    return "\n".join(lines[span[0]:span[1] + 1])
+    return "\n".join(lines[span[0] : span[1] + 1])
 
 
 def user_calls_in(text):
@@ -92,8 +93,9 @@ def main():
     # driver_read 是 driver_read_ex(..., force=0) 的转发壳，实现在后者，
     # 所以按候选顺序找真正带分支的函数体。
     for label, cands, need in (
-            ("driver_read", ("driver_read_ex", "driver_read"), "rwproc_read_mem("),
-            ("driver_write", ("driver_write",), "rwproc_write_mem(")):
+        ("driver_read", ("driver_read_ex", "driver_read"), "rwproc_read_mem("),
+        ("driver_write", ("driver_write",), "rwproc_write_mem("),
+    ):
         span = None
         for cand in cands:
             span = find_func(lines, cand)
@@ -102,7 +104,7 @@ def main():
         if not span:
             fails.append(f"{label}: function body not found")
             continue
-        body = lines[span[0]:span[1] + 1]
+        body = lines[span[0] : span[1] + 1]
         hits = user_calls_in("".join(body))
         if hits:
             fails.append(f"{label}: user-level memory call(s) present: {sorted(set(hits))}")
@@ -114,11 +116,12 @@ def main():
     if not span:
         fails.append("driver_self_test: function body not found")
     else:
-        body = lines[span[0]:span[1] + 1]
+        body = lines[span[0] : span[1] + 1]
         hits = user_calls_in("".join(body))
         if hits:
             fails.append(
-                f"driver_self_test: user-level memory call(s) present: {sorted(set(hits))}")
+                f"driver_self_test: user-level memory call(s) present: {sorted(set(hits))}"
+            )
         if "rwproc_read_mem(" not in "".join(body):
             fails.append("driver_self_test: must verify via rwproc_read_mem()")
 
@@ -127,8 +130,7 @@ def main():
         for f in fails:
             print(f"  - {f}")
         return 1
-    print("[OK] driver.c kernel-only guardrail passed "
-          "(no user-level fallback in rwproc paths)")
+    print("[OK] driver.c kernel-only guardrail passed (no user-level fallback in rwproc paths)")
     return 0
 
 

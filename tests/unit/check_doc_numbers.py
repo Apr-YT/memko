@@ -18,6 +18,7 @@
 用法: python check_doc_numbers.py <gg-root>
 退出码: 0=全部对上, 1=有漂移或有断言定位不到, 2=前置缺失（文档/目录不存在）
 """
+
 import os
 import re
 import sys
@@ -29,19 +30,19 @@ DOC_REL = os.path.join("docs", "engineering", "PROJECT_MAP.md")
 # 低于这个数说明有断言从文档里消失了，或者正则匹配不上 —— 两种情况都必须炸。
 # 加文件/加层时改这里，这也是本护栏唯一需要手动跟进的常量。
 EXPECT_MIN = {
-    "layer_rows": 10,     # §2 五层表格：5 层 × 2 个数字
-    "section_heads": 6,   # §4 三个小节标题：3 个 × 2 个数字
-    "file_rows": 34,      # §4 表格里的单文件行数（含 memko_touch.c）
-    "header_rows": 4,     # 两行「头文件 N 个」各 2 个数字
-    "tools": 3,           # "63 个工具" + "schema 63 / session 63"
+    "layer_rows": 10,  # §2 五层表格：5 层 × 2 个数字
+    "section_heads": 6,  # §4 三个小节标题：3 个 × 2 个数字
+    "file_rows": 34,  # §4 表格里的单文件行数（含 memko_touch.c）
+    "header_rows": 4,  # 两行「头文件 N 个」各 2 个数字
+    "tools": 3,  # "63 个工具" + "schema 63 / session 63"
     "wire_enum": 1,
-    "tests_src": 2,       # §7 "20 个源 / 4,371 行"
-    "tests_break": 3,     # §8 "（20 个源，19 个可执行 + 1 个仅语法检查）"
-    "guardrails": 2,      # §7 表格 + §8 正文
+    "tests_src": 2,  # §7 "20 个源 / 4,371 行"
+    "tests_break": 3,  # §8 "（20 个源，19 个可执行 + 1 个仅语法检查）"
+    "guardrails": 2,  # §7 表格 + §8 正文
     "total_lines": 1,
     "ko_size": 2,
-    "layout_assert": 1,   # §7 "16 项布局 assert"
-    "cmd_counts": 2,      # §6 "内存模块 MC_* 共 N 条" + "断点模块 BC_* 共 N 条"
+    "layout_assert": 1,  # §7 "16 项布局 assert"
+    "cmd_counts": 2,  # §6 "内存模块 MC_* 共 N 条" + "断点模块 BC_* 共 N 条"
 }
 
 LAYERS = (
@@ -80,8 +81,11 @@ def num(s):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    )
     root = re.sub(r"^/([a-zA-Z])/", lambda m: m.group(1).upper() + ":/", root)
     root = os.path.normpath(root)
 
@@ -107,14 +111,19 @@ def main():
 
     # schema 工具数
     sc = os.path.join(root, "server", "mcp", "schema.cpp")
-    tools_n = len(re.findall(r'tool\(\s*"', open(sc, encoding="utf-8", errors="replace").read())) \
-        if os.path.isfile(sc) else -1
+    tools_n = (
+        len(re.findall(r'tool\(\s*"', open(sc, encoding="utf-8", errors="replace").read()))
+        if os.path.isfile(sc)
+        else -1
+    )
 
     # wire 枚举
     wp = os.path.join(root, "shared", "wire_protocol.h")
     wire_n = -1
     if os.path.isfile(wp):
-        names = set(re.findall(r"GGCMD_[A-Z_0-9]+", open(wp, encoding="utf-8", errors="replace").read()))
+        names = set(
+            re.findall(r"GGCMD_[A-Z_0-9]+", open(wp, encoding="utf-8", errors="replace").read())
+        )
         wire_n = len(names - {"GGCMD_MAX"})
 
     # 单测
@@ -131,10 +140,14 @@ def main():
     bat = os.path.join(ud, "run_tests.bat")
     guard_n = -1
     if os.path.isfile(bat):
+        bat_text = open(bat, encoding="gbk", errors="replace").read()
         seen = []
-        for c in re.findall(r"check_[a-z_]+\.py", open(bat, encoding="gbk", errors="replace").read()):
+        for c in re.findall(r"check_[a-z_]+\.py", bat_text):
             if c not in seen:
                 seen.append(c)
+        # ruff 不是 check_*.py，但它是真实的一道格式 + lint 护栏，按名计数会漏
+        if "ruff format --check" in bat_text:
+            seen.append("ruff")
         guard_n = len(seen)
 
     # KO 产物大小
@@ -158,7 +171,8 @@ def main():
     # 1) §2 五层表格
     LAYER_RE = re.compile(
         r"^\|\s*(PC 侧|PC 界面|设备侧|协议|内核侧)\s*\|[^|]*\|[^|]*\|[^|]*\|\s*"
-        r"(\d+)\s*\|\s*([\d,]+)\s*\|")
+        r"(\d+)\s*\|\s*([\d,]+)\s*\|"
+    )
     for i, ln in enumerate(lines, 1):
         m = LAYER_RE.match(ln)
         if not m:
@@ -181,13 +195,26 @@ def main():
         sm = SEC_RE.match(ln)
         if sm:
             key = sm.group(1)
-            rels = [key] if key != "ko" else [os.path.join("ko", "rw-driver"),
-                                             os.path.join("ko", "brk-driver")]
+            rels = (
+                [key]
+                if key != "ko"
+                else [os.path.join("ko", "rw-driver"), os.path.join("ko", "brk-driver")]
+            )
             files = walk_src(root, rels)
-            check("section_heads", f"PROJECT_MAP:{i} §4 小节", f"{key}/ 文件数",
-                  int(sm.group(2)), len(files))
-            check("section_heads", f"PROJECT_MAP:{i} §4 小节", f"{key}/ 行数",
-                  num(sm.group(3)), sum(lf(p) for p in files))
+            check(
+                "section_heads",
+                f"PROJECT_MAP:{i} §4 小节",
+                f"{key}/ 文件数",
+                int(sm.group(2)),
+                len(files),
+            )
+            check(
+                "section_heads",
+                f"PROJECT_MAP:{i} §4 小节",
+                f"{key}/ 行数",
+                num(sm.group(3)),
+                sum(lf(p) for p in files),
+            )
             cur_dir = key
             continue
         if ln.startswith("## ") and not ln.startswith("### "):
@@ -235,8 +262,9 @@ def main():
                 continue
             hs = [p for p in walk_src(root, [sec]) if p.endswith((".h", ".hpp"))]
             check("header_rows", f"PROJECT_MAP:{i} §4", "头文件个数", want_n, len(hs))
-            check("header_rows", f"PROJECT_MAP:{i} §4", "头文件行数", want_l,
-                  sum(lf(p) for p in hs))
+            check(
+                "header_rows", f"PROJECT_MAP:{i} §4", "头文件行数", want_l, sum(lf(p) for p in hs)
+            )
         else:
             tot = 0
             ok = True
@@ -288,8 +316,10 @@ def main():
         check("tests_break", "PROJECT_MAP §8", "仅语法检查数", int(mm.group(3)), len(t_syntax))
 
     # 9) 护栏道数（两处写法：§8 的「结构护栏 10 道」、§7 表格的「| 结构护栏 | ✅ | 10 道」）
-    GUARD_RE = re.compile(r"结构护栏\s*(\d+)\s*道"
-                          r"|结构护栏\s*\|[^|\n]*\|[^|\n]*?(\d+)\s*道")
+    GUARD_RE = re.compile(
+        r"结构护栏\s*(\d+)\s*道"
+        r"|结构护栏\s*\|[^|\n]*\|[^|\n]*?(\d+)\s*道"
+    )
     for i, ln in enumerate(lines, 1):
         for mm in GUARD_RE.finditer(ln):
             want = int(mm.group(1) or mm.group(2))
@@ -307,7 +337,14 @@ def main():
     # 11) 布局断言项数（scripts/ko_layout_assert.h 里宏调用的次数，减掉 #define 自身）
     la = os.path.join(root, "scripts", "ko_layout_assert.h")
     if os.path.isfile(la):
-        n_la = len(re.findall(r"GG_LAYOUT_ASSERT\(", open(la, encoding="utf-8", errors="replace").read())) - 1
+        n_la = (
+            len(
+                re.findall(
+                    r"GG_LAYOUT_ASSERT\(", open(la, encoding="utf-8", errors="replace").read()
+                )
+            )
+            - 1
+        )
         mm = re.search(r"(\d+) 项布局 assert", doc)
         if mm:
             check("layout_assert", "PROJECT_MAP §7", "布局断言项数", int(mm.group(1)), n_la)
@@ -320,8 +357,9 @@ def main():
         n_mc = len(re.findall(r"^\s*MC_[A-Z0-9_]+\s*=\s*\d+", body, re.M))
         n_bc = len(re.findall(r"^\s*BC_[A-Z0-9_]+\s*=\s*\d+", body, re.M))
         for pat, what, real in (
-                (r"内存模块 `MC_\*` 共 (\d+) 条", "内存模块命令数", n_mc),
-                (r"断点模块 `BC_\*` 共 (\d+) 条", "断点模块命令数", n_bc)):
+            (r"内存模块 `MC_\*` 共 (\d+) 条", "内存模块命令数", n_mc),
+            (r"断点模块 `BC_\*` 共 (\d+) 条", "断点模块命令数", n_bc),
+        ):
             mm = re.search(pat, doc)
             if mm:
                 check("cmd_counts", "PROJECT_MAP §6", what, int(mm.group(1)), real)
@@ -329,8 +367,10 @@ def main():
     # ---------- 断言定位下限 ----------
     for kind, need in EXPECT_MIN.items():
         if hits[kind] != need:
-            fails.append(f"{kind}: 只定位到 {hits[kind]} 处断言，应为 {need} 处"
-                         f"（文档改格式了？正则失效必须炸，不能静默通过）")
+            fails.append(
+                f"{kind}: 只定位到 {hits[kind]} 处断言，应为 {need} 处"
+                f"（文档改格式了？正则失效必须炸，不能静默通过）"
+            )
 
     # ---------- 输出 ----------
     print(f"[doc-numbers] gg root = {root}")
@@ -342,10 +382,12 @@ def main():
             print(f"  - {f}")
         print("\n 改代码后请按 §7 重跑并更新 PROJECT_MAP；文档数字不是装饰。")
         return 1
-    print(f"[doc-numbers] OK：{sum(hits.values())} 处数字断言全部与实测一致"
-          f"（层 {hits['layer_rows']} / 单文件 {hits['file_rows']} / 头文件 {hits['header_rows']}"
-          f" / 工具 {hits['tools']} / 护栏 {hits['guardrails']}"
-          f" / 布局断言 {hits['layout_assert']} / 命令条数 {hits['cmd_counts']}）")
+    print(
+        f"[doc-numbers] OK：{sum(hits.values())} 处数字断言全部与实测一致"
+        f"（层 {hits['layer_rows']} / 单文件 {hits['file_rows']} / 头文件 {hits['header_rows']}"
+        f" / 工具 {hits['tools']} / 护栏 {hits['guardrails']}"
+        f" / 布局断言 {hits['layout_assert']} / 命令条数 {hits['cmd_counts']}）"
+    )
     return 0
 
 

@@ -23,9 +23,11 @@
 用法：
     python scripts/ue4_esp_probe.py --pid 14161
 """
+
 import argparse
 import json
 import struct
+import sys
 import urllib.request
 
 MCP = "http://127.0.0.1:8788/mcp"
@@ -41,8 +43,14 @@ HEAP_LO, HEAP_HI = 0x6C00000000, 0x7100000000
 
 
 def call(name, args, timeout=120):
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                       "params": {"name": name, "arguments": args}}).encode()
+    body = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": args},
+        }
+    ).encode()
     req = urllib.request.Request(MCP, body, {"Content-Type": "application/json"})
     j = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
     if j["result"].get("isError"):
@@ -52,14 +60,23 @@ def call(name, args, timeout=120):
 
 def rd(addr, n):
     try:
-        return bytes.fromhex(json.loads(call("memko_read_bytes", {"addr": hex(addr), "len": n})).get("hex", ""))
+        return bytes.fromhex(
+            json.loads(call("memko_read_bytes", {"addr": hex(addr), "len": n})).get("hex", "")
+        )
     except Exception:
         return b""
 
 
-q = lambda b, o: struct.unpack_from("<Q", b, o)[0]
-i32 = lambda b, o: struct.unpack_from("<i", b, o)[0]
-is_heap = lambda v: HEAP_LO < v < HEAP_HI
+def q(b, o):
+    return struct.unpack_from("<Q", b, o)[0]
+
+
+def i32(b, o):
+    return struct.unpack_from("<i", b, o)[0]
+
+
+def is_heap(v):
+    return HEAP_LO < v < HEAP_HI
 
 
 def main():
@@ -104,10 +121,10 @@ def main():
     print(f"\nActor 总数 {len(rows)}，其中 {len(withloc)} 个有有效世界坐标\n")
     print(f"{'Actor':>14}  {'X':>10} {'Y':>10} {'Z':>10}")
     print("-" * 50)
-    for a, v, ok in (rows if args.all else withloc):
+    for a, v, ok in rows if args.all else withloc:
         mark = "" if ok else "   （坐标无效）"
         print(f"0x{a:>12X}  {v[0]:>10.1f} {v[1]:>10.1f} {v[2]:>10.1f}{mark}")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

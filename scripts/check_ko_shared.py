@@ -20,18 +20,22 @@ include 目录，重构成单一源文件要同时动两条构建链。折中做
 用法: python scripts/check_ko_shared.py <gg-root>
 退出码: 0=一致, 1=分叉, 2=参数错误
 """
+
 import hashlib
 import os
 import sys
 
 # 必须逐字一致的文件：(相对路径 A, 相对路径 B)
 MUST_MATCH = (
-    (os.path.join("brk-driver", "cfi_bypass.h"),
-     os.path.join("rw-driver", "cfi_bypass.h")),
-    (os.path.join("brk-driver", "rw_symbol_lookup.h"),
-     os.path.join("rw-driver", "rw_symbol_lookup.h")),
-    (os.path.join("brk-driver", "hide_debugfs_kprobes.h"),
-     os.path.join("rw-driver", "hide_debugfs_kprobes.h")),
+    (os.path.join("brk-driver", "cfi_bypass.h"), os.path.join("rw-driver", "cfi_bypass.h")),
+    (
+        os.path.join("brk-driver", "rw_symbol_lookup.h"),
+        os.path.join("rw-driver", "rw_symbol_lookup.h"),
+    ),
+    (
+        os.path.join("brk-driver", "hide_debugfs_kprobes.h"),
+        os.path.join("rw-driver", "hide_debugfs_kprobes.h"),
+    ),
 )
 
 BASE_REL = "ko"
@@ -65,8 +69,7 @@ def main(argv):
             continue
         ha, hb = sha256(pa), sha256(pb)
         if ha != hb:
-            sys.stderr.write(
-                "[ko-shared] 分叉：%s  !=  %s\n" % (rel_a, rel_b))
+            sys.stderr.write("[ko-shared] 分叉：%s  !=  %s\n" % (rel_a, rel_b))
             bad += 1
             continue
         sys.stderr.write("[ko-shared] OK  %s\n" % os.path.basename(rel_a))
@@ -74,7 +77,8 @@ def main(argv):
     if bad:
         sys.stderr.write(
             "[ko-shared] %d 处分叉。这两个模块是独立构建的，共享逻辑要手动同步"
-            "（改完记得同时更新 build/rwProcMem33/ 下的工作副本）。\n" % bad)
+            "（改完记得同时更新 build/rwProcMem33/ 下的工作副本）。\n" % bad
+        )
         return 1
     return 0
 

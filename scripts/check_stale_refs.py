@@ -21,6 +21,7 @@ build/rwProcMem33/ 是上游工作副本）一律不判，避免把合法用法�
 用法: check_stale_refs.py <gg-root>
 退出码: 0=无过期引用, 1=发现过期引用, 2=参数错误
 """
+
 import json
 import os
 import subprocess
@@ -44,15 +45,20 @@ SKIP_FILES = (
 
 def tracked_files(root):
     try:
-        out = subprocess.run(["git", "-C", root, "ls-files"],
-                             capture_output=True, text=True,
-                             encoding="utf-8", errors="replace")
+        out = subprocess.run(
+            ["git", "-C", root, "ls-files"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
     except OSError as e:
         print("[stale-refs] FAIL: 无法执行 git: %s" % e, file=sys.stderr)
         return None
     if out.returncode != 0:
-        print("[stale-refs] FAIL: git ls-files 失败: %s" % (out.stderr or "").strip(),
-              file=sys.stderr)
+        print(
+            "[stale-refs] FAIL: git ls-files 失败: %s" % (out.stderr or "").strip(), file=sys.stderr
+        )
         return None
     return [ln for ln in out.stdout.splitlines() if ln]
 
@@ -135,8 +141,9 @@ def main():
                 hits.append((rel, lineno, old, new, why, line.strip()[:120]))
 
     if not hits:
-        print("[stale-refs] OK (%d 个跟踪文件，%d 条已失效旧名，无过期引用)"
-              % (scanned, len(stale)))
+        print(
+            "[stale-refs] OK (%d 个跟踪文件，%d 条已失效旧名，无过期引用)" % (scanned, len(stale))
+        )
         return 0
 
     print("[stale-refs] FAIL: %d 处引用仍指向已改名/已删除的路径" % len(hits))
@@ -150,7 +157,7 @@ def main():
     if len(hits) > 40:
         print("  ... 另有 %d 处未列出" % (len(hits) - 40))
     print("")
-    print("  怎么修：改成现名。若确实是有意保留的历史说明，把 \"<文件>:<旧名>\"")
+    print('  怎么修：改成现名。若确实是有意保留的历史说明，把 "<文件>:<旧名>"')
     print("         加进 RENAMES.json 的 exempt，并在提交信息里说明理由。")
     return 1
 

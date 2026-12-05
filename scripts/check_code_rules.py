@@ -29,6 +29,7 @@
 
 退出码: 0=通过, 1=有新增违规, 2=环境/参数错误
 """
+
 import argparse
 import json
 import os
@@ -49,9 +50,26 @@ SKIP_PARTS = ("third_party",)
 META_KEYS = ("format_state",)
 
 KEYWORDS = {
-    "if", "for", "while", "switch", "return", "do", "else", "sizeof",
-    "case", "default", "goto", "typedef", "struct", "enum", "union",
-    "catch", "try", "throw", "new", "delete",
+    "if",
+    "for",
+    "while",
+    "switch",
+    "return",
+    "do",
+    "else",
+    "sizeof",
+    "case",
+    "default",
+    "goto",
+    "typedef",
+    "struct",
+    "enum",
+    "union",
+    "catch",
+    "try",
+    "throw",
+    "new",
+    "delete",
 }
 
 # 函数定义 / 类内联成员函数：行首（可缩进、可带修饰）返回类型 + 名字 + 参数表 + 左花括号。
@@ -150,7 +168,7 @@ def strip_comments(text):
     out = list(text)
     i, n = 0, len(text)
     while i < n:
-        two = text[i:i + 2]
+        two = text[i : i + 2]
         if two == "//":
             j = text.find("\n", i)
             j = n if j < 0 else j
@@ -191,6 +209,7 @@ def is_upper_snake(name):
 
 
 # ── 命名 ────────────────────────────────────────────────────────────────────
+
 
 def rule_file_case(path, text, is_cpp):
     """文件名 snake_case。"""
@@ -262,7 +281,7 @@ def rule_global_prefix(path, text, is_cpp):
         name = m.group(1)
         if name.startswith("g_") or name in KEYWORDS:
             continue
-        head = text[text.rfind("\n", 0, m.start()) + 1:m.start(1)]
+        head = text[text.rfind("\n", 0, m.start()) + 1 : m.start(1)]
         if "const" in head:
             continue
         yield lineno(text, m.start(1)), "全局变量缺 g_ 前缀: %s" % name
@@ -270,12 +289,13 @@ def rule_global_prefix(path, text, is_cpp):
 
 # ── 类型与错误码 ────────────────────────────────────────────────────────────
 
+
 def rule_enum_class(path, text, is_cpp):
     """C++ 侧具名 enum 必须 enum class（C 侧没有这个概念，不查）。"""
     if not is_cpp:
         return
     for m in RE_ENUM_OPEN.finditer(text):
-        head = text[m.start():m.start(1)]
+        head = text[m.start() : m.start(1)]
         if "class" in head or "struct" in head:
             continue
         yield lineno(text, m.start(1)), "enum 未用 enum class: %s" % m.group(1)
@@ -298,13 +318,17 @@ def rule_errno_unique(files):
                 except ValueError:
                     continue
                 if num in seen:
-                    yield rel(path), base_line + body.count("\n", 0, item.start()), \
-                        "同一 enum 内错误码 %d 重复: %s 与 %s" % (num, name, seen[num])
+                    yield (
+                        rel(path),
+                        base_line + body.count("\n", 0, item.start()),
+                        "同一 enum 内错误码 %d 重复: %s 与 %s" % (num, name, seen[num]),
+                    )
                 else:
                     seen[num] = name
 
 
 # ── 资源与错误处理 ──────────────────────────────────────────────────────────
+
 
 def rule_c_cast(path, text, is_cpp):
     """C++ 侧禁止 C 风格强制转换。C 侧没有 static_cast，不查。"""
@@ -319,7 +343,7 @@ def rule_throw(path, text, is_cpp):
     if not is_cpp:
         return
     for m in re.finditer(r"\bthrow\b", text):
-        head = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        head = text[text.rfind("\n", 0, m.start()) + 1 : m.start()]
         if head.lstrip().startswith("#"):
             continue
         yield lineno(text, m.start()), "throw 语句（规则禁异常）"
@@ -351,7 +375,7 @@ def rule_delete_nullptr(path, text, is_cpp):
         return
     for m in RE_DELETE.finditer(text):
         name = m.group(1)
-        tail = text[m.end():m.end() + 200]
+        tail = text[m.end() : m.end() + 200]
         if re.search(r"\b%s\s*=\s*(?:nullptr|NULL|\{\s*\}|0)\s*;" % re.escape(name), tail):
             continue
         yield lineno(text, m.start()), "delete 后未置 nullptr: %s" % name
@@ -370,6 +394,7 @@ def rule_malloc_new_mix(files):
 
 
 # ── 辅助 ────────────────────────────────────────────────────────────────────
+
 
 def iter_type_bodies(text):
     """yield (类别, 名字, 体起点, 体终点)。类别为 class / struct / union。"""
@@ -402,6 +427,7 @@ def iter_class_members(text, body_start, body_end):
 
 # ── 格式检查（交给 clang-format）────────────────────────────────────────────
 
+
 def rule_format(files):
     """调用 clang-format --dry-run 判定格式。工具缺失时返回 None，由调用方标未检查。"""
     try:
@@ -412,7 +438,8 @@ def rule_format(files):
     for path, _ in files:
         r = subprocess.run(
             ["clang-format", "--style=file", "--dry-run", "--Werror", path],
-            capture_output=True, text=True,
+            capture_output=True,
+            text=True,
         )
         if r.returncode != 0:
             bad.append(rel(path))
@@ -514,7 +541,7 @@ def growth(items, known):
     for k, lst in by_key.items():
         extra = len(lst) - known.get(k, 0)
         if extra > 0:
-            new.extend(lst[len(lst) - extra:])
+            new.extend(lst[len(lst) - extra :])
     return new
 
 
@@ -552,12 +579,14 @@ def save_baseline(results):
         json.dump(
             {
                 "note": "存量违规基线，只许降不许升。--update-baseline 重写。"
-                        "items 是判定依据（标识 -> 该标识的存量出现次数），"
-                        "不含行号：行号随编辑漂移会假报新增。counts 是条目总数，供人看。",
+                "items 是判定依据（标识 -> 该标识的存量出现次数），"
+                "不含行号：行号随编辑漂移会假报新增。counts 是条目总数，供人看。",
                 "counts": counts,
                 "items": items,
             },
-            f, ensure_ascii=False, indent=2,
+            f,
+            ensure_ascii=False,
+            indent=2,
         )
         f.write("\n")
     print("基线已写入 %s" % rel(BASELINE))
@@ -605,8 +634,10 @@ def main(argv):
 
     print("[code-rules] 新增违规：")
     for name, known, items, new in grew:
-        print("  %-16s 基线 %d -> 现在 %d（新增 %d）"
-              % (name, sum(known.values()), len(items), len(new)))
+        print(
+            "  %-16s 基线 %d -> 现在 %d（新增 %d）"
+            % (name, sum(known.values()), len(items), len(new))
+        )
         for f, line, msg in new:
             print("      %s:%d  %s" % (f, line, msg))
     print()

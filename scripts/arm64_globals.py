@@ -90,7 +90,7 @@ def analyze(code, base_addr, max_insns=64, verbose=True):
           'adrp+ldr'  → target 是"存放指针的槽位"，需要再解引用一次
     """
     out = []
-    adrp_state = {}          # rd -> (page, 产生它的指令地址)
+    adrp_state = {}  # rd -> (page, 产生它的指令地址)
     n = min(len(code) // 4, max_insns)
     for i in range(n):
         insn = struct.unpack_from("<I", code, i * 4)[0]
@@ -106,9 +106,20 @@ def analyze(code, base_addr, max_insns=64, verbose=True):
             rn, rt, disp, kind = ldr
             if rn in adrp_state:
                 page, src = adrp_state[rn]
-                out.append((pc, "adrp+ldr", (page + disp) & 0xFFFFFFFFFFFFFFFF,
-                            {"reg": f"x{rt}", "dst_reg": f"x{rn}", "src_pc": src,
-                             "load": kind, "disp": disp}))
+                out.append(
+                    (
+                        pc,
+                        "adrp+ldr",
+                        (page + disp) & 0xFFFFFFFFFFFFFFFF,
+                        {
+                            "reg": f"x{rt}",
+                            "dst_reg": f"x{rn}",
+                            "src_pc": src,
+                            "load": kind,
+                            "disp": disp,
+                        },
+                    )
+                )
             continue
 
         if (insn & ADD64_MASK) in (ADD64_VAL, SUB64_VAL):
@@ -116,9 +127,19 @@ def analyze(code, base_addr, max_insns=64, verbose=True):
             if rn in adrp_state:
                 page, src = adrp_state[rn]
                 target = (page - imm if is_sub else page + imm) & 0xFFFFFFFFFFFFFFFF
-                out.append((pc, "adrp+add", target,
-                            {"reg": f"x{rd}", "dst_reg": f"x{rn}", "src_pc": src,
-                             "imm": -imm if is_sub else imm}))
+                out.append(
+                    (
+                        pc,
+                        "adrp+add",
+                        target,
+                        {
+                            "reg": f"x{rd}",
+                            "dst_reg": f"x{rn}",
+                            "src_pc": src,
+                            "imm": -imm if is_sub else imm,
+                        },
+                    )
+                )
             continue
     return out
 
@@ -127,13 +148,14 @@ def load_so_section(path, vaddr, length):
     """从 ELF 文件按虚拟地址读代码（按 program header 换算文件偏移）"""
     with open(path, "rb") as f:
         hdr = f.read(0x1000)
-        e_phoff, = struct.unpack_from("<Q", hdr, 0x20)
+        (e_phoff,) = struct.unpack_from("<Q", hdr, 0x20)
         e_phentsize, e_phnum = struct.unpack_from("<HH", hdr, 0x36)
         for i in range(e_phnum):
             off = e_phoff + i * e_phentsize
-            p_type, = struct.unpack_from("<I", hdr, off)
+            (p_type,) = struct.unpack_from("<I", hdr, off)
             p_offset, p_vaddr, _pa, p_filesz, _ms, _fl, _al = struct.unpack_from(
-                "<QQQQQQQ", hdr, off + 8)
+                "<QQQQQQQ", hdr, off + 8
+            )
             if p_type == 1 and p_vaddr <= vaddr < p_vaddr + p_filesz:
                 f.seek(p_offset + (vaddr - p_vaddr))
                 return f.read(length)
@@ -172,7 +194,8 @@ def main():
     for pc, kind, target, meta in results:
         note = ""
         if kind == "adrp+ldr":
-            note = f"{meta['load']} x{meta['dst_reg']}->[{meta['dst_reg']}+0x{meta['disp']:X}] 取指针内容"
+            reg = meta["dst_reg"]
+            note = f"{meta['load']} x{reg}->[{reg}+0x{meta['disp']:X}] 取指针内容"
         else:
             note = f"add/sub #{meta['imm']:+d}，直接取址"
         print(f"0x{pc:>12X}  {kind:<10} 0x{target:>14X}  {note}")

@@ -6,6 +6,7 @@
 用法：
   python build/crop_png.py 输入.png 输出.png x0 y0 x1 y1
 """
+
 import struct
 import sys
 import zlib
@@ -15,9 +16,9 @@ def load_png(path):
     data = open(path, "rb").read()
     pos, idat, w = 8, b"", None
     while pos < len(data):
-        (ln,) = struct.unpack(">I", data[pos:pos + 4])
-        typ = data[pos + 4:pos + 8]
-        body = data[pos + 8:pos + 8 + ln]
+        (ln,) = struct.unpack(">I", data[pos : pos + 4])
+        typ = data[pos + 4 : pos + 8]
+        body = data[pos + 8 : pos + 8 + ln]
         if typ == b"IHDR":
             w, h, depth, ctype = struct.unpack(">IIBB", body[:10])
         elif typ == b"IDAT":
@@ -34,7 +35,7 @@ def load_png(path):
     for y in range(h):
         ft = raw[p]
         p += 1
-        line = bytearray(raw[p:p + stride])
+        line = bytearray(raw[p : p + stride])
         p += stride
         if ft == 1:
             for i in range(bpp, stride):
@@ -54,7 +55,7 @@ def load_png(path):
                 pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                 pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
                 line[i] = (line[i] + pr) & 0xFF
-        out[y * stride:(y + 1) * stride] = line
+        out[y * stride : (y + 1) * stride] = line
         prev = line
     return w, h, bpp, bytes(out)
 
@@ -64,11 +65,15 @@ def write_png(path, w, h, bpp, px):
     stride = w * bpp
     for y in range(h):
         raw.append(0)
-        raw += px[y * stride:(y + 1) * stride]
+        raw += px[y * stride : (y + 1) * stride]
 
     def chunk(typ, body):
-        return (struct.pack(">I", len(body)) + typ + body
-                + struct.pack(">I", zlib.crc32(typ + body) & 0xFFFFFFFF))
+        return (
+            struct.pack(">I", len(body))
+            + typ
+            + body
+            + struct.pack(">I", zlib.crc32(typ + body) & 0xFFFFFFFF)
+        )
 
     ihdr = struct.pack(">IIBBBBB", w, h, 8, 6 if bpp == 4 else 2, 0, 0, 0)
     with open(path, "wb") as f:
@@ -88,10 +93,10 @@ def main():
     out = bytearray(cw * ch * bpp)
     for y in range(ch):
         s = ((y + y0) * w + x0) * bpp
-        out[y * cw * bpp:(y + 1) * cw * bpp] = px[s:s + cw * bpp]
+        out[y * cw * bpp : (y + 1) * cw * bpp] = px[s : s + cw * bpp]
     write_png(dst, cw, ch, bpp, bytes(out))
     print("裁剪 %s -> %s  区域 (%d,%d)-(%d,%d)  %dx%d" % (src, dst, x0, y0, x1, y1, cw, ch))
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

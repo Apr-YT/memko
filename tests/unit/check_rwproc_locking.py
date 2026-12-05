@@ -23,6 +23,7 @@
 用法: python check_rwproc_locking.py <gg-root>
 退出码: 0=通过, 1=违反, 2=参数/IO 错误
 """
+
 import re
 import sys
 
@@ -135,8 +136,9 @@ def main():
         if re.match(r"^static\s+uint8_t\s+" + BUF + r"\s*\[", lines[idx].strip()):
             continue
         if not (start <= idx <= end):
-            fails.append(f"driver.c:{idx + 1}: {BUF} referenced outside {FUNC}: "
-                         f"{lines[idx].strip()}")
+            fails.append(
+                f"driver.c:{idx + 1}: {BUF} referenced outside {FUNC}: {lines[idx].strip()}"
+            )
     if fails:
         print("[FAIL] rwproc locking guardrail violations:")
         for f in fails:
@@ -148,12 +150,15 @@ def main():
     hi = max(unlock_lines) if unlock_lines else -1
     for idx in buf_refs:
         if not (lo <= idx <= hi):
-            fails.append(f"driver.c:{idx + 1}: {BUF} used outside the critical section "
-                         f"(lock at {lo + 1}, last unlock at {hi + 1}): {lines[idx].strip()}")
+            fails.append(
+                f"driver.c:{idx + 1}: {BUF} used outside the critical section "
+                f"(lock at {lo + 1}, last unlock at {hi + 1}): {lines[idx].strip()}"
+            )
 
     # D. 静态初始化
-    if not re.search(r"static\s+pthread_mutex_t\s+rwproc_mtx\s*=\s*PTHREAD_MUTEX_INITIALIZER",
-                     "\n".join(lines)):
+    if not re.search(
+        r"static\s+pthread_mutex_t\s+rwproc_mtx\s*=\s*PTHREAD_MUTEX_INITIALIZER", "\n".join(lines)
+    ):
         fails.append("rwproc_mtx must be a static pthread_mutex_t with PTHREAD_MUTEX_INITIALIZER")
 
     if fails:
@@ -161,8 +166,10 @@ def main():
         for f in fails:
             print("  - " + f)
         return 1
-    print(f"[OK] rwproc locking guardrail passed ({len(unlock_lines)} unlock site(s), "
-          f"{len(buf_refs)} {BUF} reference(s) inside {lo + 1}..{hi + 1})")
+    print(
+        f"[OK] rwproc locking guardrail passed ({len(unlock_lines)} unlock site(s), "
+        f"{len(buf_refs)} {BUF} reference(s) inside {lo + 1}..{hi + 1})"
+    )
     return 0
 
 

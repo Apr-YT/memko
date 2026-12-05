@@ -8,6 +8,7 @@
   python build/find_button.py build/hcr_practice.png green
   python build/find_button.py build/hcr_practice.png red
 """
+
 import struct
 import sys
 import zlib
@@ -21,9 +22,9 @@ def load_png(path):
     idat = b""
     bitdepth = colortype = None
     while pos < len(data):
-        (ln,) = struct.unpack(">I", data[pos:pos + 4])
-        typ = data[pos + 4:pos + 8]
-        body = data[pos + 8:pos + 8 + ln]
+        (ln,) = struct.unpack(">I", data[pos : pos + 4])
+        typ = data[pos + 4 : pos + 8]
+        body = data[pos + 8 : pos + 8 + ln]
         if typ == b"IHDR":
             width, height, bitdepth, colortype = struct.unpack(">IIBB", body[:10])
         elif typ == b"IDAT":
@@ -31,8 +32,10 @@ def load_png(path):
         elif typ == b"IEND":
             break
         pos += 12 + ln
-    assert bitdepth == 8 and colortype in (2, 6), \
-        "unsupported png: depth=%s colortype=%s" % (bitdepth, colortype)
+    assert bitdepth == 8 and colortype in (2, 6), "unsupported png: depth=%s colortype=%s" % (
+        bitdepth,
+        colortype,
+    )
     bpp = 3 if colortype == 2 else 4
     raw = zlib.decompress(idat)
     stride = width * bpp
@@ -42,19 +45,19 @@ def load_png(path):
     for y in range(height):
         ft = raw[p]
         p += 1
-        line = bytearray(raw[p:p + stride])
+        line = bytearray(raw[p : p + stride])
         p += stride
-        if ft == 1:      # Sub
+        if ft == 1:  # Sub
             for i in range(bpp, stride):
                 line[i] = (line[i] + line[i - bpp]) & 0xFF
-        elif ft == 2:    # Up
+        elif ft == 2:  # Up
             for i in range(stride):
                 line[i] = (line[i] + prev[i]) & 0xFF
-        elif ft == 3:    # Average
+        elif ft == 3:  # Average
             for i in range(stride):
                 a = line[i - bpp] if i >= bpp else 0
                 line[i] = (line[i] + ((a + prev[i]) >> 1)) & 0xFF
-        elif ft == 4:    # Paeth
+        elif ft == 4:  # Paeth
             for i in range(stride):
                 a = line[i - bpp] if i >= bpp else 0
                 b = prev[i]
@@ -64,7 +67,7 @@ def load_png(path):
                 line[i] = (line[i] + pr) & 0xFF
         elif ft != 0:
             raise SystemExit("bad filter %d at row %d" % (ft, y))
-        out[y * stride:(y + 1) * stride] = line
+        out[y * stride : (y + 1) * stride] = line
         prev = line
     return width, height, bpp, bytes(out)
 
@@ -95,7 +98,7 @@ def main():
                     o = row + x * bpp
                     if test(px[o], px[o + 1], px[o + 2]):
                         cnt += 1
-            if cnt > 120:      # 该格 ~64 个采样点里有 60% 以上是目标色
+            if cnt > 120:  # 该格 ~64 个采样点里有 60% 以上是目标色
                 best.append((cnt, cx, cy))
     best.sort(reverse=True)
     if not best:
@@ -104,7 +107,7 @@ def main():
     print("图像 %dx%d，命中格子（按密度排序，取前 6）：" % (w, h))
     for cnt, cx, cy in best[:6]:
         # 在格子内求包围盒
-        minx, miny, maxx, maxy = 10 ** 9, 10 ** 9, -1, -1
+        minx, miny, maxx, maxy = 10**9, 10**9, -1, -1
         for y in range(cy, min(cy + CELL, h)):
             row = y * w * bpp
             for x in range(cx, min(cx + CELL, w)):
@@ -112,9 +115,10 @@ def main():
                 if test(px[o], px[o + 1], px[o + 2]):
                     minx, maxx = min(minx, x), max(maxx, x)
                     miny, maxy = min(miny, y), max(maxy, y)
-        print("  cell(%d,%d) 采样点 %d  局部bbox x=%d..%d y=%d..%d  中心≈(%d,%d)"
-              % (cx, cy, cnt, minx, maxx, miny, maxy,
-                 (minx + maxx) // 2, (miny + maxy) // 2))
+        print(
+            "  cell(%d,%d) 采样点 %d  局部bbox x=%d..%d y=%d..%d  中心≈(%d,%d)"
+            % (cx, cy, cnt, minx, maxx, miny, maxy, (minx + maxx) // 2, (miny + maxy) // 2)
+        )
     return 0
 
 

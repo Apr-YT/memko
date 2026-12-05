@@ -25,6 +25,7 @@ schema.cpp 与 session.cpp，agentd handler 一行都没读。第三处从来没
 用法: python check_wire_dispatch.py <gg-root>
 退出码: 0=通过（可能有 WARN）, 1=有 ERR, 2=前置缺失
 """
+
 import os
 import re
 import sys
@@ -38,20 +39,15 @@ MIN_DEFS = 50
 
 # agentd 有 case、PC 侧从不发。逐条写理由，新增必须同样写。
 KNOWN_UNSENT = {
-    "GGCMD_PING":
-        "连通性探测。协议允许未认证连接发它，但当前 PC 侧从不主动发",
-    "GGCMD_HEX_DUMP":
-        "别名 case。工具 memko_hex_dump 走 READ_BYTES，agentd 按 h->cmd 回填不同的命令值",
-    "GGCMD_LOAD_GG":
-        "GG 核心注入链已删，case 保留只为返回错误（PROJECT_MAP §5 的 5 条占位之一）",
-    "GGCMD_CORE_VERSIONS":
-        "同上：已删链路的占位",
-    "GGCMD_SUBSCRIBE_EVENTS":
-        "同上：已删链路的占位",
-    "GGCMD_UNSUBSCRIBE_EVENTS":
-        "同上：已删链路的占位",
-    "GGCMD_RELAY_EVENT":
-        "同上：已删链路的占位",
+    "GGCMD_PING": "连通性探测。协议允许未认证连接发它，但当前 PC 侧从不主动发",
+    "GGCMD_HEX_DUMP": (
+        "别名 case。工具 memko_hex_dump 走 READ_BYTES，agentd 按 h->cmd 回填不同的命令值"
+    ),
+    "GGCMD_LOAD_GG": "GG 核心注入链已删，case 保留只为返回错误（PROJECT_MAP §5 的 5 条占位之一）",
+    "GGCMD_CORE_VERSIONS": "同上：已删链路的占位",
+    "GGCMD_SUBSCRIBE_EVENTS": "同上：已删链路的占位",
+    "GGCMD_UNSUBSCRIBE_EVENTS": "同上：已删链路的占位",
+    "GGCMD_RELAY_EVENT": "同上：已删链路的占位",
 }
 
 CASE_RE = re.compile(r"case\s+(" + PREFIX + r"[A-Z_0-9]+)\s*:")
@@ -64,12 +60,14 @@ def strip_comments(text):
     i, n = 0, len(text)
     while i < n:
         c = text[i]
-        if c == '"':                      # 跳过字符串，里面可能有 //
+        if c == '"':  # 跳过字符串，里面可能有 //
             out.append(c)
             i += 1
             while i < n:
                 if text[i] == "\\":
-                    out.append(text[i:i + 2]); i += 2; continue
+                    out.append(text[i : i + 2])
+                    i += 2
+                    continue
                 out.append(text[i])
                 if text[i] == '"':
                     i += 1
@@ -107,8 +105,11 @@ def walk_src(root, rel):
 
 
 def main():
-    root = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    )
     root = re.sub(r"^/([a-zA-Z])/", lambda m: m.group(1).upper() + ":/", root)
     root = os.path.normpath(root)
 
@@ -173,8 +174,10 @@ def main():
         print("\n 新增 wire 命令要三处同时改；确认是历史遗留才进 KNOWN_UNSENT 并写理由。")
         return 1
 
-    print(f"[wire-dispatch] OK：三处一致（PC 发 {len(sent)} 条全部有 case，"
-          f"{len(KNOWN_UNSENT)} 条白名单有理由）")
+    print(
+        f"[wire-dispatch] OK：三处一致（PC 发 {len(sent)} 条全部有 case，"
+        f"{len(KNOWN_UNSENT)} 条白名单有理由）"
+    )
     return 0
 
 

@@ -12,6 +12,7 @@
 前置：adb forward tcp:34127 tcp:34127 已建立、agentd 在跑。
 不传 --key-file 则 config 里 wire_key 为空（仅对无鉴权 agentd 可用）。
 """
+
 import argparse
 import json
 import os
@@ -46,27 +47,49 @@ def main():
         "max_save_bytes": 268435456,
         "wire_key": key,
     }
-    with open(cfg_path, "w", encoding="utf-8") as f:
+    with open(cfg_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
 
-    p = subprocess.Popen([a.exe, "--config", cfg_path, "--transport", "stdio"],
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         text=True, encoding="utf-8", errors="replace", bufsize=1)
+    p = subprocess.Popen(
+        [a.exe, "--config", cfg_path, "--transport", "stdio"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
 
     def send(obj):
         p.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
         p.stdin.flush()
 
     def call(tag, req_id, name, args):
-        send({"jsonrpc": "2.0", "id": req_id, "method": "tools/call",
-              "params": {"name": name, "arguments": args}})
+        send(
+            {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": args},
+            }
+        )
         line = p.stdout.readline()
         text = line.strip()[:400] if line else "(no response)"
         sys.stdout.write("%-14s %s\n" % (tag, text))
 
-    send({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-          "params": {"protocolVersion": "2024-11-05", "capabilities": {},
-                     "clientInfo": {"name": "probe", "version": "0"}}})
+    send(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "probe", "version": "0"},
+            },
+        }
+    )
     line = p.stdout.readline()
     sys.stdout.write("%-14s %s\n" % ("initialize", line.strip()[:220] if line else "(no response)"))
     send({"jsonrpc": "2.0", "method": "notifications/initialized"})

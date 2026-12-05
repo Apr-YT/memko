@@ -20,18 +20,19 @@ memko-mcp 分发一致性护栏（工程改动纪律核心）
   python check_dispatch_consistency.py [gg_repo_root]
 默认 gg_repo_root 取本脚本上一级的上级（tests/unit -> gg 根）。
 """
+
 import os
 import re
 import sys
 
-TOOL_PREFIX = "memko_"   # 工具名前缀；改项目名时只改这里和 schema/session 里的字符串
-TOOL_RE = re.compile(r'tool\(\s*"([^"]+)"')          # schema.cpp: tool(memko_*,
+TOOL_PREFIX = "memko_"  # 工具名前缀；改项目名时只改这里和 schema/session 里的字符串
+TOOL_RE = re.compile(r'tool\(\s*"([^"]+)"')  # schema.cpp: tool(memko_*,
 # session.cpp 分发名字提取（双模式并集）：
 #  旧 if 链:  if (name == memko_a)            -> NAME_RE
 #  表驱动:    {memko_*, tool_xxx, false},     -> TBL_RE（M1 重构后形态）
-NAME_RE = re.compile(r'name\s*==\s*"([^"]+)"')        # session.cpp: if (name == memko_a)
-TBL_RE  = re.compile(r'\{\s*"(' + TOOL_PREFIX + r'[a-z_]+)"\s*,')   # session.cpp: {memko_*, fn, ...}
-OR_RE   = re.compile(r'name\s*==\s*"([^"]+)"\s*\|\|')  # session.cpp: memko_a || memko_b
+NAME_RE = re.compile(r'name\s*==\s*"([^"]+)"')  # session.cpp: if (name == memko_a)
+TBL_RE = re.compile(r'\{\s*"(' + TOOL_PREFIX + r'[a-z_]+)"\s*,')  # session.cpp: {memko_*, fn, ...}
+OR_RE = re.compile(r'name\s*==\s*"([^"]+)"\s*\|\|')  # session.cpp: memko_a || memko_b
 
 
 def norm_root(r: str) -> str:
@@ -42,7 +43,6 @@ def norm_root(r: str) -> str:
     """
     r = re.sub(r"^/([a-zA-Z])/", lambda m: m.group(1).upper() + ":/", r)
     return os.path.normpath(r)
-
 
 
 def extract_schema_tools(root: str) -> set:
@@ -78,7 +78,11 @@ def extract_session_dispatch(root: str) -> set:
 
 
 def main() -> int:
-    root = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    root = (
+        sys.argv[1]
+        if len(sys.argv) > 1
+        else os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    )
     root = norm_root(root)
     print(f"[dispatch-check] gg root = {root}")
 
@@ -92,8 +96,8 @@ def main() -> int:
     print(f"[dispatch-check] schema 工具数 = {len(schema_tools)}")
     print(f"[dispatch-check] session 分发数 = {len(session_dispatch)}")
 
-    missing = sorted(schema_tools - session_dispatch)   # schema 有但 session 没分发 → 调用即 unknown
-    orphan  = sorted(session_dispatch - schema_tools)   # session 分发但 schema 没声明 → 孤儿/拼写漂移
+    missing = sorted(schema_tools - session_dispatch)  # schema 有但 session 没分发 → 调用即 unknown
+    orphan = sorted(session_dispatch - schema_tools)  # session 分发但 schema 没声明 → 孤儿/拼写漂移
 
     ok = True
     if missing:

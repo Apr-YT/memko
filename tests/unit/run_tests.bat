@@ -366,6 +366,25 @@ echo === code rules: naming / casts / resources / error codes / format ===
 "%PYEXE%" "%ROOT%\scripts\check_code_rules.py"
 if errorlevel 1 ( echo [FAIL] code rules: new violations - see output above & exit /b 1 )
 
+rem Python guard 1: format and lint, decided entirely by ruff.toml. Skipped loudly when
+rem ruff is absent -- a silent skip would look like a pass.
+echo === python: ruff format + lint ===
+"%PYEXE%" -m ruff --version >nul 2>nul
+if errorlevel 1 (
+  echo [SKIP] ruff 未安装，Python 格式与 lint 未检查（python -m pip install ruff）
+) else (
+  "%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit"
+  if errorlevel 1 ( echo [FAIL] python format: run ruff format & exit /b 1 )
+  "%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit"
+  if errorlevel 1 ( echo [FAIL] python lint: see output above & exit /b 1 )
+)
+
+rem Python guard 2: what ruff cannot see -- main()/sys.exit contract, swallowed
+rem exceptions, dropped stderr, missing encoding=/newline= on text IO.
+echo === python: script contract / swallowed errors / text encoding ===
+"%PYEXE%" "%ROOT%\scripts\check_py_rules.py"
+if errorlevel 1 ( echo [FAIL] python rules: see output above & exit /b 1 )
+
 echo [OK] all unit tests passed
 endlocal
 exit /b 0

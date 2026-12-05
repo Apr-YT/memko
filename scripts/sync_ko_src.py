@@ -12,6 +12,7 @@
 用法: python scripts/sync_ko_src.py <gg-root> [--dry-run]
 退出码: 0=成功（或无需改动）, 2=参数/IO 错误
 """
+
 import filecmp
 import os
 import shutil
@@ -65,8 +66,7 @@ def main():
 
     rc = 0
     for name, sub in PAIRS:
-        rc |= sync_one(os.path.join(root, "ko", name),
-                       os.path.join(work_base, sub), dry)
+        rc |= sync_one(os.path.join(root, "ko", name), os.path.join(work_base, sub), dry)
     return rc
 
 
@@ -80,8 +80,7 @@ def sync_one(snap, work, dry):
             changed.append(p)
 
     if not (added or removed or changed):
-        print("[ko-sync] %s 已一致，无需同步 (%d files)"
-              % (os.path.basename(snap), len(a)))
+        print("[ko-sync] %s 已一致，无需同步 (%d files)" % (os.path.basename(snap), len(a)))
         return 0
 
     for p in added + changed:
@@ -103,9 +102,16 @@ def sync_one(snap, work, dry):
                 d = os.path.dirname(d)
         print("  - %s" % p)
 
-    print("[ko-sync] %s %s: +%d ~%d -%d"
-          % (os.path.basename(snap), "dry-run" if dry else "synced",
-             len(added), len(changed), len(removed)))
+    print(
+        "[ko-sync] %s %s: +%d ~%d -%d"
+        % (
+            os.path.basename(snap),
+            "dry-run" if dry else "synced",
+            len(added),
+            len(changed),
+            len(removed),
+        )
+    )
     return 0
 
 

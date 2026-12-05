@@ -24,13 +24,15 @@ def main() -> int:
         print("用法: python fix_modc.py <xxx.mod.c>")
         return 2
     path = sys.argv[1]
-    with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
+    # newline="\n"：读时把 CRLF 归一成 LF，BAD 里的 "\n;" 才能匹配；
+    # 写时保持 LF，不把 CRLF 带回构建产物。
+    with open(path, "r", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
         src = f.read()
     if BAD not in src:
         print("未找到待修补模式（可能不是那个缺陷，或已被修补）")
         return 1
     src = src.replace(BAD, GOOD)
-    with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
         f.write(src)
     print("已修补:", path)
     return 0

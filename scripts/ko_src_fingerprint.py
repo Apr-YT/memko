@@ -28,6 +28,7 @@ deploy，脚本照样打印"磁盘、内存、构建产物三者一致"，因为
 
 退出码：0=正常/一致，1=不一致，2=参数错误或文件缺失，3=缺少清单
 """
+
 import argparse
 import datetime
 import hashlib
@@ -42,9 +43,9 @@ def fingerprint(directory):
     if not os.path.isdir(directory):
         return None
     names = sorted(
-        n for n in os.listdir(directory)
-        if n.endswith((".c", ".h", ".S"))
-        and os.path.isfile(os.path.join(directory, n))
+        n
+        for n in os.listdir(directory)
+        if n.endswith((".c", ".h", ".S")) and os.path.isfile(os.path.join(directory, n))
     )
     outer = hashlib.sha256()
     for name in names:
@@ -76,12 +77,16 @@ def commit_of(root):
     try:
         out = subprocess.run(
             ["git", "-C", root, "rev-parse", "--short", "HEAD"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
-        if out.returncode == 0:
-            return out.stdout.strip() or "nogit"
     except (OSError, subprocess.SubprocessError):
-        pass
+        # git 不可用（未安装，或这个目录不是 git 仓库）。manifest 里记为 nogit，
+        # 下游 --verify 会看到该字段，不是静默降级。指针来源另有 src_hash。
+        return "nogit"
+    if out.returncode == 0:
+        return out.stdout.strip() or "nogit"
     return "nogit"
 
 
@@ -109,8 +114,7 @@ def write_manifest(args):
         "src_hash": fp,
         "src_commit": commit_of(args.root),
         "src_dir": src_dir,
-        "built_utc": datetime.datetime.now(datetime.timezone.utc)
-        .strftime("%Y%m%dT%H%M%SZ"),
+        "built_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
     }
     with open(manifest_path(args.manifest), "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=False)
@@ -151,8 +155,7 @@ def verify(args):
     if fp != m.get("src_hash"):
         sys.stderr.write(
             "源码与产物不符: 产物 %s / 源码 %s\n"
-            "产物来自 %s，之后源码有改动。\n"
-            % (m.get("src_hash"), fp, m.get("src_commit"))
+            "产物来自 %s，之后源码有改动。\n" % (m.get("src_hash"), fp, m.get("src_commit"))
         )
         return 1
 

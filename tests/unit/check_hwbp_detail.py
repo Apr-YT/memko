@@ -26,11 +26,13 @@
 用法: python check_hwbp_detail.py <gg-root>
 退出码: 0=通过, 1=违反, 2=参数/IO 错误
 """
+
+import os
 import re
 import sys
-import os
 
 CMD = "BC_HIT_DETAIL"
+
 
 def main():
     if len(sys.argv) < 2:
@@ -60,7 +62,7 @@ def main():
         semi = src.find(");", start)
         if semi < 0:
             continue
-        body = src[paren + 1:semi]
+        body = src[paren + 1 : semi]
         args = [a.strip() for a in body.split(",")]
         idx = None
         for i, a in enumerate(args):
@@ -73,8 +75,7 @@ def main():
         data_size = args[idx + 5] if len(args) > idx + 5 else "<缺参>"
         norm = data_size.replace("(", "").replace(")", "").strip()
         if norm.lower() in ("0", "0u", "0ul", "0l", "null", "nullptr"):
-            bad.append("data_size 传了 %s（buf_size 恒为 0 -> 模块返回 -EINVAL）"
-                       % data_size)
+            bad.append("data_size 传了 %s（buf_size 恒为 0 -> 模块返回 -EINVAL）" % data_size)
 
     if found == 0:
         print("[hwbp-detail-check] FAIL: 找不到 %s 的调用点" % CMD)
@@ -82,11 +83,11 @@ def main():
     if bad:
         for b in bad:
             print("[hwbp-detail-check] FAIL: %s" % b)
-        print("[hwbp-detail-check] 修法: 传条目字节数（如 bytes），"
-              "read() 的 count 不算数")
+        print("[hwbp-detail-check] 修法: 传条目字节数（如 bytes），read() 的 count 不算数")
         return 1
     print("[hwbp-detail-check] OK (%d 处调用，data_size 均非字面量 0)" % found)
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
