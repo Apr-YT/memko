@@ -162,10 +162,30 @@ hwbp 的 handler 由内核在**自己的调用点**调用，检查在调用方�
 
 **锁节点名是跨版本契约，不要跟着项目名改。** `GG_LOCK_NAME`（`gg_mm` / `gg_lk`）是
 单实例锁的 proc 节点名，两个模块各一个。模块加载后 `hide_procfs_dir` 会把自己藏起来，
-`rmmod` 用不了，只能重启清理——所以新版本必须能用**同名**锁查到旧实例并拒绝加载。
+隐藏态下 `rmmod` 找不到模块（`/proc/modules` 里没有它），只能重启 —— 除非先走逃生舱
+`MC_UNHIDE_MODULE`（`memko_module_unhide`），它 `list_add` 把模块挂回链表 + `kobject_add`
+恢复 sysfs，之后 `rmmod` 就正常了。所以新版本必须能用**同名**锁查到旧实例并拒绝加载。
 换锁名等于放弃这条保护：新模块按新锁名查，查不到旧实例就装进去，同一份物理内存
 被两个模块同时操作。项目改名时这一处故意保留旧名；`check_stealth.sh` 里那行自检
 也跟着锁名走，不能只改一边。
+
+### 6.1 免重启换 KO（2026-12-06 真机验证）
+
+轮换驱动不必 `reboot`：
+
+```
+memko_module_unhide{"module":"mem"}   →   /proc/modules 出现 rw_driver
+memko_module_unhide{"module":"brk"}   →   出现 brk_driver
+sh start_agentd.sh stop               →   agentd 停（不停会占着节点，rmmod 失败）
+rmmod brk_driver; rmmod rw_driver     →   两条都 rc=0，exit 依次跑完
+跑 deploy.ps1                          →   推 .ko.gz + insmod，三态自证 7/7
+```
+
+两个细节：模块名是 `rw_driver` / `brk_driver`（来自 `KBUILD_MODNAME`，**不是**文件名
+`rw-driver_6.12.69-....ko`）；`rmmod` 后 `/proc/modules` 的 `grep -c` 返回 0 是正常结果
+（grep 无匹配返回 1，不是失败）。`unhide` 到新模块 `insmod` 之间模块暂时可见（几秒），
+新版本 init 里 `hide_by_default` 会重新藏回去。
+
 
 ## 7. 做不到的，别再试
 

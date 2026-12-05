@@ -122,11 +122,19 @@ try { Adb-Sh "su -c ""sh $DevDir/start_agentd.sh stop""" | Out-Null } catch { }
 # 中文路径兼容: 控制台 UTF-8 + PS5.1 调 native(adb) 时参数按 UTF-8 传、adb 按 ANSI 解,
 # 中文路径(如仓库在 "工具\")必然乱码。先把产物暂存到无中文临时目录再 push。
 $Stage = Join-Path $env:TEMP "ggmcp_stage"
+# 必须先整个删掉再建：New-Item -Force 只是复用旧目录，上一轮放进 ko\ 的产物
+# （曾经是规范短名 rw-driver.ko，现在只留带版本名那份）会留在原地看着"新"，
+# 被照样压缩推送 —— 设备上就出现两份同名内容的包，其中旧的那份还会被先 insmod。
+Remove-Item $Stage -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 Copy-Item "$Root\build\agentd\memko-agentd" "$Stage\gdm" -Force
 Copy-Item "$Root\scripts\start_agentd.sh" $Stage -Force
 Copy-Item "$Root\scripts\install_ko.sh" $Stage -Force
 Copy-Item "$Root\scripts\ko-boot.sh" $Stage -Force
+# check_stealth.sh 必须一起推：它的检查项随驱动改（压缩存储、input 面等），
+# 不同步就会拿旧版自检跑新驱动 —— 2026-12-06 踩过：改了 .gz 检查项，
+# 设备上还是旧脚本，报 20 项全 PASS 却漏掉整段模块包检查。
+Copy-Item "$Root\scripts\check_stealth.sh" $Stage -Force
 Adb-Sh "su -c ""mkdir -p $DevDir/ko""" | Out-Null
 # /data/adb 是 root 0700，adb shell 跑在 shell uid(2000)：既不能 mkdir 也不能 push。
 # 必须先推到 shell 可写的 /data/local/tmp，再用 su 复制过去并设权限。
@@ -136,14 +144,17 @@ Adb-Cmd "push" "$Stage\gdm" "$TmpDir/"
 Adb-Cmd "push" "$Stage\start_agentd.sh" "$TmpDir/"
 Adb-Cmd "push" "$Stage\install_ko.sh" "$TmpDir/"
 Adb-Cmd "push" "$Stage\ko-boot.sh" "$TmpDir/"
+Adb-Cmd "push" "$Stage\check_stealth.sh" "$TmpDir/"
 # 逐条 su 执行，不要拼成 && 长串：PowerShell + adb 的多层引号穿透会把 && 吃掉，
 # 表现为整条 su -c 返回 1 而单条命令其实都正常。
 Adb-Sh "su -c ""cp $TmpDir/gdm $DevDir/gdm""" | Out-Null
 Adb-Sh "su -c ""cp $TmpDir/start_agentd.sh $DevDir/start_agentd.sh""" | Out-Null
 Adb-Sh "su -c ""cp $TmpDir/install_ko.sh $DevDir/install_ko.sh""" | Out-Null
+Adb-Sh "su -c ""cp $TmpDir/check_stealth.sh $DevDir/check_stealth.sh""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/gdm""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/start_agentd.sh""" | Out-Null
 Adb-Sh "su -c ""chmod 755 $DevDir/install_ko.sh""" | Out-Null
+Adb-Sh "su -c ""chmod 755 $DevDir/check_stealth.sh""" | Out-Null
 
 # 开机自启脚本：仓库里维护一份，部署时覆盖设备上那份。
 # 之前设备上那份是历史遗留（硬编码 rwNova33.ko + proc_key= 参数 + 只读旧键名
@@ -252,10 +263,11 @@ if (-not $SkipKo) {
         $selfMem = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($selfMem) {
             Copy-Item $selfMem.FullName "$Stage\ko\$($selfMem.Name)" -Force
-            # 再放一份规范名 rw-driver.ko：设备端开机脚本按 rw-driver_*.ko 前缀 +
-            # 内核版本号挑文件，install_ko.sh 按字典序遍历，两份都命中会被 alive
-            # 探测跳过一份，无害且能兼容只认规范名的旧链路。
-            Copy-Item $selfMem.FullName "$Stage\ko\rw-driver.ko" -Force
+            # 不再额外放一份规范名 rw-driver.ko。两份同名内容看着"无害"，实际有两个坑：
+            #   ① ko-boot.sh 的 pick_ko 只认 `rw-driver_<x.y.z>.ko.gz`，短名那份开机用不上；
+            #   ② install_ko.sh 按字典序加载（rw-driver.ko.gz 排在 rw-driver_6.*.ko.gz 前），
+            #      哪天只更新了带版本名那份，短名残留旧包会被先 insmod —— 静默加载旧版本。
+            # 设备上每种模块只留一份带版本名的包，对账也按这个名字找。
             Write-Host "  内存模块: 自编译 rw-driver（已剔除 afei prebuilt）" -ForegroundColor DarkYellow
         } else {
             Write-Host "  [WARN] 没有 build\ko_built\rw-driver_*.ko —— 将部署 prebuilt，" -ForegroundColor Yellow
@@ -274,7 +286,27 @@ if (-not $SkipKo) {
         # 蹭到推送，改名后这个便宜没了 —— 只遍历 $koFiles 会把 brk-driver 漏掉，
         # 部署完设备上就没有硬件断点模块（甚至一个 hwbp 都没有）。
         $stageKos = Get-ChildItem "$Stage\ko" -Filter *.ko -ErrorAction SilentlyContinue
+        # 同一份内容会以两个名字同时躺在 staging 里：build\ko 的规范短名
+        # （rw-driver.ko）和 ko_built 的带版本名（rw-driver_6.12.69-....ko）sha 相同。
+        # 设备上每种模块只该留一份 —— 短名那份开机脚本用不上（pick_ko 只认
+        # `<名>_<x.y.z>.ko.gz`），却会被 install_ko.sh 按字典序先 insmod。
+        # 所以按内容去重，同 sha 优先留带版本名的那个。
+        $bySha = @{}
         foreach ($f in $stageKos) {
+            $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+            if (-not $bySha.ContainsKey($h)) { $bySha[$h] = New-Object System.Collections.ArrayList }
+            [void]$bySha[$h].Add($f)
+        }
+        $keep = @()
+        foreach ($h in $bySha.Keys) {
+            $g = @($bySha[$h])
+            $ver = @($g | Where-Object { $_.Name -match '_\d+\.\d+\.\d+' })
+            if ($ver.Count -gt 0) { $keep += $ver[0] } else { $keep += $g[0] }
+            if ($g.Count -gt 1) {
+                Write-Host ("  去重: {0} 与另一份同内容，只推 {1}" -f (($g | ForEach-Object { $_.Name }) -join ' / '), $keep[-1].Name) -ForegroundColor DarkGray
+            }
+        }
+        foreach ($f in $keep) {
             $dst = Join-Path $gzStage ($f.Name + ".gz")
             Compress-ToGz $f.FullName $dst
         }
@@ -427,11 +459,15 @@ foreach ($pair in @(@{ Tag = "mem"; Pat = 'rw-driver_*.ko'; Dev = 'rw-driver.ko.
     $builtSha = (Get-FileHash $b.FullName -Algorithm SHA256).Hash.ToLower()
 
     # 磁盘（设备上存的是 .ko.gz，解开再比 —— 比的是 insmod 真正吃进去的字节）
-    $diskSha = Get-DevKoSha "$DevDir/ko/$($pair.Dev)"
+    # 文件名按通配找：设备上每种模块只留一份带版本名的包，不再有规范短名那份。
+    $glob = $pair.Pat -replace '\.ko$', '.ko.gz'
+    $devPkg = ""
+    try { $devPkg = (Adb-Sh "su -c ""ls $DevDir/ko/$glob 2>/dev/null | head -1""" | Out-String).Trim() } catch { $devPkg = "" }
+    if ($devPkg) { $diskSha = Get-DevKoSha $devPkg } else { $diskSha = "" }
     if ($diskSha -eq $builtSha) {
         Write-Host ("  [OK]   {0} 磁盘 == 构建 ({1}...)" -f $tag, $builtSha.Substring(0,12)) -ForegroundColor Green
     } elseif (-not $diskSha) {
-        Write-Host ("  [FAIL] {0} 磁盘读不到或解压为空: $($pair.Dev)" -f $tag) -ForegroundColor Red; $selfCheckFail++
+        Write-Host ("  [FAIL] {0} 磁盘读不到或解压为空: ko/$glob" -f $tag) -ForegroundColor Red; $selfCheckFail++
     } else {
         Write-Host ("  [FAIL] {0} 磁盘 = {1}... != 构建 {2}..." -f $tag, $diskSha.Substring(0,12), $builtSha.Substring(0,12)) -ForegroundColor Red; $selfCheckFail++
     }
