@@ -356,6 +356,16 @@ exit /b 1
 
 :gg_guardrails_done
 
+rem Code rules guard: naming (functions / macros / globals / types), C-style casts in
+rem C++, new[]-delete pairing, malloc-new mixing, duplicate error codes, and format via
+rem clang-format --dry-run. Existing violations are frozen in code_rules_baseline.json --
+rem the check fails on GROWTH only, so old debt does not block work but new debt cannot
+rem land. Rules that cannot be decided statically are listed in the script header as
+rem deliberately delegated (RAII, nodiscard, sign mixing) and are NOT silently skipped.
+echo === code rules: naming / casts / resources / error codes / format ===
+"%PYEXE%" "%ROOT%\scripts\check_code_rules.py"
+if errorlevel 1 ( echo [FAIL] code rules: new violations - see output above & exit /b 1 )
+
 echo [OK] all unit tests passed
 endlocal
 exit /b 0

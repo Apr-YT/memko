@@ -1,0 +1,58 @@
+# 项目统一格式。格式一律由本文件决定，不再讨论、不再手调。
+#
+# 参数不是拍脑袋定的：2026-12-06 拿现有 30+ 个源文件反推，逐个参数试到
+# "改动量最小"，让这份配置描述既有风格，而不是用一套新风格去覆盖它。
+# 反推结果：4 空格缩进、零 tab、K&R 花括号、指针星号贴变量名、
+# 单行早返回（`if (x) return -1;`）、行尾注释保持对齐。
+#
+# 仍然无法完全复现的是**手工列对齐**（把注释推到固定第 N 列）。clang-format
+# 按"相邻行组"对齐，列的落点由组内最长行决定，因此首次套用会产生一次性
+# 重排；之后所有改动走 clang-format，不再手工挪空格。
+#
+# 内核模块用 ko/.clang-format（tab 缩进），不看这份。
+---
+Language: Cpp
+BasedOnStyle: LLVM
+
+# 缩进
+IndentWidth: 4
+ContinuationIndentWidth: 4
+TabWidth: 4
+UseTab: Never
+
+# 花括号：K&R，左括号不换行
+BreakBeforeBraces: Attach
+IndentCaseLabels: false
+
+# 列宽。现有代码绝大多数在 100 以内，超出的多是长字符串字面量。
+ColumnLimit: 100
+
+# 指针星号贴变量名：char *p
+PointerAlignment: Right
+DerivePointerAlignment: false
+
+# 短语句保持单行。agentd 大量使用 `if (cond) return -1;` 的早返回写法，
+# 全部展开会让每个函数长一倍，且 diff 里看不出改了什么。
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortFunctionsOnASingleLine: All
+AllowShortLoopsOnASingleLine: true
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortBlocksOnASingleLine: false
+
+# 行尾注释保持列对齐（现有代码大量手工对齐）
+AlignTrailingComments: true
+
+# 不做声明/赋值的列对齐。clang-format 的对齐算法按连续行组算列，
+# 与手工对齐的落点不同，开启反而增加改动（实测 +254 行）。
+AlignConsecutiveMacros: false
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignAfterOpenBracket: Align
+
+# include 顺序有语义（系统头在前、有的必须靠前），一律不排序
+SortIncludes: Never
+IncludeBlocks: Preserve
+
+# 其他
+SpaceAfterCStyleCast: false
+MaxEmptyLinesToKeep: 2

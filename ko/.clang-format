@@ -1,0 +1,39 @@
+# 内核模块专用格式。根目录的 .clang-format 是用户态的 4 空格风格，
+# 套到内核代码上会把 541 行 tab 缩进全部改写 —— 而 tab 是 Linux 内核的
+# 既定约定，改了就与上游 .c 对不上，也和厂商源码对不上。
+#
+# 这里只是把"内核本来就这么写"固化下来，不引入新风格。
+# 与根配置的差别只在缩进字符和缩进宽度。
+---
+Language: Cpp
+BasedOnStyle: LLVM
+
+# 内核用 tab，宽度按显示 8 列
+IndentWidth: 8
+TabWidth: 8
+UseTab: Always
+ContinuationIndentWidth: 8
+
+BreakBeforeBraces: Attach
+IndentCaseLabels: false
+ColumnLimit: 100
+
+PointerAlignment: Right
+DerivePointerAlignment: false
+
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortBlocksOnASingleLine: false
+
+SortIncludes: Never
+IncludeBlocks: Preserve
+
+AlignConsecutiveMacros: false
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignAfterOpenBracket: Align
+
+SpaceAfterCStyleCast: false
+MaxEmptyLinesToKeep: 2
