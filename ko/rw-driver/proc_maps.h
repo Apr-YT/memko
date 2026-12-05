@@ -2782,18 +2782,20 @@ out:
 /*【本地新增·6.12 适配】复用 6.6.30 实现
  *
  * 依据 2026-08-18 日志（工作区记忆 _archive/2026-08-18.md L351），
- * 当年处理同一个问题用的就是这个改法：
- *   proc_maps.h 6,6,30 分支条件扩展为
- *   == KERNEL_VERSION(6,6,30) || >= KERNEL_VERSION(6,12,0)（复用 6.6.30 实现）
+ * 当年处理同一个问题用的就是这个改法。
  *
- * 为什么可以直接复用而不用新写：
- *   6.6 → 6.12 之间内核遍历 VMA 的方式没有变化——VMA_ITERATOR +
- *   for_each_vma 从 6.1 一直沿用到 6.12，vma_is_initial_heap/stack、
- *   down_read_mmap_lock 等 API 也都还在。所以 6.6.30 的实现对 6.12 有效。
- *   （我先前"必须新写一份 6.12 实现"的判断是多虑了。）
+ * 【R7 2026-12-06】条件从 `== 6,6,30 || >= 6,12,0` 放宽成 `>= 6,6,30`。
+ *
+ * 原条件只覆盖 6.6.30 与 6.12+ 两个点，6.6.31 到 6.11.x 全部落空 ——
+ * 那些内核上 get_proc_maps_list 只有 :17 的声明、没有定义，链接期缺符号。
+ * 现在只编 6.12.23 所以没暴露，换 6.6.50 的设备会炸在链接阶段，且报错点
+ * 离原因很远。
+ *
+ * 6.6.31–6.11 与 6.6.30 的 VMA 遍历方式相同（VMA_ITERATOR + for_each_vma
+ * 从 6.1 沿用到 6.12，vma_is_initial_heap/stack、down_read_mmap_lock 都在），
+ * 所以直接复用，不需要新写。文件尾补了 #error 兜住真正没适配的版本。
  */
-#if MY_LINUX_VERSION_CODE == KERNEL_VERSION(6,6,30) || \
-	MY_LINUX_VERSION_CODE >= KERNEL_VERSION(6,12,0)
+#if MY_LINUX_VERSION_CODE >= KERNEL_VERSION(6,6,30)
 #include <linux/mm_inline.h>
 struct anon_vma_name * __weak anon_vma_name(struct vm_area_struct* vma) {
 	return NULL;
@@ -2910,5 +2912,14 @@ out_mm:
 out:
     return ret;
 }
+#else
+/* 【R7 2026-12-06】真正没适配的版本在这里拦住。
+ *
+ * 上面 20 个精确版本快照 + 6.6.30 以上通用分支全部落空时，
+ * get_proc_maps_list 只剩 :17 的声明、没有定义。原本要等到链接期才炸，
+ * 报错是一串 undefined reference，看不出根因是内核版本。
+ * 这里提前变成编译错误，并写清怎么修。
+ */
+#error "proc_maps: 未适配的内核版本 —— 在 ver_control.h 选一个已覆盖的 MY_LINUX_VERSION_CODE，或在 proc_maps.h 补一份实现"
 #endif
 #endif /* PROC_MAPS_H_ */

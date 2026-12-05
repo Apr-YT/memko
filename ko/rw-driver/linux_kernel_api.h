@@ -59,6 +59,23 @@ static inline pte_t x_pte_mkwrite(pte_t pte) {
     return pte_mkwrite(pte);
 }
 #else
+/* 6.6 起 pte_mkwrite 多一个 vma 参数。这里只构造一个临时 vma 传进去，
+ * 实现只读 vm_flags、不写它。
+ *
+ * 【R7 2026-12-06】两件事记在这里，免得下次又有人想"改进"这段：
+ *
+ * 1) 不能 memset 之后赋值。6.12 的 vm_flags 是 **const 成员**
+ *    （mm_types.h:731 `const vm_flags_t vm_flags`），只能初始化不能赋值，
+ *    memset + `vma.vm_flags = ...` 直接编译失败（实测 error: cannot assign
+ *    to non-static data member with const-qualified type）。
+ *
+ * 2) 也不需要 memset。C 的指定初始化器会把未指定的成员全部零初始化，
+ *    所以 `{.vm_flags = VM_READ}` 的其余字段已经是零，不是栈垃圾。
+ *
+ * 真正的风险不在这段：vm_flags 变 const 说明内核在把 vma 往"不可变快照"
+ * 方向推。哪天 pte_mkwrite 开始读 vm_page_prot / vm_ops，就不是清零能解决的，
+ * 得传真实 vma。届时这里是编译期报错，不是静默错，能及时发现。
+ */
 static inline pte_t x_pte_mkwrite(pte_t pte) {
     struct vm_area_struct vma = {.vm_flags = VM_READ};
     return pte_mkwrite(pte, &vma);

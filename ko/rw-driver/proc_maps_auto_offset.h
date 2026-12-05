@@ -81,11 +81,50 @@ static int get_mytask_maps_cnt(void) {
 }
 
 
+/* 【R7 2026-12-06】采样与判定不同步
+ *
+ * 原逻辑：get_mytask_maps_cnt() 采一次 maps_cnt，然后**不持锁**扫 ±80 字节，
+ * 找「某个 int 字段 == maps_cnt」当作 map_count。目标进程多线程增删 VMA 时，
+ * 采样与扫描之间这个值就变了，两种表现：
+ *   扫不到（值不等） → 返回 -ESPIPE，表现为"驱动加载失败重试"；
+ *   误命中（另一 int 字段恰好等于旧值） → maps 输出错乱，但驱动不报错。
+ *
+ * 为什么不能"扫描期间持 mmap_lock"：扫描的目标正是 mmap_lock 自己的偏移，
+ * 拿不到锁就没法持锁扫，会死锁。
+ *
+ * 改法两步，都不追求原子性，只把误判窗口从"随时可能"压到"同一指令窗"：
+ *   1. 双采样：连续两次结果相等才继续，否则重采，至多 8 次；
+ *   2. 命中复验：重读该位置，仍等于快照才算命中。
+ *
+ * 注意返回 -EAGAIN 表示抖动过大（8 次采样都不稳定），与 -ESPIPE（扫完没找到）
+ * 一样会让 MC_INIT_DEVICE_INFO 失败，区别只在日志能区分是"进程在变"还是
+ * "结构对不上"。真正的重试在 agentd 侧（重新走一次 INIT）。
+ */
+static int stable_maps_cnt(void) {
+	int prev = -1;
+	int cur;
+	int tries;
+
+	for (tries = 0; tries < 8; tries++) {
+		cur = get_mytask_maps_cnt();
+		if (cur == prev)
+			return cur;
+		prev = cur;
+	}
+	return -1;
+}
+
 static int init_mmap_lock_offset(void) {
 	int is_found_mmap_lock_offset = 0;
 	struct task_struct * mytask = x_get_current();
 	struct mm_struct * mm = get_task_mm(mytask);
-	int maps_cnt = get_mytask_maps_cnt();
+	int maps_cnt = stable_maps_cnt();
+
+	if (maps_cnt < 0) {
+		mmput(mm);
+		printk_debug(KERN_INFO "maps count unstable, defer init\n");
+		return -EAGAIN;
+	}
 	if(g_init_mmap_lock_offset_success) {
 		mmput(mm);
 		return 0;
@@ -105,6 +144,12 @@ static int init_mmap_lock_offset(void) {
 		printk_debug(KERN_EMERG "init_mmap_lock_offset %zd:%zd:%p:%d\n", g_mmap_lock_offset, accurate_offset, rp, val);
 
 		if (val == maps_cnt) {
+			/* 复验：扫描期间目标进程可能又增删了 VMA。
+			 * volatile 是必要的——不加的话编译器可以把两次读合并成一次。 */
+			if (*(volatile int *)rp != maps_cnt) {
+				printk_debug(KERN_INFO "mmap_lock cand %zd moved, skip\n", g_mmap_lock_offset);
+				continue;
+			}
 			printk_debug(KERN_EMERG "val == maps_cnt %zd:%zd:%p:%d\n", g_mmap_lock_offset, accurate_offset, rp, val);
 			g_mmap_lock_offset += sizeof(val);
 			g_mmap_lock_offset += sizeof(int);
