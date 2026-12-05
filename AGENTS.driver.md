@@ -15,7 +15,7 @@
 
 由此产生的硬规则：
 
-- `scripts/ko_layout_assert.h` 把设备 BTF 的 12 项布局写成 `_Static_assert`，
+- `scripts/ko_layout_assert.h` 把设备 BTF 的 16 项布局写成 `_Static_assert`，
   `build_ko.sh` 构建前编探针模块，不等即 `GG_LAYOUT mismatch` + 退出。**别绕过它**。
 - 模块里禁止依赖 `task_struct` 编译期偏移的 inline：`task_pid_nr()` 在错布局下
   恒读 `pushable_tasks.prio`（普通线程恒 120），多线程全部串成一个"tid"。
@@ -132,9 +132,10 @@ scheduling while atomic。
   200+ 线程的进程"没命中"先怀疑这个，不是地址错。
 - 命中缓冲 `HWBP_HIT_CAP=1024`：满了不再记录，看到的是**最早 1024 次**。
   watch 适合低频事件，不适合监控高频写。
-- `INST_PROCESS_HWBP_ALL(13)` 永久下线（`-EOPNOTSUPP`）：它用 `group_leader` +
-  `next_thread` 做驱动内线程遍历，错布局下把 `mm_struct` 当 `task_struct` 走，
-  调用即 oops。agentd 在用户态枚举 `/proc/<pid>/task` 逐线程注册，效果等价。
+- `INST_PROCESS_HWBP_ALL` 已下线并从枚举移除（下线时驱动返回 `-EOPNOTSUPP`）：它用
+  `group_leader` + `next_thread` 做驱动内线程遍历，错布局下把 `mm_struct` 当
+  `task_struct` 走，调用即 oops。agentd 在用户态枚举 `/proc/<pid>/task` 逐线程注册，
+  效果等价。原号位 `13` 现归 `BC_UNINST_HWBP`，不要按旧号去认命令。
 - `SET_PROCESS_ROOT(10)` 同样下线：靠 comm 字符串扫描猜 cred 偏移，猜错就是静默
   改写目标 uid/gid/cap。将来若需提权只做调用者自提权
   （`commit_creds(prepare_kernel_cred(current))`，且 pid==getpid）。
@@ -209,11 +210,11 @@ rmmod brk_driver; rmmod rw_driver     →   两条都 rc=0，exit 依次跑完
 ## 8. 改完怎么验
 
 ```
-scripts\build_ko.bat all          # 布局 assert 必须打印 12 项 OK；CRC 修补 missing=0
+scripts\build_ko.bat all          # 布局 assert 必须打印 16 项 OK；CRC 修补 missing=0
 tests\unit\run_tests.bat          # 结构护栏（含命令码三方同步、ko 快照一致）
 scripts\deploy.ps1                # 部署 + insmod
 tests\integration\run_itest.ps1   # ITEST ALL PASS
-scripts\check_stealth.sh          # 12 项全 PASS
+scripts\check_stealth.sh          # 全 PASS（项数随 ko 包数量浮动，不写死）
 ```
 
 断点改动另跑 `hwbp_smoke`：T01–T18 覆盖闸门、`buf_size` 回绕、per-handle 作用域、

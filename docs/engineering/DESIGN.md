@@ -204,12 +204,12 @@ refine 相当于跳过一次比较。`GG_FUZZY_MAX_BYTES = 256MB`，超出 regio
 ### 5.5 硬件断点
 
 - 断点是 **per-task** 的，每线程独立占槽位。agentd 在用户态枚举 `/proc/<pid>/task`，
-  对每线程 `OPEN → INST → CLOSE`。驱动侧 `INST_PROCESS_HWBP_ALL(13)` 已下线
-  （返回 `-EOPNOTSUPP`），不要依赖。
+  对每线程 `OPEN → INST → CLOSE`。驱动侧 `INST_PROCESS_HWBP_ALL` 已下线并从枚举删除，
+  不要依赖。
 - 注册完立刻释放进程句柄，否则每个断点泄漏一个内核 pid 引用。
 - 命中缓冲有 `CLEAR_HIT_BUF`，调用方仍应按已消费数去重（`GG_WATCH_MAX_HITS`）。
-- 默认禁用：不带 `--hwbp` 时先探测 `GET_NUM_BRPS == 6` 才放行（0 起始的旧模块返回 4，
-  此时 cmd=3 其实是 `GET_NUM_WRPS`）。
+- 默认禁用：不带 `--hwbp` 时先探测 `GET_NUM_BRPS == 6` 才放行（0 起始的老模块会把
+  `NUM_BRPS` 解读成相邻命令、返回 4，据此拒绝）。
 
 ### 5.6 区域快照 / 差异
 

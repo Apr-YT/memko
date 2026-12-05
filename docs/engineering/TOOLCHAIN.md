@@ -124,8 +124,8 @@ build/env 自动推导 → 布局断言 → clang 编译 → CRC 修补 → 拷�
 （`-android16-6-4k`）拼出来；结构体尺寸从厂商 ko 的 `this_module` 段实测（设备真值 `0x640`）。
 要钉死某个 KMI 时才填 `TARGET_KERNEL_RELEASE`。
 
-**布局断言**：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 项（`sizeof(task_struct)` +
-11 个关键字段偏移）写成 `_Static_assert`，构建前编一个探针模块 include 它，
+**布局断言**：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 项（`sizeof(task_struct)` +
+15 个关键字段偏移）写成 `_Static_assert`，构建前编一个探针模块 include 它，
 任一项不等即 `GG_LAYOUT mismatch` + 退出。**这是硬闸门，别绕过**——用非设备 config 编出的
 模块能加载，但读 `task_struct` 字段时静默错位（详见 `AGENTS.driver.md` §1）。
 
@@ -142,7 +142,7 @@ build/env 自动推导 → 布局断言 → clang 编译 → CRC 修补 → 拷�
 
 1. `adb exec-out "su -c 'cat /proc/config.gz'" > device_config.gz && gunzip -f device_config.gz`，
    放到 `build/` 下并在 `ko/build.env` 的 `DEVICE_CONFIG` 指过去。
-2. 从设备 `/sys/kernel/btf/vmlinux` 取新的 12 项布局值，更新 `ko_layout_assert.h`。
+2. 从设备 `/sys/kernel/btf/vmlinux` 取新的 16 项布局值，更新 `ko_layout_assert.h`。
 3. 拉设备的 `/vendor/lib/modules/*.ko` 到 `DEV_KO_DIR`，供 CRC 映射。
 4. 保持三元组留空，重跑 `build_ko.bat all`。
 

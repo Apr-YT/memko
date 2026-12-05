@@ -23,7 +23,7 @@ scripts\test_all.bat                 :: 单测 + 集成 + 基准（缺前置会 
 tests\integration\run_itest.ps1      :: 真机（需 deploy.ps1 部署 + root）
 ```
 
-KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 12 项布局写成
+KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 项布局写成
 `_Static_assert`，构建前先编一个探针模块，不等就 `GG_LAYOUT mismatch` 退出。
 版本三元组与 `STRUCT_MODULE_SIZE` 在 `ko/build.env` 里留空即自动推导（设备 config 头 +
 `CONFIG_LOCALVERSION` + 厂商 ko 的 `this_module` 段），换内核不用手改。

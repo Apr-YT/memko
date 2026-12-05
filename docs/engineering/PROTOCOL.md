@@ -95,41 +95,56 @@ read(fd, buf, 33 + data_size);   // 头在 buf[0..32]，数据区 buf[33..]
 | `< 0` | `-errno` | 失败 |
 | `> out_cap` | 协议错位 | 直接失败，不截断 |
 
-### 2.2 内存模块命令（1–16）
+### 2.2 内存模块命令（质数编号，16 条全实现）
+
+编号是质数序列不是 1–16：删掉的号位不复用，跳号也让日志里的 `cmd=53` 一眼认得出是触摸。
 
 | 码 | 命令 | 说明 |
 |---:|---|---|
-| 1 | INIT_DEVICE_INFO | 必须首个执行；回写 1053 字节设备信息，驱动据此纠正内核结构体偏移 |
-| 2 | OPEN_PROCESS | param1=pid → 句柄写回数据区 |
-| 3 | READ_PROCESS_MEMORY | param1=句柄, param2=地址, param3=is_force（恒 0）, buf_size=长度 |
-| 4 | WRITE_PROCESS_MEMORY | 同上，数据在 buf+33 |
-| 5 | CLOSE_PROCESS | param1=句柄 |
-| 6–12 | maps / pid / rss / cmdline 等 | **未接入**（maps 走 `/proc/<pid>/maps` 自行解析），全仓无调用点 |
-| 10 | SET_PROCESS_ROOT | **已下线**：返 `-EOPNOTSUPP`，实现已删。将来要提权只做调用者自提权（`commit_creds(prepare_kernel_cred(current))`，pid==getpid） |
-| 13 | HIDE_KERNEL_MODULE | 从 `/proc/modules` 与 sysfs 摘除自身 |
-| 14 | ANON_GET_FD | 在当前进程装匿名 inode fd，返回值=fd 号 |
-| 15 / 16 | GGTOUCH_TAP / GGTOUCH_SWIPE | display 坐标，驱动内换算 raw 后注入 input；结构 12 / 20 字节 |
+| 3 | INIT_DEVICE_INFO | 必须首个执行；回写 1053 字节设备信息，驱动据此纠正内核结构体偏移 |
+| 5 | OPEN_PROCESS | param1=pid → 句柄写回数据区 |
+| 7 | READ_PROCESS_MEMORY | param1=句柄, param2=地址, param3=is_force（恒 0）, buf_size=长度 |
+| 11 | WRITE_PROCESS_MEMORY | 同上，数据在 buf+33 |
+| 13 | CLOSE_PROCESS | param1=句柄 |
+| 17 | MAPS_COUNT | VMA 数量（maps 内容仍由 agentd 解析 `/proc/<pid>/maps`） |
+| 19 | MAPS_LIST | VMA 列表 |
+| 23 | ADDR_PHY | 虚拟地址 → 物理地址 |
+| 29 | PID_LIST | 进程枚举 |
+| 31 | RSS | 常驻内存统计 |
+| 37 | CMDLINE_ADDR | cmdline 读取 |
+| 41 | HIDE_MODULE | 从 `/proc/modules` 与 sysfs 摘除自身 |
+| 43 | ANON_GET_FD | 在当前进程装匿名 inode fd，返回值=fd 号 |
+| 47 | UNHIDE_MODULE | 放回 module 链表（免重启换 KO 的逃生舱） |
+| 53 | TOUCH_TAP | display 坐标，驱动内换算 raw 后注入 input；结构 12 字节 |
+| 59 | TOUCH_SWIPE | 同上，payload 5×u32；结构 20 字节 |
 
-⚠️ `ko/` 快照基线**不含 GG-TOUCH 补丁**：快照里 15 是 `UNHIDE_KERNEL_MODULE`、16 不存在；
-设备上实际驱动用 15/16 做触摸。`check_kernel_cmd_sync.py` 把这条登记为已知分叉。
+`SET_PROCESS_ROOT` 已从枚举删除（曾返 `-EOPNOTSUPP`）：靠 comm 字符串猜 cred 偏移，
+猜错就是静默改写 uid/gid/cap。将来要提权只做调用者自提权
+（`commit_creds(prepare_kernel_cred(current))`，且 pid==getpid）。
 
-### 2.3 断点模块命令（1–16）
+### 2.3 断点模块命令（质数编号，15 条全实现）
 
 | 码 | 命令 | 说明 |
 |---:|---|---|
-| 1 / 2 | OPEN / CLOSE_PROCESS | 句柄与内存模块**不通用** |
-| 3 / 4 | GET_NUM_BRPS / GET_NUM_WRPS | 本机 6 / 4；基准探测见 §2.5 |
-| 5 | INST_PROCESS_HWBP | param2=地址, param3=`len \| (type<<8)`；type：R=1 / W=2 / RW=3 / X=4 |
-| 6 | UNINST_PROCESS_HWBP | param1=断点 ID |
-| 7 / 8 | SUSPEND / RESUME | 语义 = 暂停/恢复**记录**，不动硬件、不冻结线程 |
-| 9 | GET_HWBP_HIT_COUNT | 回写 `{hit_total_count, hit_item_arr_count}` + 第三个 u64 状态位 |
-| 10 | GET_HWBP_HIT_DETAIL | param3=起始索引, buf_size=`N*312`；返回**字节数**（不是条数） |
-| 11 | SET_HOOK_PC | 劫持 pc；**不是 W/R 的修法**（会丢掉那次写） |
-| 12 | HIDE_KERNEL_MODULE | |
-| 13 | INST_PROCESS_HWBP_ALL | **已下线**：恒返 `-EOPNOTSUPP`。原实现依赖 `group_leader`/`next_thread` inline，配置漂移时把 `mm` 当 `task_struct` 遍历、调用即崩；agentd 本来就在用户态逐线程注册 |
-| 14 | UNHIDE_KERNEL_MODULE | 逃生舱；agentd 不发送 |
-| 15 | ANON_GET_FD | 断点模块自己的匿名通道 |
-| 16 | CLEAR_HIT_BUF | 清命中缓冲 |
+| 2 | OPEN_PROCESS | 句柄与内存模块**不通用** |
+| 3 | CLOSE_PROCESS | |
+| 5 | NUM_BRPS | 本机可用读断点数；基准探测见 §2.5 |
+| 7 | NUM_WRPS | 本机可用写断点数 |
+| 11 | INST_HWBP | param2=地址, param3=`len \| (type<<8)`；type：R=1 / W=2 / RW=3 / X=4 |
+| 13 | UNINST_HWBP | param1=断点 ID |
+| 17 | SUSPEND_HWBP | 语义 = 暂停**记录**，不动硬件、不冻结线程 |
+| 19 | RESUME_HWBP | 恢复记录 |
+| 23 | HIT_COUNT | 回写 `{hit_total_count, hit_item_arr_count}` + 第三个 u64 状态位 |
+| 29 | HIT_DETAIL | param3=起始索引, buf_size=`N*312`；返回**字节数**（不是条数） |
+| 31 | SET_HOOK_PC | 劫持 pc；**不是 W/R 的修法**（会丢掉那次写） |
+| 37 | HIDE_MODULE | |
+| 41 | UNHIDE_MODULE | 逃生舱；agentd 不发送 |
+| 43 | ANON_GET_FD | 断点模块自己的匿名通道 |
+| 47 | CLEAR_HIT_BUF | 清命中缓冲 |
+
+号位 `13` 曾是 `INST_PROCESS_HWBP_ALL`（已下线并从枚举删除：原实现依赖
+`group_leader`/`next_thread` inline，配置漂移时把 `mm` 当 `task_struct` 遍历、调用即崩；
+agentd 本来就在用户态逐线程注册）。现归 `UNINST_HWBP`，不要按旧号认命令。
 
 **命中条目**（packed，sizeof 312）：
 

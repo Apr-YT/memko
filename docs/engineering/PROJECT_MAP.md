@@ -115,10 +115,10 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 | 分组 | 数量 | 工具 |
 |---|---:|---|
-| 进程/会话 | 5 | list_processes, attach, detach, target_info, module_list |
+| 进程/会话 | 7 | list_processes, attach, detach, target_info, module_list, pause, resume |
 | 搜索/结果集 | 18 | search, search_unknown_init, search_refine, search_undo, filter_results, screen_diff, screen_watch_refine, search_range, result_count, get_results, clear_results, results_save, results_load, results_refresh, region_dump, region_restore, dump_list, region_diff |
 | 读写/冻结 | 11 | read, read_bytes, hex_dump, view_memory, write, set_results, freeze, unfreeze, freeze_results, freeze_save, freeze_load |
-| 地址解析 | 9 | module_base, calc_offset, aob_resolve, pointer_scan, pointer_chain, pointer_path, resolve_symbol, pause, resume |
+| 地址解析 | 7 | module_base, calc_offset, aob_resolve, pointer_scan, pointer_chain, pointer_path, resolve_symbol |
 | 内核/驱动 | 3 | self_test, kernel_status, module_unhide |
 | 硬件断点 | 4 | watch_set, watch_poll, watch_inject, watch_clear |
 | 反汇编 | 1 | disassemble |
@@ -127,31 +127,86 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | 虚拟触摸 | 2 | ghost_tap, ghost_swipe |
 | UI 联动（PC 本地） | 2 | context, ui_command |
 
-63 个工具里 8 个是纯 PC 本地实现（标注 5 + `status` + `ui_command` + `context`），
-其余 55 个下发到 agentd。
+63 个工具里 7 个不碰设备（标注 5 + `status` + `ui_command`），56 个下发到 agentd。
+`context` 单列：主体读 `build/gg-shared/context.json`，末尾**尽力**发一次
+`RESULT_COUNT` 取设备实时结果数，失败不影响返回 —— 算半本地，计入下发侧。
 
 **wire 枚举 57 条命令值**（不含哨兵 `GGCMD_MAX`），其中 5 条是已删占位
 （`LOAD_GG`、`CORE_VERSIONS`、`SUBSCRIBE_EVENTS`、`UNSUBSCRIBE_EVENTS`、`RELAY_EVENT`），
-有效 52 条。命令数少于工具数是因为多工具共用一条命令
-（`read_bytes`/`hex_dump` 共用 `READ_BYTES`，`watch_*` 共用 `WATCH`，
-`search_undo` 复用 `SEARCH_REFINE` 的 `op=undo`）。
+有效 52 条。拆开算：**工具 handler 发出 49 条**；`AUTH` 1 条由连接层握手用
+（`server/device/agent_client.cpp`，不在任何 handler 里）；剩 2 条 PC 侧完全不发 ——
+`PING`（设备侧心跳，也是 `main.c` 里唯一允许未认证通过的闸门；PC 侧靠 TCP 连接状态判存活）
+与 `HEX_DUMP`（设备侧仍有 case，`read_bytes` 已改走 `READ_BYTES`，历史入口保留）。
+
+56 个下发工具共引用 49 条不同命令。数字不完全相等，是两种关系同时存在：
+
+| 关系 | 工具 | 命令 |
+|---|---|---|
+| 四工具共一条 | `watch_set` / `watch_poll` / `watch_inject` / `watch_clear` | `WATCH` |
+| 两工具共一条 | `read_bytes` / `hex_dump` | `READ_BYTES` |
+| 两工具共一条 | `search_refine` / `search_undo` | `SEARCH_REFINE`（`op=undo`） |
+| 两工具共一条 | `result_count` / `context` | `RESULT_COUNT` |
+| 两工具共一条 | `screen_diff` / `screen_watch_refine` | `SCREENSHOT_ROI` |
+| 一工具发两条 | `screen_watch_refine` | `SCREENSHOT_ROI` + `SEARCH_REFINE`（先截屏再精炼） |
+
+上表不是读代码凭印象列的：由 `server/session.cpp` 的 handler 函数体逐个提取 `GGCMD_*`
+得到。`check_dispatch_consistency.py` 只保证"schema 与 session 表一一对应"，不管工具与
+命令的映射，所以改工具后要重算这张表。
 
 ## 6. 驱动命令（`agentd/driver.h`，`check_kernel_cmd_sync.py` 三方核对）
 
-内存模块 `RWPROC_CMD_*` 1–16：INIT_DEVICE_INFO、OPEN、READ、WRITE、CLOSE、
-6–12 未接入（maps/pid/rss/cmdline 等，全仓无调用点）、HIDE_KERNEL_MODULE、
-ANON_GET_FD、GGTOUCH_TAP、GGTOUCH_SWIPE。当前实现 14 条。
+命令码不是连续编号，是**质数序列**。理由两条：删掉的号位不复用（历史上 15/16 释放过），
+跳号让日志里的 `cmd=53` 一眼能认出是触摸而不是"第 53 个随便什么"。
 
-断点模块 `RWBP_CMD_*` 1–16：OPEN、CLOSE、GET_NUM_BRPS、GET_NUM_WRPS、INST、UNINST、
-SUSPEND、RESUME、HIT_COUNT、HIT_DETAIL、SET_HOOK_PC、HIDE_KERNEL_MODULE、
-INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
-当前实现 15 条。
+内存模块 `MC_*` 共 16 条，全部有 `case` 实现（`ko/rw-driver/rw_driver.c`）：
 
-- `ko/` 快照不含 GG-TOUCH 补丁，mem 15/16 在快照里是 UNHIDE/(无)；设备上实际驱动把
-  它们当触摸用。护栏把这条登记为已知分叉，不计 ERR。
-- `CMD_INST_PROCESS_HWBP_ALL(13)` 与 `CMD_SET_PROCESS_ROOT(10)` 已在驱动侧返回
-  `-EOPNOTSUPP`（原因见 `AGENTS.driver.md` §5），命令号保留不复用。
-- 14 UNHIDE / 13 INST_ALL / 6–12 多数在 agentd 侧只有声明、无调用点，护栏按 WARN 报出。
+| 码 | 命令 | 用途 |
+|---:|---|---|
+| 3 | `MC_INIT_DEVICE_INFO` | 设备信息握手 |
+| 5 | `MC_OPEN_PROCESS` | attach 目标进程 |
+| 7 | `MC_READ_PROCESS_MEMORY` | 页表遍历读 |
+| 11 | `MC_WRITE_PROCESS_MEMORY` | 页表遍历写 |
+| 13 | `MC_CLOSE_PROCESS` | 释放目标 |
+| 17 | `MC_MAPS_COUNT` | VMA 数量 |
+| 19 | `MC_MAPS_LIST` | VMA 列表 |
+| 23 | `MC_ADDR_PHY` | 虚拟地址 → 物理 |
+| 29 | `MC_PID_LIST` | 进程枚举 |
+| 31 | `MC_RSS` | 常驻内存统计 |
+| 37 | `MC_CMDLINE_ADDR` | cmdline 读取 |
+| 41 | `MC_HIDE_MODULE` | 摘出 module 链表 |
+| 43 | `MC_ANON_GET_FD` | 装匿名 inode fd |
+| 47 | `MC_UNHIDE_MODULE` | 放回链表（免重启换 KO 用） |
+| 53 | `MC_TOUCH_TAP` | 触摸点击 |
+| 59 | `MC_TOUCH_SWIPE` | 触摸滑动 |
+
+断点模块 `BC_*` 共 15 条，全部有 `case` 实现（`ko/brk-driver/brk_driver.c`）：
+
+| 码 | 命令 | 用途 |
+|---:|---|---|
+| 2 | `BC_OPEN_PROCESS` | attach |
+| 3 | `BC_CLOSE_PROCESS` | 释放 |
+| 5 | `BC_NUM_BRPS` | 可用读断点数 |
+| 7 | `BC_NUM_WRPS` | 可用写断点数 |
+| 11 | `BC_INST_HWBP` | 装断点 |
+| 13 | `BC_UNINST_HWBP` | 摘断点 |
+| 17 | `BC_SUSPEND_HWBP` | 整组暂停 |
+| 19 | `BC_RESUME_HWBP` | 整组恢复 |
+| 23 | `BC_HIT_COUNT` | 命中计数 |
+| 29 | `BC_HIT_DETAIL` | 命中详情 |
+| 31 | `BC_SET_HOOK_PC` | 命中后跳转地址 |
+| 37 | `BC_HIDE_MODULE` | 隐藏 |
+| 41 | `BC_UNHIDE_MODULE` | 取消隐藏 |
+| 43 | `BC_ANON_GET_FD` | 匿名 fd |
+| 47 | `BC_CLEAR_HIT_BUF` | 清命中缓冲 |
+
+三方必须逐项一致：`ko/rw-driver/rw_driver.h`、`ko/brk-driver/brk_driver.h`、
+`agentd/driver.h`。`check_kernel_cmd_sync.py` 比对的是**这三处**，不比对本表 ——
+所以本表写错护栏不会红，只能靠人。2026-12-06 就漂过一次（当时这里还写着
+`RWPROC_CMD_*` 1–16、`GGTOUCH_TAP`、实现 14 条），已按代码重写。
+
+历史号位不复用：`13` 曾是 `INST_PROCESS_HWBP_ALL`（驱动侧返回 `-EOPNOTSUPP`，原因见
+`AGENTS.driver.md` §5），该命令已删除，号位现归 `BC_UNINST_HWBP`；`SET_PROCESS_ROOT`
+同理撤销后不留空号。
 
 ## 7. 构建与验证（怎么取数）
 
@@ -159,12 +214,12 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 |---|---|---|
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
-| KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 12 项布局 assert） |
+| KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
 | PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,371 行 |
 | 结构护栏 | ✅ | 13 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
-| 性能基准 | ❌ | `scripts\benchmark.bat` 会报错退出：仓内无基准源码 |
+| 性能基准 | ❌ | `scripts\benchmark.bat` 跑不通：`tests\benchmark\` 不存在。历史数据见 `BENCH.md`，但那个脚本现在跑不起来 |
 | MCP 冒烟 | ✅ | `tests\regression\test_stdio_smoke.py` |
 
 工具数取 `python tests\unit\check_dispatch_consistency.py` 的输出；命令数取
@@ -208,12 +263,13 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 | pagemap 驻留筛选 | 只真机生效，Windows 单测走 fallback 分支 |
 | 硬件断点 | 6 槽、16 句柄、1024 命中上限；agentd 层 bp fd 单值，多客户端共享 |
 | 32 位目标 | 不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED` |
-| `memko_pointer_path` | 真机耗时/噪声未系统记录 |
-| 基准测试 | 端到端延迟有基线，见 `BENCH.md`；搜索/冻结/指针链类指标仍缺（无稳定测试靶子） |
+| `memko_pointer_path` | 已真机验证（`pubgmhd` / `libUE4.so`，`depth=2` 出 11 条链、0.6–0.7s），噪声未做多次采样统计 |
+| 基准测试 | 端到端延迟有历史基线（`BENCH.md`），但 `scripts\benchmark.bat` 现无源码可跑；搜索/冻结/指针链类指标从未测（无稳定靶子） |
 
 ## 10. 推进顺序
 
 1. 真机 itest 保持绿——设备端改动没跑 itest 就不算完成。
-2. `memko_pointer_path` 真机验证（UE4 目标，`depth=2, module="libUE4.so"`）。
-3. 靶场回归：真实用例比扩功能更容易暴露问题。
+2. 靶场回归：真实用例比扩功能更容易暴露问题。
+3. 指针链多次采样统计：`pointer_path` 已跑通（11 条链、0.6–0.7s），但只有单次观测。
+   要做 20 次采样给 p50/p95，否则"快"是个感觉不是数据。
 4. wire 头显式编解码（两端同步改，收益小于前三项）。

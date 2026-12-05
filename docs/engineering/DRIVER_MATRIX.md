@@ -42,7 +42,8 @@ attach / detach / shell / module_unhide。
 
 **纯 PC 本地**：annotate 家族 / context / ui_command。
 
-**触控**：ghost_tap / ghost_swipe，走 KO 的 `GGTOUCH_*`，会真实点击屏幕。
+**触控**：ghost_tap / ghost_swipe，走 KO 的 `MC_TOUCH_TAP`(53) / `MC_TOUCH_SWIPE`(59)，
+复用真实触屏 `input_dev` 注入，会真实点击屏幕。
 
 ## 4. 硬件断点：可用，但有明确边界
 

@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 1 | PC 编译 | 退出码 0，无 warning | `scripts\build_pc.bat` |
 | 2 | agentd 编译 | 退出码 0，`-Wall` 零告警 | `scripts\build_ndk.bat` |
-| 3 | KO 编译 | 布局校验 12 项 OK、CRC 修补 `missing=0` | `scripts\build_ko.bat all` |
+| 3 | KO 编译 | 布局校验 16 项 OK、CRC 修补 `missing=0` | `scripts\build_ko.bat all` |
 | 4 | 单测 | 全部用例通过 | `tests\unit\run_tests.bat` |
 | 5 | 结构护栏（道数见 `PROJECT_MAP`） | 全部退出码 0，且 SKIP 数必须是 0 | 同上自动执行 |
 | 6 | 工具面一致 | `schema N / session N` 且 N 相等 | `python tests\unit\check_dispatch_consistency.py` |

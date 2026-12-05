@@ -40,6 +40,8 @@ EXPECT_MIN = {
     "guardrails": 2,      # §7 表格 + §8 正文
     "total_lines": 1,
     "ko_size": 2,
+    "layout_assert": 1,   # §7 "16 项布局 assert"
+    "cmd_counts": 2,      # §6 "内存模块 MC_* 共 N 条" + "断点模块 BC_* 共 N 条"
 }
 
 LAYERS = (
@@ -302,6 +304,28 @@ def main():
             else:
                 info.append(f"PROJECT_MAP:{i} {f} 无构建产物，跳过大小核对")
 
+    # 11) 布局断言项数（scripts/ko_layout_assert.h 里宏调用的次数，减掉 #define 自身）
+    la = os.path.join(root, "scripts", "ko_layout_assert.h")
+    if os.path.isfile(la):
+        n_la = len(re.findall(r"GG_LAYOUT_ASSERT\(", open(la, encoding="utf-8", errors="replace").read())) - 1
+        mm = re.search(r"(\d+) 项布局 assert", doc)
+        if mm:
+            check("layout_assert", "PROJECT_MAP §7", "布局断言项数", int(mm.group(1)), n_la)
+
+    # 12) 驱动命令条数（§6「内存模块 MC_* 共 N 条」/「断点模块 BC_* 共 N 条」）
+    #     只数带行首的 `NAME = 数字`，注释与 #define 都不匹配。
+    dh = os.path.join(root, "agentd", "driver.h")
+    if os.path.isfile(dh):
+        body = open(dh, encoding="utf-8", errors="replace").read()
+        n_mc = len(re.findall(r"^\s*MC_[A-Z0-9_]+\s*=\s*\d+", body, re.M))
+        n_bc = len(re.findall(r"^\s*BC_[A-Z0-9_]+\s*=\s*\d+", body, re.M))
+        for pat, what, real in (
+                (r"内存模块 `MC_\*` 共 (\d+) 条", "内存模块命令数", n_mc),
+                (r"断点模块 `BC_\*` 共 (\d+) 条", "断点模块命令数", n_bc)):
+            mm = re.search(pat, doc)
+            if mm:
+                check("cmd_counts", "PROJECT_MAP §6", what, int(mm.group(1)), real)
+
     # ---------- 断言定位下限 ----------
     for kind, need in EXPECT_MIN.items():
         if hits[kind] != need:
@@ -320,7 +344,8 @@ def main():
         return 1
     print(f"[doc-numbers] OK：{sum(hits.values())} 处数字断言全部与实测一致"
           f"（层 {hits['layer_rows']} / 单文件 {hits['file_rows']} / 头文件 {hits['header_rows']}"
-          f" / 工具 {hits['tools']} / 护栏 {hits['guardrails']}）")
+          f" / 工具 {hits['tools']} / 护栏 {hits['guardrails']}"
+          f" / 布局断言 {hits['layout_assert']} / 命令条数 {hits['cmd_counts']}）")
     return 0
 
 
