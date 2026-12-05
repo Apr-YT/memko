@@ -66,7 +66,12 @@ for /f "skip=1 tokens=1,2" %%a in ('adb devices 2^>nul') do if "%%b"=="device" s
 if not defined HAS_DEV goto :itest_nodev
 set "NDK_CLANG=D:\Kiln\android-ndk-r30\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android28-clang.cmd"
 if not exist "%NDK_CLANG%" goto :itest_nondk
-powershell -ExecutionPolicy Bypass -File "%ROOT%\tests\integration\run_itest.ps1"
+rem Use pwsh when available: the .ps1 files are UTF-8 without BOM, and
+rem powershell.exe 5.1 reads them as ANSI(GBK), so Chinese comments eat
+rem quotes and the parser dies before line 20. pwsh defaults to UTF-8.
+set "PSEXE=powershell"
+where pwsh >nul 2>nul && set "PSEXE=pwsh"
+"%PSEXE%" -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tests\integration\run_itest.ps1"
 if errorlevel 1 ( echo [FAIL] integration tests & exit /b 1 )
 goto :itest_done
 :itest_nondk
