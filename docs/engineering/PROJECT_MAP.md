@@ -219,7 +219,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | 结构护栏 | ✅ | 13 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
-| 性能基准 | ❌ | `scripts\benchmark.bat` 跑不通：`tests\benchmark\` 不存在。历史数据见 `BENCH.md`，但那个脚本现在跑不起来 |
+| 性能基准 | ✅ | `scripts\benchmark.bat` 转调 `tests\bench\bench_mcp.py`（端到端延迟）。搜索/冻结/指针链类指标仍未测 |
 | MCP 冒烟 | ✅ | `tests\regression\test_stdio_smoke.py` |
 
 工具数取 `python tests\unit\check_dispatch_consistency.py` 的输出；命令数取
@@ -256,7 +256,7 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 |---|---|
 | 单帧 1MiB / 重组 8MiB | 硬上限，`get_results` 10000 条约 510–740KB |
 | wire 负载混淆 | 滚动 XOR，seed 固定 `0xA5`，是混淆不是加密 |
-| `force=1` | 永久禁用，`is_force_read` 在本机内核 panic |
+| 读路径 `force` | `is_force_read`（`rw_driver.c:116`，参数 `param3==1`）永久禁用，本机内核 panic。**与 insmod `force=1`（`:592` 强占锁，在用）同名不同物**，别混 |
 | 冻结容量 | 256 槽 / 100ms 全量重写，与搜索共用 `rwproc_mtx` |
 | 多客户端共享结果集 | `g_eng` 单例，PC 端会话锁串行化整次调用 |
 | KO 源码双份 | `ko/` 快照 + `build/rwProcMem33/` 工作副本，护栏比对 |
@@ -264,7 +264,7 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 | 硬件断点 | 6 槽、16 句柄、1024 命中上限；agentd 层 bp fd 单值，多客户端共享 |
 | 32 位目标 | 不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED` |
 | `memko_pointer_path` | 已真机验证（`pubgmhd` / `libUE4.so`，`depth=2` 出 11 条链、0.6–0.7s），噪声未做多次采样统计 |
-| 基准测试 | 端到端延迟有历史基线（`BENCH.md`），但 `scripts\benchmark.bat` 现无源码可跑；搜索/冻结/指针链类指标从未测（无稳定靶子） |
+| 基准测试 | 端到端延迟可跑（`benchmark.bat` → `tests\bench\bench_mcp.py`），基线见 `BENCH.md`；搜索/冻结/指针链类指标从未测（无稳定靶子） |
 
 ## 10. 推进顺序
 

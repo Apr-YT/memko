@@ -14,6 +14,74 @@
 B 协议事件，多设备枚举面的四处痕迹全部消失；虚拟设备只作降级路径。改动已编译通过，
 真机判据见 [TOUCH.md](TOUCH.md) §9.1。
 
+## P0 · 三个已经在静默出错的缺陷（2026-12-06 代码审查）
+
+共同点：**不报错**。不是未来风险，是现在就在漏，只是编的版本/跑的场景没撞上。
+
+### P0-1 6.6.31–6.11.x 没有 `get_proc_maps_list` 定义
+
+`ko/rw-driver/proc_maps.h:2795` 的条件是
+`== KERNEL_VERSION(6,6,30) || >= KERNEL_VERSION(6,12,0)`。中间所有版本都不匹配，
+`:17` 有声明、没有定义，链接期缺失。现在只编 6.12.23 所以没暴露；换 6.6.50 的设备
+会在链接阶段炸，且报错点离原因很远。
+
+改法：条件放宽成 `>= KERNEL_VERSION(6,6,30)`——6.6.30 那份依赖的 `VMA_ITERATOR` /
+`for_each_vma` / `vma_is_initial_*` 在 6.6.31–6.11 都在。另在文件尾补
+`#else #error "proc_maps: 未适配的内核版本"`，把静默缺失变成编译失败。
+
+验收：`build_ko.bat all` 后两个 `.ko` 与改前 **sha 完全相同**（6.12 走同一分支，
+产物应逐字节一致；不一致说明改错了）。
+
+### P0-2 偏移扫描的采样与判定不同步
+
+`ko/rw-driver/proc_maps_auto_offset.h:88` 先 `get_mytask_maps_cnt()` 采样，`:95` 起
+在**不持 mmap_lock** 的情况下扫 ±80 字节找 `map_count == maps_cnt`。目标进程多线程
+增删 VMA，两次之间值就变了：扫不到是"驱动加载失败重试"，误命中是"maps 输出错乱但
+驱动不报错"。注释里 R6 修过"扫描变量兼作结果"的同类问题，但没处理采样时点。
+
+改法：采样与扫描包进同一个 `down_read_mmap_lock`/`up_read_mmap_lock` 区间。难点是
+`mmap_lock` 偏移本身就是扫描目标——6.12 上 `&mm->mmap_lock` 编译期可得，先走这条，
+旧内核再退。
+
+验收：`check_stealth.sh` + `run_itest.ps1` 全绿；连续 20 次 `insmod`/`rmmod` 无失败。
+
+### P0-3 `x_pte_mkwrite` 用栈上伪造的 vma
+
+`ko/rw-driver/linux_kernel_api.h:62`：
+
+```c
+struct vm_area_struct vma = {.vm_flags = VM_READ};
+return pte_mkwrite(pte, &vma);
+```
+
+只初始化 `vm_flags`，其余字段是栈垃圾。现在能跑是因为 6.6 的 `pte_mkwrite` 只读
+`vm_flags`——**依赖实现细节，不是接口保证**。
+
+改法：优先 `pte_mkwrite_novma()`（需先查 `device_symvers.txt` 有没有导出）；不行就
+先 `memset` 整个结构再设 `vm_flags`，把"垃圾"变成"明确的零"。
+
+验收：COW 页写用例（`h_write` 带 force）仍成功，设备不 panic。
+
+## P0 · 死代码与孤立组件（3,300 行 / 953 KB，删了零损失）
+
+判据只有两条：不产生能力，或让别的工作变慢（搜不到、读错、改漏）。
+
+| 项 | 规模 | 处置 |
+|---|---|---|
+| `ko/upstream/` | 953 KB / 142 文件 | 压成 `ko/upstream.tar.gz` 或移出仓库。不参与构建，但污染 grep |
+| `proc_maps.h` 前 20 份拷贝 | 2,779 行 | 留 3–4 个近期版本，其余删；删前确认没有老设备在用 |
+| `anon_ring.h` + `CONFIG_ANON_RING` | 340 行 | 已实测 `err -2`（`kthread_use_mm` 不在 KMI）。要么三个月内换实现，要么删 |
+| `server/proxy-server.cpp` + 2 个 bat | 60 行 | 与主链路无关，删 |
+| `test.h` | 138 行 | 被 `rw_driver.h` include 进生产，内容基本是注释掉的调试函数。删 include，函数留档到 docs |
+| `exports/`、`annotations.json` | 空目录 / 25 B | 删 |
+
+`ko/upstream` 是最大的一笔，但性质是**认知负担**不是代码负担：每次搜
+`get_proc_maps_list` 命中两份，每次改驱动先要判断哪份是活的。这类负担在长期维护里
+比体积更贵。
+
+`proc_maps.h` 那 20 份已经出现修复分歧：6.12 那份在 `:2874` 修了 `snprintf` 源目标
+重叠（`-Wrestrict`），另外 20 份同样的写法没修——不在活跃分支上没人看。
+
 ## P1 · 驱动读路径合并连续物理页
 
 现状：`fast_read_linear` 每页一次 `kmap_local_page` + `memcpy`，物理读部分 559ns/页。
