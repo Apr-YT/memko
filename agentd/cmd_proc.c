@@ -19,7 +19,7 @@
  *      目标退出后 pid 会很快被内核重新分配，只比 pid 会读写到无辜进程。
  */
 #include "agentd_internal.h"
-#include "process.h"   /* process_exists / process_is_64bit / process_starttime /
+#include "process.h" /* process_exists / process_is_64bit / process_starttime /
                          * maps_cache_invalidate —— attach 与自检要用 */
 
 #include <errno.h>
@@ -51,8 +51,8 @@ void h_self_test(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_list_processes(int fd, uint32_t seq, cJSON *p) {
-    const char *filter = cJSON_GetObjectItem(p, "filter") ?
-        cJSON_GetObjectItem(p, "filter")->valuestring : NULL;
+    const char *filter =
+        cJSON_GetObjectItem(p, "filter") ? cJSON_GetObjectItem(p, "filter")->valuestring : NULL;
     size_t n = 0;
     gg_proc_entry_t *arr = process_list(&n, filter);
     cJSON *r = cJSON_CreateObject();
@@ -94,7 +94,7 @@ pid_t resolve_pid(cJSON *p) {
 /* 会话自愈：目标已退出、或 pid 已被内核复用给别的进程时清理会话。
  *
  * 为什么必须做：session_pid 只是个编号。目标被杀后内核会回收它，很快又分配
- * 给新进程（最典型的就是刚被 kill 又自动重启的同一个 App），此后所有读写都会
+ * 给新进程（最典型的就是刚被 kill 又自动重启的同一个 app_t），此后所有读写都会
  * 落到这个无关进程上 —— 而且**写操作会成功、不报任何错**，只有目标莫名崩溃或
  * 数据异常时才暴露。starttime（进程启动时刻）在同一个 pid 的新进程上必然不同，
  * 是唯一可靠判据；comm/uid/maps 都可能雷同。
@@ -126,9 +126,8 @@ int session_guard(void) {
      * 还在，否则 attach(pid 1) 会被自愈立刻清掉 —— 2026-12-01 真机日志：
      * "session self-heal: pid 1 exited (starttime now=0 expected=0)"，
      * 随后 memko_module_base 直接报 no session。 */
-    int gone   = (st == 0) && !process_exists(g_eng.session_pid);
-    int reused = (st != 0 && g_eng.session_starttime != 0 &&
-                  st != g_eng.session_starttime);
+    int gone = (st == 0) && !process_exists(g_eng.session_pid);
+    int reused = (st != 0 && g_eng.session_starttime != 0 && st != g_eng.session_starttime);
     if (!gone && !reused) return 1;
 
     log_msg("session self-heal: pid %d %s (starttime now=%llu expected=%llu)",
@@ -161,7 +160,7 @@ void h_attach(int fd, uint32_t seq, cJSON *p) {
     freeze_stop(&g_eng.freeze);
     results_clear(&g_eng.results);
     results_init(&g_eng.results, g_eng.result_cap);
-    maps_cache_invalidate();   /* maps 会话缓存随会话切换失效 */
+    maps_cache_invalidate(); /* maps 会话缓存随会话切换失效 */
 
     g_eng.session_pid = pid;
     g_eng.session_starttime = process_starttime(pid);
@@ -178,8 +177,8 @@ void h_attach(int fd, uint32_t seq, cJSON *p) {
     /* 冻结线程是可选能力：创建失败不该让 attach 整体失败，但必须留痕，
      * 否则冻结静默失效、调用方以为已生效 */
     if (freeze_start(&g_eng.freeze, pid) != 0)
-        log_msg("freeze thread start failed (errno=%d %s) - freeze unavailable",
-                errno, strerror(errno));
+        log_msg("freeze thread start failed (errno=%d %s) - freeze unavailable", errno,
+                strerror(errno));
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "pid", pid);
@@ -194,7 +193,7 @@ void h_detach(int fd, uint32_t seq, cJSON *p) {
     watch_stop(&g_watch);
     freeze_stop(&g_eng.freeze);
     results_clear(&g_eng.results);
-    maps_cache_invalidate();   /* maps 会话缓存随会话切换失效 */
+    maps_cache_invalidate(); /* maps 会话缓存随会话切换失效 */
     g_eng.session_pid = -1;
     g_eng.session_starttime = 0;
     g_eng.session_name[0] = 0;
@@ -211,7 +210,10 @@ static const char *mod_basename(const char *path) {
 }
 
 void h_target_info(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_TARGET_INFO, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_TARGET_INFO, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     size_t nr = 0;
     gg_map_region_t *regs = process_maps(g_eng.session_pid, &nr);
     size_t nm = 0;
@@ -254,7 +256,10 @@ void h_target_info(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_module_list(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_MODULE_LIST, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_MODULE_LIST, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     size_t nm = 0;
     gg_module_t *mods = process_modules(g_eng.session_pid, &nm);
     cJSON *r = cJSON_CreateObject();
@@ -285,7 +290,7 @@ int parse_vt(const cJSON *p, int def) {
     if (j->type == cJSON_Number) {
         int v = j->valueint;
         if (v >= VT_BYTE && v <= VT_BYTES) return v;
-        return -1;   /* 越界数字 → 调用方报错（替代静默走默认） */
+        return -1; /* 越界数字 → 调用方报错（替代静默走默认） */
     }
     if (j->type == cJSON_String) {
         const char *s = j->valuestring;
@@ -298,7 +303,7 @@ int parse_vt(const cJSON *p, int def) {
             if (!strcmp(s, "double") || !strcmp(s, "f64")) return VT_DOUBLE;
             if (!strcmp(s, "bytes") || !strcmp(s, "aob")) return VT_BYTES;
         }
-        return -1;   /* 字符串不识别 → 调用方报错 */
+        return -1; /* 字符串不识别 → 调用方报错 */
     }
     return def;
 }

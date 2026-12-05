@@ -198,8 +198,8 @@ cmd=3 (GET_NUM_BRPS) → 现役模块返回 6（执行断点槽数）
 
 ### 2.7 共享缓冲与并发
 
-`rwproc_buf` 是**进程级共享缓冲**（搜索线程池 + 冻结线程都用），请求写入 → read → 拷出
-必须整段在 `rwproc_mtx` 内，`check_rwproc_locking.py` 守这条。
+`g_rwproc_buf` 是**进程级共享缓冲**（搜索线程池 + 冻结线程都用），请求写入 → read → 拷出
+必须整段在 `g_rwproc_mtx` 内，`check_rwproc_locking.py` 守这条。
 
 ## 3. 兼容性
 

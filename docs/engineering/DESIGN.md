@@ -131,11 +131,11 @@ Session::mtx_        整次 tools/call 持锁（含规范化、落盘）
 | 锁 | 保护 | 持有者 |
 |---|---|---|
 | `g_eng.mtx` | 全部引擎操作（搜索、结果集、会话、maps 缓存） | dispatch 主路径 |
-| `rwproc_buf` 的 `rwproc_mtx` | 共享缓冲的"写请求 → read → 拷出" | 搜索 worker、freeze 线程、handler |
+| `g_rwproc_buf` 的 `g_rwproc_mtx` | 共享缓冲的"写请求 → read → 拷出" | 搜索 worker、freeze 线程、handler |
 | `g_send_mtx` | 单 fd 上帧头与负载不交错 | `send_frame` |
 | `f->mtx` | 冻结注册表 | freeze 线程与 handler |
 
-**`rwproc_buf` 是全进程共享的一份缓冲，不是每调用一份。** 三处并发用它：搜索 worker 池、
+**`g_rwproc_buf` 是全进程共享的一份缓冲，不是每调用一份。** 三处并发用它：搜索 worker 池、
 freeze 线程（**不在** `g_eng.mtx` 覆盖内）、handler。请求写入 → `read()` → 拷出必须在同一
 临界区，否则 A 刚 read 完还没拷走，B 的 memset/read 就把结果覆盖——表现为读到别的地址的数据、
 句柄错位。`check_rwproc_locking.py` 守这条。**删这把锁不是性能优化，是数据破坏。**
@@ -196,7 +196,7 @@ refine 相当于跳过一次比较。`GG_FUZZY_MAX_BYTES = 256MB`，超出 regio
 
 独立线程每 100ms 回写，上限 256 条。
 
-- 只持 `f->mtx`，不在 `g_eng.mtx` 内——与 handler 的并发靠 `rwproc_mtx` 兜。
+- 只持 `f->mtx`，不在 `g_eng.mtx` 内——与 handler 的并发靠 `g_rwproc_mtx` 兜。
 - 写失败（ESRCH 等）自动停该条目，不让一个失效地址拖住整轮。
 - save/load 全或无：deserialize 先离线校验全部条目，任一条非法原表不动。
 - 替换必须单锁原子完成：循环线程正在逐条写回，逐条 add/remove 会露出半旧半新中间态。
@@ -369,7 +369,7 @@ wire 层还有一条独立判定：写帧失败且 `wr != -4`（不是本地超�
 
 ## 11. 改动同步清单
 
-**加 MCP 工具**：`schema.cpp` 加 schema → `session.cpp` 的 `kTools[]` 加条目 →
+**加 MCP 工具**：`schema.cpp` 加 schema → `session.cpp` 的 `TOOLS[]` 加条目 →
 跑 `check_dispatch_consistency.py` 与 `check_tool_params.py` → 慢操作在 memko-ui 走 `post_*`。
 
 **加 wire 命令**：枚举末尾追加 → `dispatch` 加 case（破坏性命令加进 `g_destructive_cmds`）→
@@ -383,7 +383,7 @@ PC 调用点 → 判断是否进快速通道 → 标量返回用 `rwproc_call(ou
 之前。挪回去会让 `--safe`/`--shell`/`--hwbp` 解析完立刻被清零，表现是"参数照收、行为不变"，
 而 cmdline 被伪装清空后从外部完全看不出来。
 
-**改锁**：`rwproc_buf` 的"写请求 → read → 拷出"必须同一临界区；发送必须在锁外 `dup` 后做。
+**改锁**：`g_rwproc_buf` 的"写请求 → read → 拷出"必须同一临界区；发送必须在锁外 `dup` 后做。
 
 ## 12. 设计层缺口
 

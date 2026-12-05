@@ -243,7 +243,7 @@ if errorlevel 1 ( echo [FAIL] dispatch consistency & exit /b 1 )
 echo === kernel-only guardrail: driver.c stays kernel-side ===
 "%PYEXE%" "%ROOT%\tests\unit\check_kernel_only.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] kernel-only guardrail & exit /b 1 )
-rem F-01 guard: rwproc_buf is a process-wide static buffer shared by the search
+rem F-01 guard: g_rwproc_buf is a process-wide static buffer shared by the search
 rem worker pool and the freeze thread. Its request/result copies must stay inside
 rem the mutex, otherwise threads overwrite each other's data (silent corruption).
 echo === rwproc locking guardrail: shared buffer inside the critical section ===

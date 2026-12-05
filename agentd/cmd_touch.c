@@ -45,8 +45,7 @@ void h_ghost_swipe(int fd, uint32_t seq, cJSON *p) {
     cJSON *p2 = cJSON_GetObjectItem(p, "y1");
     cJSON *p3 = cJSON_GetObjectItem(p, "x2");
     cJSON *p4 = cJSON_GetObjectItem(p, "y2");
-    if (!cJSON_IsNumber(p1) || !cJSON_IsNumber(p2) ||
-        !cJSON_IsNumber(p3) || !cJSON_IsNumber(p4)) {
+    if (!cJSON_IsNumber(p1) || !cJSON_IsNumber(p2) || !cJSON_IsNumber(p3) || !cJSON_IsNumber(p4)) {
         send_err(fd, GGCMD_GHOST_SWIPE, seq, GGERR_BAD_REQUEST, "need x1,y1,x2,y2");
         return;
     }
@@ -54,10 +53,8 @@ void h_ghost_swipe(int fd, uint32_t seq, cJSON *p) {
     cJSON *jm = cJSON_GetObjectItem(p, "ms");
     if (cJSON_IsNumber(jm)) ms = (uint32_t)jm->valuedouble;
 
-    if (driver_touch_swipe(&g_eng.drv,
-                           (uint32_t)p1->valuedouble, (uint32_t)p2->valuedouble,
-                           (uint32_t)p3->valuedouble, (uint32_t)p4->valuedouble,
-                           ms) != 0) {
+    if (driver_touch_swipe(&g_eng.drv, (uint32_t)p1->valuedouble, (uint32_t)p2->valuedouble,
+                           (uint32_t)p3->valuedouble, (uint32_t)p4->valuedouble, ms) != 0) {
         send_err(fd, GGCMD_GHOST_SWIPE, seq, GGERR_DEGRADED, g_eng.drv.last_error);
         return;
     }

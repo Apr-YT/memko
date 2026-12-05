@@ -15,26 +15,24 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include <sys/types.h>   /* pid_t */
+#include <sys/types.h> /* pid_t */
 
 #include "driver.h"
 
-#define GG_DUMP_MAGIC       0x47475244u   /* "GGRD" */
-#define GG_DUMP_VERSION     1u
-#define GG_DUMP_HEADER_LEN  32u
+#define GG_DUMP_MAGIC 0x47475244u /* "GGRD" */
+#define GG_DUMP_VERSION 1u
+#define GG_DUMP_HEADER_LEN 32u
 /* 单次 dump/restore 数据上限。典型用途是备份一个模块/堆区（几 MB~几十 MB），
  * 64MB 既覆盖场景又防 wire 请求里的 len 异常值把 /data 分区写爆。 */
-#define GG_DUMP_MAX_BYTES   (64u * 1024u * 1024u)
+#define GG_DUMP_MAX_BYTES (64u * 1024u * 1024u)
 
 /* 头部打包（out 需 ≥ GG_DUMP_HEADER_LEN）。 */
-void gg_dump_header_pack(uint8_t *out, uint64_t orig_addr, uint64_t payload_len,
-                         uint32_t checksum);
+void gg_dump_header_pack(uint8_t *out, uint64_t orig_addr, uint64_t payload_len, uint32_t checksum);
 
 /* 头部解析。返回 0 成功；-1 = magic/version/payload_len 任一非法。
  * payload_len 超过 GG_DUMP_MAX_BYTES 也判非法：restore 侧不依赖调用方先做上限检查。 */
-int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz,
-                          uint64_t *orig_addr, uint64_t *payload_len,
-                          uint32_t *checksum);
+int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz, uint64_t *orig_addr,
+                          uint64_t *payload_len, uint32_t *checksum);
 
 /* FNV-1a 流式校验和：首次调用 seed 传 GG_FNV_OFFSET_BASIS，跨块续算传上一块返回值。
  * 与标准 FNV-1a 全兼容 —— dump 文件可被 PC 侧任何现成 FNV 实现独立校验。
@@ -55,21 +53,19 @@ uint32_t gg_fnv1a32(const uint8_t *data, size_t len, uint32_t seed);
 /* 读 [addr, addr+len) 分块落盘 path（含 32B 头部）。len 上限 GG_DUMP_MAX_BYTES。
  * 短读（页被回收/is_force=0 读不了）即失败删文件 —— 不补 0：补零备份恢复时
  * 会把假数据写回目标进程。force 恒为 0（is_force_read 在这台内核 panic）。 */
-int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t len,
-                           const char *path, char *err, size_t errsz);
+int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t len, const char *path,
+                           char *err, size_t errsz);
 
 /* 校验 path（头部 + 全量 FNV）后分块写回。
  * addr_override != 0 时写到该地址，否则写回头部记录的原址（注意：原址恰为 0
  * 的 dump 无法区分两种语义 —— 地址 0 本身不可写，无实际影响）。
  * 成功时 out_addr/out_len 回填实际写回位置（均可为 NULL）。 */
-int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
-                                uint64_t addr_override,
-                                uint64_t *out_addr, uint64_t *out_len,
-                                char *err, size_t errsz);
+int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uint64_t addr_override,
+                                uint64_t *out_addr, uint64_t *out_len, char *err, size_t errsz);
 
 /* dumps 目录条目（memko_dump_list 用）：name 去掉 .bin 后缀。 */
 typedef struct gg_dump_entry {
-    char     name[65];
+    char name[65];
     uint64_t orig_addr;
     uint64_t payload_len;
     uint32_t checksum;
@@ -93,36 +89,35 @@ int memko_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap);
 #define GG_DIFF_PREFIX 16
 
 typedef struct gg_diff_state {
-    uint64_t base;        /* 下一块首字节的绝对地址 */
-    uint64_t run_start;   /* 当前区间起点（绝对地址） */
-    uint64_t run_last;    /* 当前区间内最后一个差异字节（绝对地址） */
-    uint64_t diff_bytes;  /* 精确差异字节数（不含 gap 内未变字节） */
-    size_t   gap_merge;   /* 合并阈值：间隔 ≤ 此值的两段差异算一段 */
-    size_t   gap_seen;    /* 当前连续相同字节计数 */
-    size_t   regions;     /* 已产出区间数 */
-    size_t   max_regions; /* 0 = 不限；达到后停止扫描并置 truncated */
-    size_t   pre_len;     /* 区间前缀有效字节数 0..GG_DIFF_PREFIX */
-    int      in_run;
-    int      truncated;
-    uint8_t  a_pre[GG_DIFF_PREFIX];
-    uint8_t  b_pre[GG_DIFF_PREFIX];
+    uint64_t base;       /* 下一块首字节的绝对地址 */
+    uint64_t run_start;  /* 当前区间起点（绝对地址） */
+    uint64_t run_last;   /* 当前区间内最后一个差异字节（绝对地址） */
+    uint64_t diff_bytes; /* 精确差异字节数（不含 gap 内未变字节） */
+    size_t gap_merge;    /* 合并阈值：间隔 ≤ 此值的两段差异算一段 */
+    size_t gap_seen;     /* 当前连续相同字节计数 */
+    size_t regions;      /* 已产出区间数 */
+    size_t max_regions;  /* 0 = 不限；达到后停止扫描并置 truncated */
+    size_t pre_len;      /* 区间前缀有效字节数 0..GG_DIFF_PREFIX */
+    int in_run;
+    int truncated;
+    uint8_t a_pre[GG_DIFF_PREFIX];
+    uint8_t b_pre[GG_DIFF_PREFIX];
 } gg_diff_state_t;
 
 /* 区间回调。addr/span 是绝对范围；a_pre/b_pre 为区间起点起连续 pre_len 字节的
  * 副本（跨块长区间的前缀可能短于 GG_DIFF_PREFIX，要完整内容用 memko_hex_dump）。
  * 回调在扫描热循环里，不要在里面调 driver 或做重活。 */
-typedef void (*gg_diff_cb)(void *ud, uint64_t addr, uint64_t span,
-                           const uint8_t *a_pre, const uint8_t *b_pre, size_t pre_len);
+typedef void (*gg_diff_cb)(void *ud, uint64_t addr, uint64_t span, const uint8_t *a_pre,
+                           const uint8_t *b_pre, size_t pre_len);
 
 /* 初始化。base_addr = 第一块数据对应的绝对地址（两块内存区域绝对地址不同时
  * 传 0 即可，报告里就是偏移而非地址）。 */
-void gg_diff_begin(gg_diff_state_t *st, uint64_t base_addr, size_t gap_merge,
-                   size_t max_regions);
+void gg_diff_begin(gg_diff_state_t *st, uint64_t base_addr, size_t gap_merge, size_t max_regions);
 
 /* 喂一块数据（a/b 长度均为 len，内容为该块两边的字节）。可多次调用，
  * 状态跨块保持（差异段跨块不会断成两段）。返回当前区间数。 */
-size_t gg_diff_feed(gg_diff_state_t *st, const uint8_t *a, const uint8_t *b,
-                    size_t len, gg_diff_cb cb, void *ud);
+size_t gg_diff_feed(gg_diff_state_t *st, const uint8_t *a, const uint8_t *b, size_t len,
+                    gg_diff_cb cb, void *ud);
 
 /* 收尾：把最后一个未关闭的区间吐出来。返回区间总数。 */
 size_t gg_diff_finish(gg_diff_state_t *st, gg_diff_cb cb, void *ud);
@@ -130,18 +125,14 @@ size_t gg_diff_finish(gg_diff_state_t *st, gg_diff_cb cb, void *ud);
 /* 两个 dump 文件对比。要求原址与长度一致（不同区域逐字节比较没有意义），两文件的
  * FNV 在扫描过程中顺便验证。max_regions 达到后停止扫描并置 *out_truncated=1。
  * err / out_* 均可 NULL。成功 0，失败 -1。 */
-int gg_region_diff_files(const char *path_a, const char *path_b,
-                         size_t gap_merge, size_t max_regions,
-                         gg_diff_cb cb, void *ud,
-                         uint64_t *out_regions, uint64_t *out_diff_bytes,
-                         int *out_truncated, char *err, size_t errsz);
+int gg_region_diff_files(const char *path_a, const char *path_b, size_t gap_merge,
+                         size_t max_regions, gg_diff_cb cb, void *ud, uint64_t *out_regions,
+                         uint64_t *out_diff_bytes, int *out_truncated, char *err, size_t errsz);
 
 /* dump 与目标进程当前内存对比（范围取自 dump 头部）。
  * 遇短读即失败：读不到的部分不能当作"相同"，那会误导成"没变"。 */
-int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a,
-                        size_t gap_merge, size_t max_regions,
-                        gg_diff_cb cb, void *ud,
-                        uint64_t *out_regions, uint64_t *out_diff_bytes,
-                        int *out_truncated, char *err, size_t errsz);
+int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a, size_t gap_merge,
+                        size_t max_regions, gg_diff_cb cb, void *ud, uint64_t *out_regions,
+                        uint64_t *out_diff_bytes, int *out_truncated, char *err, size_t errsz);
 
 #endif /* GG_DUMP_H */

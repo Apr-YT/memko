@@ -1,6 +1,6 @@
 // test_protocol.cpp — JSON-RPC / MCP 协议层回归用例
 //
-// 被测对象：McpProtocol::handle（server/mcp/protocol.cpp）。
+// 被测对象：mcp_protocol_t::handle（server/mcp/protocol.cpp）。
 //
 // 覆盖点（每条都对应一次真实缺陷或规范要求）：
 //   1. 单条请求 —— 基线，确认重构 handle() 时没有破坏单条语义。
@@ -33,16 +33,16 @@ void check(bool cond, const char* what) {
 }  // namespace
 
 int main() {
-    using json = nlohmann::json;
+    using json_t = nlohmann::json;
 
-    gg::ServerConfig cfg;
-    gg::Session session(cfg);
-    gg::McpProtocol proto(session);
+    gg::server_config_t cfg;
+    gg::session_t session(cfg);
+    gg::mcp_protocol_t proto(session);
 
     // 1) 单条请求
     {
         std::string r = proto.handle(R"({"jsonrpc":"2.0","id":1,"method":"initialize"})");
-        json j = json::parse(r);
+        json_t j = json_t::parse(r);
         check(j.is_object(), "single: response is an object");
         check(j["id"] == 1, "single: id echoed");
         check(j.contains("result") && j["result"].contains("protocolVersion"),
@@ -54,7 +54,7 @@ int main() {
         std::string r = proto.handle(
             R"([{"jsonrpc":"2.0","id":1,"method":"initialize"},)"
             R"({"jsonrpc":"2.0","id":2,"method":"ping"}])");
-        json j = json::parse(r);
+        json_t j = json_t::parse(r);
         check(j.is_array(), "batch: response is an array");
         check(j.size() == 2, "batch: two responses for two requests");
         if (j.size() == 2) {
@@ -68,7 +68,7 @@ int main() {
         std::string r = proto.handle(
             R"([{"jsonrpc":"2.0","method":"notifications/initialized"},)"
             R"({"jsonrpc":"2.0","id":9,"method":"ping"}])");
-        json j = json::parse(r);
+        json_t j = json_t::parse(r);
         check(j.is_array() && j.size() == 1, "batch+notification: only the request answers");
         if (j.is_array() && j.size() == 1) check(j[0]["id"] == 9, "batch+notification: id 9 only");
     }
@@ -84,14 +84,14 @@ int main() {
     // 5) 空数组：Invalid Request
     {
         std::string r = proto.handle("[]");
-        json j = json::parse(r);
+        json_t j = json_t::parse(r);
         check(j.contains("error") && j["error"]["code"] == -32600, "empty batch: -32600");
     }
 
     // 6) 批内非法元素：只该元素报错，其它正常
     {
         std::string r = proto.handle(R"([1,{"jsonrpc":"2.0","id":7,"method":"ping"}])");
-        json j = json::parse(r);
+        json_t j = json_t::parse(r);
         check(j.is_array() && j.size() == 2, "batch with junk: two entries preserved");
         if (j.is_array() && j.size() == 2) {
             check(j[0].contains("error") && j[0]["error"]["code"] == -32600,

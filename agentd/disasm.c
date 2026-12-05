@@ -17,12 +17,11 @@ static void hex_bytes(char out[32], const uint8_t *b, int n) {
     if (o > 0 && out[o - 1] == ' ') out[o - 1] = 0;
 }
 
-int disasm_a64(const uint8_t *code, size_t size, uint64_t addr,
-               char mnem[][64], char ops[][128], char bytes[][32],
-               char comment[][64], int cap) {
+int disasm_a64(const uint8_t *code, size_t size, uint64_t addr, char mnem[][64], char ops[][128],
+               char bytes[][32], char comment[][64], int cap) {
     csh handle;
     if (cs_open(CS_ARCH_ARM64, CS_MODE_ARM, &handle) != CS_ERR_OK) return -1;
-    cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON);   /* 需要 groups 生成注释 */
+    cs_option(handle, CS_OPT_DETAIL, CS_OPT_ON); /* 需要 groups 生成注释 */
 
     cs_insn *insn = NULL;
     size_t n = cs_disasm(handle, code, size, addr, 0, &insn);
@@ -41,9 +40,12 @@ int disasm_a64(const uint8_t *code, size_t size, uint64_t addr,
             int is_call = 0, is_jmp = 0, is_ret = 0;
             for (unsigned g = 0; g < insn[i].detail->groups_count; g++) {
                 uint8_t grp = insn[i].detail->groups[g];
-                if (grp == CS_GRP_CALL) is_call = 1;
-                else if (grp == CS_GRP_JUMP || grp == CS_GRP_BRANCH_RELATIVE) is_jmp = 1;
-                else if (grp == CS_GRP_RET) is_ret = 1;
+                if (grp == CS_GRP_CALL)
+                    is_call = 1;
+                else if (grp == CS_GRP_JUMP || grp == CS_GRP_BRANCH_RELATIVE)
+                    is_jmp = 1;
+                else if (grp == CS_GRP_RET)
+                    is_ret = 1;
             }
             if (is_call) {
                 /* 分支目标: 解析 op_str 里的 #0x... 或 0x... */

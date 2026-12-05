@@ -25,40 +25,39 @@
 #include "../shared/wire_protocol.h"
 
 /* ---------------- 事件广播遗留覆写（已删除，AI 主力走 pull） ---------------- */
-#define event_results_update()          ((void)0)
-#define event_session_change(s, p, n)   ((void)0)
-#define event_watch_hit(h)              ((void)0)
-#define event_search_update(p, c)       ((void)0)
+#define EVENT_RESULTS_UPDATE() ((void)0)
+#define EVENT_SESSION_CHANGE(s, p, n) ((void)0)
+#define EVENT_WATCH_HIT(h) ((void)0)
+#define EVENT_SEARCH_UPDATE(p, c) ((void)0)
 
 /* ---------------- 引擎单例（定义在 main.c） ---------------- */
 
 typedef struct gg_engine {
-    gg_driver_t  drv;
-    gg_freeze_t  freeze;
-    pid_t        session_pid;      /* -1 = 未附加 */
+    gg_driver_t drv;
+    gg_freeze_t freeze;
+    pid_t session_pid; /* -1 = 未附加 */
     /* attach 时目标的 starttime。每个请求分发前比对，用来识别 pid 复用：
      * 目标退出后 pid 会被回收再分配，session_pid 仍"有效"却已指向别的进程。 */
-    uint64_t     session_starttime;
-    char         session_name[256];
+    uint64_t session_starttime;
+    char session_name[256];
     gg_results_t results;
-    size_t       result_cap;
-    int          safe_mode;        /* 只读会话 */
-    int          shell_enabled;
-    pthread_mutex_t mtx;           /* 串行化所有 handler */
-    FILE        *logf;
+    size_t result_cap;
+    int safe_mode; /* 只读会话 */
+    int shell_enabled;
+    pthread_mutex_t mtx; /* 串行化所有 handler */
+    FILE *logf;
 } gg_engine_t;
 
 extern gg_engine_t g_eng;
-extern gg_watch_t  g_watch;      /* 硬件断点监视（CE 式"什么访问了这个地址"） */
+extern gg_watch_t g_watch; /* 硬件断点监视（CE 式"什么访问了这个地址"） */
 
 /* ---------------- 帧收发 ----------------
  * read_full / send_full 在 main.c（读写原始字节，与 socket 生命周期绑定）；
  * send_frame / send_ok / send_err 已搬到 wire_io.c（2026-10-23）。 */
 
-int  read_full(int fd, void *buf, size_t len);
-int  send_full(int fd, const void *buf, size_t len);
-int  send_frame(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
-                char *payload, size_t plen);
+int read_full(int fd, void *buf, size_t len);
+int send_full(int fd, const void *buf, size_t len);
+int send_frame(int fd, uint16_t cmd, uint32_t seq, uint32_t flags, char *payload, size_t plen);
 void send_ok(int fd, uint16_t cmd, uint32_t seq, cJSON *res);
 void send_err(int fd, uint16_t cmd, uint32_t seq, int code, const char *msg);
 
@@ -102,7 +101,7 @@ void h_search_range(int fd, uint32_t seq, cJSON *p);
 void h_unknown_init(int fd, uint32_t seq, cJSON *p);
 void h_refine(int fd, uint32_t seq, cJSON *p);
 void h_result_count(int fd, uint32_t seq, cJSON *p);
-void h_results_save(int fd, uint32_t seq, cJSON *p);   /* 结果集落盘（跨会话恢复） */
+void h_results_save(int fd, uint32_t seq, cJSON *p); /* 结果集落盘（跨会话恢复） */
 void h_results_load(int fd, uint32_t seq, cJSON *p);
 void h_results_refresh(int fd, uint32_t seq, cJSON *p); /* 手动刷新（重置 refine 基线） */
 void h_get_results(int fd, uint32_t seq, cJSON *p);
@@ -114,10 +113,10 @@ void h_screenshot_roi(int fd, uint32_t seq, cJSON *p);
 
 /* cmd_mem.c — 内存读写 / 冻结 / 暂停恢复 */
 void h_read(int fd, uint32_t seq, cJSON *p);
-void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p);  /* READ_BYTES 与 HEX_DUMP 共用 */
+void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p); /* READ_BYTES 与 HEX_DUMP 共用 */
 void h_write(int fd, uint32_t seq, cJSON *p);
 void h_freeze(int fd, uint32_t seq, cJSON *p);
-void h_freeze_save(int fd, uint32_t seq, cJSON *p);  /* 冻结表落盘（跨会话恢复） */
+void h_freeze_save(int fd, uint32_t seq, cJSON *p); /* 冻结表落盘（跨会话恢复） */
 void h_freeze_load(int fd, uint32_t seq, cJSON *p);
 void h_unfreeze(int fd, uint32_t seq, cJSON *p);
 void h_freeze_results(int fd, uint32_t seq, cJSON *p);
@@ -127,7 +126,7 @@ void h_pause_resume(int fd, uint32_t seq, cJSON *p, int pause);
 void h_region_dump(int fd, uint32_t seq, cJSON *p);
 void h_region_restore(int fd, uint32_t seq, cJSON *p);
 void h_dump_list(int fd, uint32_t seq, cJSON *p);
-void h_region_diff(int fd, uint32_t seq, cJSON *p);   /* 区域差异比较（CE compare memory） */
+void h_region_diff(int fd, uint32_t seq, cJSON *p); /* 区域差异比较（CE compare memory） */
 
 /* cmd_view.c — 内存视图 / 符号解析 / 指针链
  * （这三条本来以"前置声明"形式写在 main.c 的 h_kernel_status 之后，
@@ -147,13 +146,13 @@ void h_shell(int fd, uint32_t seq, cJSON *p);
 extern pthread_mutex_t g_send_mtx;
 
 /* 分片发送：客户端没声明 frag 能力时不要调（旧客户端看不懂 GGWF_MORE）。 */
-int  send_frame_fragmented(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
-                           const char *payload, size_t plen);
+int send_frame_fragmented(int fd, uint16_t cmd, uint32_t seq, uint32_t flags, const char *payload,
+                          size_t plen);
 
 /* ---------------- 分片注册表（定义在 wire_io.c，从 events.c 搬来） ----------------
  * 客户端是否声明过能重组分片响应（AUTH 带 "frag":1）。
  * 被 wire_io.c 的 send_ok 超长分支查询。 */
-int  client_supports_frag(int fd);
+int client_supports_frag(int fd);
 void clients_register(int fd);
 void clients_unregister(int fd);
 void clients_set_frag(int fd, int on);
@@ -171,15 +170,15 @@ void gg_deploy_path(char *out, size_t outsz, const char *rel, ...);
 const char *gg_ephemeral_key_path(void);
 
 /* 临时密钥落盘位置与长度。main() 启动时打印这个路径，所以要放在头里。 */
-#define GG_WIRE_KEY_BYTES     16   /* 128 位，hex 后 32 字符 */
+#define GG_WIRE_KEY_BYTES 16 /* 128 位，hex 后 32 字符 */
 
 /* 共享密钥（hex）。定义在 wire_auth.c，main() 启动时写入。 */
 extern char g_wire_key[65];
 /* 1 = 本次用的是自动生成的临时 key（会出现在 AUTH 响应和启动日志里）。 */
-extern int  g_wire_key_ephemeral;
+extern int g_wire_key_ephemeral;
 
-int  read_key_file(const char *path, char *out, size_t outsz);
-int  load_or_create_ephemeral_key(char *out, size_t outsz);
+int read_key_file(const char *path, char *out, size_t outsz);
+int load_or_create_ephemeral_key(char *out, size_t outsz);
 
 /* 握手：成功后把 *authed 置 1，dispatch 才放行其余命令。
  * 同时把该连接的读超时从"未认证的短超时"放宽到正常值（实现在 main.c）。 */
@@ -192,8 +191,8 @@ void conn_arm_idle_timeout(int fd);
  * session_drop 由 session_guard 与 attach/detach 调用。
  * 调用顺序见 cmd_proc.c 顶部注释。 */
 pid_t resolve_pid(cJSON *p);
-int   session_guard(void);
-void  session_drop(const char *reason);
+int session_guard(void);
+void session_drop(const char *reason);
 
 void h_ping(int fd, uint32_t seq, cJSON *p);
 void h_self_test(int fd, uint32_t seq, cJSON *p);

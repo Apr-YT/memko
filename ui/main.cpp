@@ -2,7 +2,7 @@
 //
 // 设计取向：
 //   - **零第三方运行时依赖**：imgui 源码内联，窗口/D3D11 全用系统库。
-//   - **不碰 agentd 协议**：全部操作走 server 的 Session::call_tool，与 MCP
+//   - **不碰 agentd 协议**：全部操作走 server 的 session_t::call_tool，与 MCP
 //     客户端同一条路径 —— 协议改了这里不用跟着改。
 //   - 配置读 configs/server.json，与 memko-mcp.exe 同源（含 adb/serial/wire_key）。
 //
@@ -17,6 +17,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "imgui.h"
@@ -35,13 +36,13 @@
 // ===========================================================================
 // D3D11 设备
 // ===========================================================================
-static ID3D11Device*           g_pd3dDevice = nullptr;
-static ID3D11DeviceContext*    g_pd3dDeviceContext = nullptr;
-static IDXGISwapChain*         g_pSwapChain = nullptr;
-static ID3D11RenderTargetView* g_mainRenderTargetView = nullptr;
+static ID3D11Device *g_pd3dDevice = nullptr;
+static ID3D11DeviceContext *g_pd3dDeviceContext = nullptr;
+static IDXGISwapChain *g_pSwapChain = nullptr;
+static ID3D11RenderTargetView *g_mainRenderTargetView = nullptr;
 
-static void CreateRenderTarget() {
-    ID3D11Texture2D* back = nullptr;
+static void create_render_target() {
+    ID3D11Texture2D *back = nullptr;
     g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&back));
     if (back) {
         g_pd3dDevice->CreateRenderTargetView(back, nullptr, &g_mainRenderTargetView);
@@ -49,11 +50,14 @@ static void CreateRenderTarget() {
     }
 }
 
-static void CleanupRenderTarget() {
-    if (g_mainRenderTargetView) { g_mainRenderTargetView->Release(); g_mainRenderTargetView = nullptr; }
+static void cleanup_render_target() {
+    if (g_mainRenderTargetView) {
+        g_mainRenderTargetView->Release();
+        g_mainRenderTargetView = nullptr;
+    }
 }
 
-static bool CreateDeviceD3D(HWND hWnd) {
+static bool create_device_d3d(HWND hWnd) {
     DXGI_SWAP_CHAIN_DESC sd = {};
     sd.BufferCount = 2;
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -67,24 +71,33 @@ static bool CreateDeviceD3D(HWND hWnd) {
     D3D_FEATURE_LEVEL got;
     const D3D_FEATURE_LEVEL levels[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     if (D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
-                                      D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice,
-                                      &got, &g_pd3dDeviceContext) != S_OK)
+                                      D3D11_SDK_VERSION, &sd, &g_pSwapChain, &g_pd3dDevice, &got,
+                                      &g_pd3dDeviceContext) != S_OK)
         return false;
-    CreateRenderTarget();
+    create_render_target();
     return true;
 }
 
-static void CleanupDeviceD3D() {
-    CleanupRenderTarget();
-    if (g_pSwapChain)        { g_pSwapChain->Release(); g_pSwapChain = nullptr; }
-    if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
-    if (g_pd3dDevice)        { g_pd3dDevice->Release(); g_pd3dDevice = nullptr; }
+static void cleanup_device_d3d() {
+    cleanup_render_target();
+    if (g_pSwapChain) {
+        g_pSwapChain->Release();
+        g_pSwapChain = nullptr;
+    }
+    if (g_pd3dDeviceContext) {
+        g_pd3dDeviceContext->Release();
+        g_pd3dDeviceContext = nullptr;
+    }
+    if (g_pd3dDevice) {
+        g_pd3dDevice->Release();
+        g_pd3dDevice = nullptr;
+    }
 }
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
 static bool g_resize = false;
-static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+static LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
     switch (msg) {
     case WM_SIZE:
@@ -103,100 +116,100 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 // ===========================================================================
 // 状态
 // ===========================================================================
-struct ProcEntry {
-    int         pid = 0;
+struct proc_entry_t {
+    int pid = 0;
     std::string comm;
     std::string name;
 };
 
-struct HitRow {
-    uint64_t    addr = 0;
-    std::string addr_hex;   // 设备端本来就回字符串，刷新时存下来，别每帧再 snprintf
+struct hit_row_t {
+    uint64_t addr = 0;
+    std::string addr_hex; // 设备端本来就回字符串，刷新时存下来，别每帧再 snprintf
     std::string value;
     std::string value_hex;
 };
 
-struct ModuleRow {
-    uint64_t    base = 0;
-    uint64_t    size = 0;
+struct module_row_t {
+    uint64_t base = 0;
+    uint64_t size = 0;
     std::string name;
     std::string path;
 };
 
-struct App {
-    gg::Session* sess = nullptr;
+struct app_t {
+    std::unique_ptr<gg::session_t> sess;
 
-    bool        connected = false;
-    int         driver_state = -1;
+    bool connected = false;
+    int driver_state = -1;
     std::string status;
 
-    int         target_pid = 0;
+    int target_pid = 0;
     std::string target_name;
 
-    std::vector<ProcEntry> procs;
-    char        proc_filter[64] = "";
-    int         proc_sel = -1;
+    std::vector<proc_entry_t> procs;
+    char proc_filter[64] = "";
+    int proc_sel = -1;
 
-    char        value_input[128] = "100";
-    int         type_idx = 2;          // 0=b 1=w 2=dw 3=qw 4=float 5=double 6=bytes
-    int         region_idx = 0;        // all / anonymous / writable
-    int         page_limit = 1000;
+    char value_input[128] = "100";
+    int type_idx = 2;   // 0=b 1=w 2=dw 3=qw 4=float 5=double 6=bytes
+    int region_idx = 0; // all / anonymous / writable
+    int page_limit = 1000;
 
-    std::vector<HitRow> hits;
-    int64_t     hit_total = 0;
-    int         hit_sel = -1;
+    std::vector<hit_row_t> hits;
+    int64_t hit_total = 0;
+    int hit_sel = -1;
     // 结果分页：几万条时不可能都看，翻页比"调大显示上限再卡一下"实用。
     // 所有"重新搜索"的入口都要把 page_offset 归零，否则会停在第 N 页看不到新结果。
-    int64_t     page_offset = 0;
+    int64_t page_offset = 0;
 
-    char        write_input[128] = "";
-    int         freeze_limit = 200;
+    char write_input[128] = "";
+    int freeze_limit = 200;
     // 批量写入的二次确认：红色按钮只亮 3 秒，过期自动取消（防止挂着被误点）
-    bool        confirm_write_all = false;
-    double      confirm_t = 0.0;
+    bool confirm_write_all = false;
+    double confirm_t = 0.0;
 
     // ---- 可拖布局（S3）----
     // 0 表示该栏被折叠。left_mem/detail_mem 记"折叠前多宽"，供 F1 / 双击分隔条复位。
-    float       left_w = 300.0f;
-    float       left_mem = 300.0f;
-    float       detail_w = 280.0f;
-    float       detail_mem = 280.0f;
-    float       log_h = 116.0f;
-    int         seen_target_pid = 0;    // 用于"attach 成功后自动收起左栏"
+    float left_w = 300.0f;
+    float left_mem = 300.0f;
+    float detail_w = 280.0f;
+    float detail_mem = 280.0f;
+    float log_h = 116.0f;
+    int seen_target_pid = 0; // 用于"attach 成功后自动收起左栏"
 
     std::vector<std::string> log;
 
     // ---- 模块 / 指针分析（独立窗口，不挤主布局）----
     // 模块列表是 900+ 条（Android 上 boot.oat/framework 一大堆），必须带过滤框。
-    bool        show_modules = false;
-    bool        show_pointer = false;
-    std::vector<ModuleRow> modules;
-    char        module_filter[64] = "";
-    int         module_sel = -1;
+    bool show_modules = false;
+    bool show_pointer = false;
+    std::vector<module_row_t> modules;
+    char module_filter[64] = "";
+    int module_sel = -1;
     // attach 换了目标进程后模块列表就过期了。用脏标记而不是"列表为空就拉"，
     // 否则拉失败会每帧重试一次。
-    bool        module_dirty = true;
-    char        ptr_addr[64] = "";
-    int         ptr_depth = 8;
-    std::vector<std::string> analysis_out;   // 指针链 / 符号解析的多行结果
+    bool module_dirty = true;
+    char ptr_addr[64] = "";
+    int ptr_depth = 8;
+    std::vector<std::string> analysis_out; // 指针链 / 符号解析的多行结果
 
     // ---- 与 AI 联动（协议见 server/shared_ctx.h）----
     // search_mode 是给人看的语义标签：手动搜索时 AI 只有知道"这是精确搜索还是
     // 区间搜索"，才能正确解释 value_input 里那个 "90-110" 到底是区间还是字面量。
-    std::string search_mode = "none";      // none / exact / range / fuzzy
+    std::string search_mode = "none"; // none / exact / range / fuzzy
     std::string last_action = "";
-    std::string applied_cmd_id;            // 已执行的指令 id，防重复执行
-    double      t_pub = 0.0;               // 上次写 context.json
-    double      t_cmd = 0.0;               // 上次轮询 cmd.json
-    double      t_follow = 0.0;            // 上次比对设备侧结果数
-    int64_t     total_seen = -1;           // 本地已知的 result_count，用于识别外部改动
-    bool        ai_context = true;         // 是否对外提供上下文（关掉就不再写文件）
-    int         ai_cmds_done = 0;          // 已响应的 AI 指令数（顶栏显示）
-    std::string ai_note;                   // 顶栏提示：AI 刚做了什么
-    double      ai_note_t = 0.0;           // 提示的过期时间
+    std::string applied_cmd_id; // 已执行的指令 id，防重复执行
+    double t_pub = 0.0;         // 上次写 context.json
+    double t_cmd = 0.0;         // 上次轮询 cmd.json
+    double t_follow = 0.0;      // 上次比对设备侧结果数
+    int64_t total_seen = -1;    // 本地已知的 result_count，用于识别外部改动
+    bool ai_context = true;     // 是否对外提供上下文（关掉就不再写文件）
+    int ai_cmds_done = 0;       // 已响应的 AI 指令数（顶栏显示）
+    std::string ai_note;        // 顶栏提示：AI 刚做了什么
+    double ai_note_t = 0.0;     // 提示的过期时间
 };
 
-static App g_app;
+static app_t g_app;
 
 // ---- 异步任务（P1-7）----
 // 纪律：worker 线程只跑 job 的 run 段 —— 只能 call_tool 和写 job 自己的
@@ -204,14 +217,16 @@ static App g_app;
 // apply 段由 drain_completed() 在 UI 线程执行。慢操作（搜索家族 / attach /
 // connect / 进程列表 / 模块列表 / 指针三件套）走 post_*；快操作（单地址
 // 读写/冻结、undo、翻页）保持同步 —— wire 往返 ms 级，异步只会增加状态面。
-static gg::AsyncRunner g_runner;
+static gg::async_runner_t g_runner;
 
 // 定义在下方"与 AI 的联动"一节；业务函数（do_connect / attach_pid / ...）
 // 都在它之前，所以先声明。必须包在匿名 namespace 里 —— 定义在匿名 namespace
 // 内，全局作用域的声明会是另一个实体（匿名 namespace 里所有同名块属于同一个）。
-namespace { void ui_publish(const char* action); }
+namespace {
+void ui_publish(const char *action);
+}
 
-static void logf(const char* fmt, ...) {
+static void logf(const char *fmt, ...) {
     char buf[1024];
     va_list ap;
     va_start(ap, fmt);
@@ -219,24 +234,23 @@ static void logf(const char* fmt, ...) {
     va_end(ap);
     g_app.log.push_back(buf);
     printf("%s\n", buf);
-    if (g_app.log.size() > 400)
-        g_app.log.erase(g_app.log.begin(), g_app.log.begin() + 200);
+    if (g_app.log.size() > 400) g_app.log.erase(g_app.log.begin(), g_app.log.begin() + 200);
 }
 
 // ===========================================================================
-// 工具层：Session::call_tool 返回 MCP 包装 {content:[{text:"<json>"}],isError}
+// 工具层：session_t::call_tool 返回 MCP 包装 {content:[{text:"<json>"}],isError}
 // ===========================================================================
-using nlohmann::json;
+using json_t = nlohmann::json;
 
-struct ToolResult {
-    bool        ok = false;
-    json        data;
+struct tool_result_t {
+    bool ok = false;
+    json_t data;
     std::string err;
 };
 
-static ToolResult call_tool(gg::Session* sess, const char* name, const json& args) {
-    ToolResult tr;
-    json r = sess->call_tool(name, args);
+static tool_result_t call_tool(gg::session_t *sess, const char *name, const json_t &args) {
+    tool_result_t tr;
+    json_t r = sess->call_tool(name, args);
     if (r.contains("isError") && r["isError"].is_boolean() && r["isError"].get<bool>()) {
         tr.err = r.contains("content") && r["content"].is_array() && !r["content"].empty()
                      ? r["content"][0].value("text", "unknown error")
@@ -249,34 +263,36 @@ static ToolResult call_tool(gg::Session* sess, const char* name, const json& arg
     }
     const std::string text = r["content"][0].value("text", "");
     try {
-        tr.data = json::parse(text);
+        tr.data = json_t::parse(text);
         if (tr.data.contains("error") && tr.data["error"].is_object()) {
             tr.err = tr.data["error"].value("message", "tool error");
             return tr;
         }
         tr.ok = true;
-    } catch (const std::exception& e) {
+    } catch (const std::exception &e) {
         tr.err = std::string("bad json: ") + e.what();
     }
     return tr;
 }
 
-static const char* kTypeNames[] = {"byte", "word", "dword", "qword", "float", "double", "bytes"};
-static const char* kRegionNames[] = {"all", "anonymous", "writable"};
+static const char *TYPE_NAMES[] = {"byte", "word", "dword", "qword", "float", "double", "bytes"};
+static const char *REGION_NAMES[] = {"all", "anonymous", "writable"};
 /* 单页硬顶：与设备端一致（agentd/cmd_search.c: `if (limit > 10000) limit = 10000`）。
  * 曾经 UI 提供 20000 档，多出的部分被设备静默截断，而翻页仍按 page_limit 步进 ——
  * 3 万条结果时第 10001~20000 条永远翻不到（"第 X - Y" 行号也跟着错）。
  * 两侧用同一个数字，别各写一份。 */
-static constexpr int kMaxPageLimit = 10000;
+static constexpr int MAX_PAGE_LIMIT = 10000;
 
-static bool parse_num(const char* s, uint64_t* out) {
+static bool parse_num(const char *s, uint64_t *out) {
     if (!s) return false;
     while (*s == ' ') s++;
     if (!*s) return false;
-    char* end = nullptr;
+    char *end = nullptr;
     unsigned long long v;
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) v = strtoull(s + 2, &end, 16);
-    else v = strtoull(s, &end, 10);
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+        v = strtoull(s + 2, &end, 16);
+    else
+        v = strtoull(s, &end, 10);
     if (!end || *end != 0) return false;
     *out = v;
     return true;
@@ -285,12 +301,20 @@ static bool parse_num(const char* s, uint64_t* out) {
 // ===========================================================================
 // 业务
 // ===========================================================================
-static bool load_config(gg::ServerConfig* cfg) {
+static bool load_config(gg::server_config_t *cfg) {
     std::ifstream f("configs/server.json");
-    if (!f) { logf("[配置] 找不到 configs/server.json —— 请在项目根目录运行本程序"); return false; }
-    json j;
-    try { f >> j; } catch (const std::exception& e) { logf("[配置] 解析失败: %s", e.what()); return false; }
-    auto rd = [&](const char* k, std::string& dst) {
+    if (!f) {
+        logf("[配置] 找不到 configs/server.json —— 请在项目根目录运行本程序");
+        return false;
+    }
+    json_t j;
+    try {
+        f >> j;
+    } catch (const std::exception &e) {
+        logf("[配置] 解析失败: %s", e.what());
+        return false;
+    }
+    auto rd = [&](const char *k, std::string &dst) {
         if (j.contains(k) && j[k].is_string()) dst = j[k].get<std::string>();
     };
     rd("adb", cfg->adb);
@@ -303,11 +327,11 @@ static bool load_config(gg::ServerConfig* cfg) {
 }
 
 /* 进程列表解析：exec（worker）与 apply（UI）共用，避免两处各写一份漂移。 */
-static void parse_procs(const json& data, std::vector<ProcEntry>* out) {
+static void parse_procs(const json_t &data, std::vector<proc_entry_t> *out) {
     out->clear();
     if (data.contains("processes") && data["processes"].is_array()) {
-        for (const auto& p : data["processes"]) {
-            ProcEntry e;
+        for (const auto &p : data["processes"]) {
+            proc_entry_t e;
             e.pid = p.value("pid", 0);
             e.comm = p.value("comm", std::string());
             e.name = p.value("name", std::string());
@@ -317,53 +341,54 @@ static void parse_procs(const json& data, std::vector<ProcEntry>* out) {
     }
 }
 
-struct ProcsJob {
-    ToolResult tr;
+struct procs_job_t {
+    tool_result_t tr;
 };
-static void exec_refresh_procs(gg::Session* sess, ProcsJob* j) {
-    j->tr = call_tool(sess, "memko_list_processes", json::object());
+static void exec_refresh_procs(gg::session_t *sess, procs_job_t *j) {
+    j->tr = call_tool(sess, "memko_list_processes", json_t::object());
 }
-static void apply_refresh_procs(ProcsJob* j) {
-    if (!j->tr.ok) { logf("[进程] 获取失败: %s", j->tr.err.c_str()); return; }
+static void apply_refresh_procs(procs_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[进程] 获取失败: %s", j->tr.err.c_str());
+        return;
+    }
     parse_procs(j->tr.data, &g_app.procs);
     logf("[进程] 共 %zu 个", g_app.procs.size());
 }
 static void refresh_procs() {
     if (!g_app.sess) return;
-    ProcsJob j;
-    exec_refresh_procs(g_app.sess, &j);
+    procs_job_t j;
+    exec_refresh_procs(g_app.sess.get(), &j);
     apply_refresh_procs(&j);
 }
 static void post_refresh_procs() {
     if (!g_app.sess) return;
-    auto j = std::make_shared<ProcsJob>();
-    gg::Session* sess = g_app.sess;
-    g_runner.post("刷新进程列表",
-                  [sess, j] { exec_refresh_procs(sess, j.get()); },
-                  [j] { apply_refresh_procs(j.get()); });
+    auto j = std::make_shared<procs_job_t>();
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "刷新进程列表", [sess, j] { exec_refresh_procs(sess, j.get()); },
+        [j] { apply_refresh_procs(j.get()); });
 }
 
 static void refresh_procs();
 static void post_refresh_procs();
 
-/* do_connect 拆 exec/apply：新建 Session + device_info 在 worker 跑（adb
+/* do_connect 拆 exec/apply：新建 session_t + device_info 在 worker 跑（adb
  * forward + wire 握手约 1~2s，设备不在时更久），swap 只在 UI 线程发生。
- * 旧的 g_app.sess 也在 UI 线程 delete —— 按钮在 busy 时禁用，此时不会有
+ * 所有权用 unique_ptr：worker 建好后放进 connect_job_t，UI 线程 move 给
+ * g_app.sess（move 赋值顺带释放旧连接）。按钮在 busy 时禁用，不会有
  * worker 还持有旧指针。 */
-struct ConnectJob {
-    gg::Session* sess = nullptr;
-    ToolResult   tr;
+struct connect_job_t {
+    std::unique_ptr<gg::session_t> sess;
+    tool_result_t tr;
 };
-static void exec_connect(const gg::ServerConfig& cfg, ConnectJob* j) {
-    j->sess = new gg::Session(cfg);
-    j->tr = call_tool(j->sess, "memko_device_info", json::object());
+static void exec_connect(const gg::server_config_t &cfg, connect_job_t *j) {
+    j->sess = std::make_unique<gg::session_t>(cfg);
+    j->tr = call_tool(j->sess.get(), "memko_device_info", json_t::object());
 }
-static void apply_connect(ConnectJob* j) {
-    if (j->sess) {
-        delete g_app.sess;
-        g_app.sess = j->sess;
-        j->sess = nullptr;
-    }
+static void apply_connect(connect_job_t *j) {
+    // move 赋值先释放旧的 g_app.sess，再接管新的；worker 已不再持有 j->sess。
+    if (j->sess) g_app.sess = std::move(j->sess);
     if (!j->tr.ok) {
         g_app.connected = false;
         g_app.status = "连接失败";
@@ -378,43 +403,41 @@ static void apply_connect(ConnectJob* j) {
     ui_publish("connect");
 }
 static void do_connect() {
-    gg::ServerConfig cfg;
+    gg::server_config_t cfg;
     if (!load_config(&cfg)) return;
-    ConnectJob j;
+    connect_job_t j;
     exec_connect(cfg, &j);
     apply_connect(&j);
-    if (j.sess) delete j.sess;      // apply 没接管（没走到 swap 不存在的分支也保险）
 }
 static void post_connect() {
-    gg::ServerConfig cfg;
+    gg::server_config_t cfg;
     if (!load_config(&cfg)) return;
-    auto j = std::make_shared<ConnectJob>();
-    g_runner.post("连接设备",
-                  [cfg, j] { exec_connect(cfg, j.get()); },
-                  [j] {
-                      apply_connect(j.get());
-                      if (j->sess) delete j->sess;
-                  });
+    auto j = std::make_shared<connect_job_t>();
+    g_runner.post(
+        "连接设备", [cfg, j] { exec_connect(cfg, j.get()); }, [j] { apply_connect(j.get()); });
 }
 
-struct AttachJob {
-    ToolResult tr;
-    int        pid = 0;
+struct attach_job_t {
+    tool_result_t tr;
+    int pid = 0;
 };
-static void exec_attach(gg::Session* sess, AttachJob* j) {
-    j->tr = call_tool(sess, "memko_attach", json{{"pid", j->pid}});
+static void exec_attach(gg::session_t *sess, attach_job_t *j) {
+    j->tr = call_tool(sess, "memko_attach", json_t{{"pid", j->pid}});
 }
-static void apply_attach(AttachJob* j) {
-    if (!j->tr.ok) { logf("[attach] pid=%d 失败: %s", j->pid, j->tr.err.c_str()); return; }
+static void apply_attach(attach_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[attach] pid=%d 失败: %s", j->pid, j->tr.err.c_str());
+        return;
+    }
     g_app.target_pid = j->pid;
     g_app.target_name = j->tr.data.value("name", std::string());
     g_app.hits.clear();
     g_app.hit_total = 0;
     g_app.hit_sel = -1;
-    g_app.search_mode = "none";     // 换进程后旧搜索条件不再成立
+    g_app.search_mode = "none"; // 换进程后旧搜索条件不再成立
     g_app.total_seen = 0;
     g_app.page_offset = 0;
-    g_app.modules.clear();          // 模块列表属于上一个进程，必须重拉
+    g_app.modules.clear(); // 模块列表属于上一个进程，必须重拉
     g_app.module_dirty = true;
     g_app.analysis_out.clear();
     logf("[attach] pid=%d %s", j->pid, g_app.target_name.c_str());
@@ -422,45 +445,46 @@ static void apply_attach(AttachJob* j) {
 }
 static void attach_pid(int pid) {
     if (!g_app.sess || pid <= 0) return;
-    AttachJob j;
+    attach_job_t j;
     j.pid = pid;
-    exec_attach(g_app.sess, &j);
+    exec_attach(g_app.sess.get(), &j);
     apply_attach(&j);
 }
 static void post_attach(int pid) {
     if (!g_app.sess || pid <= 0) return;
-    auto j = std::make_shared<AttachJob>();
+    auto j = std::make_shared<attach_job_t>();
     j->pid = pid;
-    gg::Session* sess = g_app.sess;
-    g_runner.post("attach 进程",
-                  [sess, j] { exec_attach(sess, j.get()); },
-                  [j] { apply_attach(j.get()); });
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "attach 进程", [sess, j] { exec_attach(sess, j.get()); }, [j] { apply_attach(j.get()); });
 }
 
 static void refresh_results(int limit) {
     if (!g_app.sess) return;
-    ToolResult c = call_tool(g_app.sess, "memko_result_count", json::object());
-    if (c.ok) g_app.hit_total = c.data.value("count", (int64_t)0);
+    tool_result_t c = call_tool(g_app.sess.get(), "memko_result_count", json_t::object());
+    if (c.ok) g_app.hit_total = c.data.value("count", static_cast<int64_t>(0));
 
     // 结果数可能变小（refine / undo / 换搜索），offset 要夹回合法范围；
     // 否则会拉到空页，看起来像"结果没了"。
     if (limit <= 0) limit = 1000;
-    if (limit > kMaxPageLimit) limit = kMaxPageLimit;
+    if (limit > MAX_PAGE_LIMIT) limit = MAX_PAGE_LIMIT;
     /* offset 步进用的是 g_app.page_limit，请求用的是 limit —— 两者必须等大，
      * 否则翻页会跳过被设备截断的那一段。这里顺手把 page_limit 收进硬顶内。 */
-    if (g_app.page_limit > kMaxPageLimit) g_app.page_limit = kMaxPageLimit;
+    if (g_app.page_limit > MAX_PAGE_LIMIT) g_app.page_limit = MAX_PAGE_LIMIT;
     if (g_app.page_offset >= g_app.hit_total)
-        g_app.page_offset = (g_app.hit_total > 0)
-                          ? ((g_app.hit_total - 1) / limit) * limit : 0;
+        g_app.page_offset = (g_app.hit_total > 0) ? ((g_app.hit_total - 1) / limit) * limit : 0;
     if (g_app.page_offset < 0) g_app.page_offset = 0;
 
-    ToolResult q = call_tool(g_app.sess, "memko_get_results",
-                             json{{"offset", g_app.page_offset}, {"limit", limit}});
-    if (!q.ok) { logf("[结果] 拉取失败: %s", q.err.c_str()); return; }
+    tool_result_t q = call_tool(g_app.sess.get(), "memko_get_results",
+                                json_t{{"offset", g_app.page_offset}, {"limit", limit}});
+    if (!q.ok) {
+        logf("[结果] 拉取失败: %s", q.err.c_str());
+        return;
+    }
     g_app.hits.clear();
     if (q.data.contains("results") && q.data["results"].is_array()) {
-        for (const auto& it : q.data["results"]) {
-            HitRow h;
+        for (const auto &it : q.data["results"]) {
+            hit_row_t h;
             h.addr_hex = it.value("addr", std::string("0"));
             h.addr = strtoull(h.addr_hex.c_str(), nullptr, 0);
             h.value = it.value("value", std::string());
@@ -469,84 +493,106 @@ static void refresh_results(int limit) {
         }
     }
     g_app.hit_sel = -1;
-    g_app.total_seen = g_app.hit_total;   // 本地刚刷过，这个数字就是基准
-    logf("[结果] 总数 %lld，本页 %zu 条（offset=%lld）", (long long)g_app.hit_total,
-         g_app.hits.size(), (long long)g_app.page_offset);
+    g_app.total_seen = g_app.hit_total; // 本地刚刷过，这个数字就是基准
+    logf("[结果] 总数 %lld，本页 %zu 条（offset=%lld）", static_cast<long long>(g_app.hit_total),
+         g_app.hits.size(), static_cast<long long>(g_app.page_offset));
 }
 
 /* 搜索家族共享的 job：输入在 post 时快照 —— worker 跑的那 0.2s 里用户可能
  * 正在改输入框，直接读 g_app 就是数据竞争。 */
-struct SearchJob {
-    ToolResult tr;
-    char       value[128] = "";
-    int        type_idx = 2;
-    int        region_idx = 0;
-    std::string range_lo, range_hi;      // range 用
-    std::string refine_op;               // refine 用
+struct search_job_t {
+    tool_result_t tr;
+    char value[128] = "";
+    int type_idx = 2;
+    int region_idx = 0;
+    std::string range_lo, range_hi; // range 用
+    std::string refine_op;          // refine 用
 };
 
-static void exec_exact_search(gg::Session* sess, SearchJob* j) {
+static void exec_exact_search(gg::session_t *sess, search_job_t *j) {
     j->tr = call_tool(sess, "memko_search",
-                      json{{"value", j->value},
-                           {"type", kTypeNames[j->type_idx]},
-                           {"region", kRegionNames[j->region_idx]}});
+                      json_t{{"value", j->value},
+                             {"type", TYPE_NAMES[j->type_idx]},
+                             {"region", REGION_NAMES[j->region_idx]}});
 }
-static void apply_exact_search(SearchJob* j) {
-    g_app.page_offset = 0;      // 新结果从第一页看
-    if (!j->tr.ok) { logf("[搜索] 失败: %s", j->tr.err.c_str()); return; }
+static void apply_exact_search(search_job_t *j) {
+    g_app.page_offset = 0; // 新结果从第一页看
+    if (!j->tr.ok) {
+        logf("[搜索] 失败: %s", j->tr.err.c_str());
+        return;
+    }
     g_app.search_mode = "exact";
-    logf("[搜索] %s=%s -> %lld 条%s", kTypeNames[j->type_idx], j->value,
-         (long long)j->tr.data.value("count", (int64_t)0),
+    logf("[搜索] %s=%s -> %lld 条%s", TYPE_NAMES[j->type_idx], j->value,
+         static_cast<long long>(j->tr.data.value("count", static_cast<int64_t>(0))),
          j->tr.data.value("truncated", false) ? "（已截断）" : "");
     refresh_results(g_app.page_limit);
     ui_publish("exact_search");
 }
 // 同步入口：AI 指令 / 启动 auto-* 用（行为与异步化之前一致）
 static void do_exact_search() {
-    if (!g_app.sess || g_app.target_pid == 0) { logf("[搜索] 先 attach 进程"); return; }
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[搜索] 先 attach 进程");
+        return;
+    }
     uint64_t v = 0;
-    if (!parse_num(g_app.value_input, &v)) { logf("[搜索] 值非法: %s", g_app.value_input); return; }
-    SearchJob j;
+    if (!parse_num(g_app.value_input, &v)) {
+        logf("[搜索] 值非法: %s", g_app.value_input);
+        return;
+    }
+    search_job_t j;
     snprintf(j.value, sizeof(j.value), "%s", g_app.value_input);
     j.type_idx = g_app.type_idx;
     j.region_idx = g_app.region_idx;
-    exec_exact_search(g_app.sess, &j);
+    exec_exact_search(g_app.sess.get(), &j);
     apply_exact_search(&j);
 }
 static void post_exact_search() {
-    if (!g_app.sess || g_app.target_pid == 0) { logf("[搜索] 先 attach 进程"); return; }
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[搜索] 先 attach 进程");
+        return;
+    }
     uint64_t v = 0;
-    if (!parse_num(g_app.value_input, &v)) { logf("[搜索] 值非法: %s", g_app.value_input); return; }
-    auto j = std::make_shared<SearchJob>();
+    if (!parse_num(g_app.value_input, &v)) {
+        logf("[搜索] 值非法: %s", g_app.value_input);
+        return;
+    }
+    auto j = std::make_shared<search_job_t>();
     snprintf(j->value, sizeof(j->value), "%s", g_app.value_input);
     j->type_idx = g_app.type_idx;
     j->region_idx = g_app.region_idx;
-    gg::Session* sess = g_app.sess;
-    g_runner.post("精确搜索",
-                  [sess, j] { exec_exact_search(sess, j.get()); },
-                  [j] { apply_exact_search(j.get()); });
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "精确搜索", [sess, j] { exec_exact_search(sess, j.get()); },
+        [j] { apply_exact_search(j.get()); });
 }
 
-static void exec_range_search(gg::Session* sess, SearchJob* j) {
+static void exec_range_search(gg::session_t *sess, search_job_t *j) {
     j->tr = call_tool(sess, "memko_search_range",
-                      json{{"min", j->range_lo}, {"max", j->range_hi},
-                           {"type", kTypeNames[j->type_idx]},
-                           {"region", kRegionNames[j->region_idx]}});
+                      json_t{{"min", j->range_lo},
+                             {"max", j->range_hi},
+                             {"type", TYPE_NAMES[j->type_idx]},
+                             {"region", REGION_NAMES[j->region_idx]}});
 }
-static void apply_range_search(SearchJob* j) {
+static void apply_range_search(search_job_t *j) {
     g_app.page_offset = 0;
-    if (!j->tr.ok) { logf("[区间] 失败: %s", j->tr.err.c_str()); return; }
+    if (!j->tr.ok) {
+        logf("[区间] 失败: %s", j->tr.err.c_str());
+        return;
+    }
     g_app.search_mode = "range";
     logf("[区间] %s-%s -> %lld 条", j->range_lo.c_str(), j->range_hi.c_str(),
-         (long long)j->tr.data.value("count", (int64_t)0));
+         static_cast<long long>(j->tr.data.value("count", static_cast<int64_t>(0))));
     refresh_results(g_app.page_limit);
     ui_publish("range_search");
 }
 // 解析 "90-110" 输入；成功填 job 并返回 true
-static bool fill_range_job(SearchJob* j) {
+static bool fill_range_job(search_job_t *j) {
     std::string s = g_app.value_input;
     size_t dash = s.find('-');
-    if (dash == std::string::npos) { logf("[区间] 需要 \"min-max\"，例如 90-110"); return false; }
+    if (dash == std::string::npos) {
+        logf("[区间] 需要 \"min-max\"，例如 90-110");
+        return false;
+    }
     j->range_lo = s.substr(0, dash);
     j->range_hi = s.substr(dash + 1);
     uint64_t lo = 0, hi = 0;
@@ -559,96 +605,120 @@ static bool fill_range_job(SearchJob* j) {
     return true;
 }
 static void do_range_search() {
-    if (!g_app.sess || g_app.target_pid == 0) { logf("[区间] 先 attach 进程"); return; }
-    SearchJob j;
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[区间] 先 attach 进程");
+        return;
+    }
+    search_job_t j;
     if (!fill_range_job(&j)) return;
-    exec_range_search(g_app.sess, &j);
+    exec_range_search(g_app.sess.get(), &j);
     apply_range_search(&j);
 }
 static void post_range_search() {
-    if (!g_app.sess || g_app.target_pid == 0) { logf("[区间] 先 attach 进程"); return; }
-    auto j = std::make_shared<SearchJob>();
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[区间] 先 attach 进程");
+        return;
+    }
+    auto j = std::make_shared<search_job_t>();
     if (!fill_range_job(j.get())) return;
-    gg::Session* sess = g_app.sess;
-    g_runner.post("区间搜索",
-                  [sess, j] { exec_range_search(sess, j.get()); },
-                  [j] { apply_range_search(j.get()); });
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "区间搜索", [sess, j] { exec_range_search(sess, j.get()); },
+        [j] { apply_range_search(j.get()); });
 }
 
-static void exec_unknown_init(gg::Session* sess, SearchJob* j) {
-    j->tr = call_tool(sess, "memko_search_unknown_init",
-                      json{{"type", kTypeNames[j->type_idx]},
-                           {"region", kRegionNames[j->region_idx]}});
+static void exec_unknown_init(gg::session_t *sess, search_job_t *j) {
+    j->tr = call_tool(
+        sess, "memko_search_unknown_init",
+        json_t{{"type", TYPE_NAMES[j->type_idx]}, {"region", REGION_NAMES[j->region_idx]}});
 }
-static void apply_unknown_init(SearchJob* j) {
+static void apply_unknown_init(search_job_t *j) {
     g_app.page_offset = 0;
-    if (!j->tr.ok) { logf("[模糊] 首次扫描失败: %s", j->tr.err.c_str()); return; }
+    if (!j->tr.ok) {
+        logf("[模糊] 首次扫描失败: %s", j->tr.err.c_str());
+        return;
+    }
     logf("[模糊] 首次扫描完成，%lld 个元素 —— 改数值后点\"再次扫描\"",
-         (long long)j->tr.data.value("elements", (int64_t)0));
+         static_cast<long long>(j->tr.data.value("elements", static_cast<int64_t>(0))));
     g_app.hits.clear();
     g_app.hit_total = 0;
     ui_publish("fuzzy_init");
 }
 static void do_unknown_init() {
-    if (!g_app.sess || g_app.target_pid == 0) { logf("[模糊] 先 attach 进程"); return; }
-    SearchJob j;
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[模糊] 先 attach 进程");
+        return;
+    }
+    search_job_t j;
     j.type_idx = g_app.type_idx;
     j.region_idx = g_app.region_idx;
-    exec_unknown_init(g_app.sess, &j);
+    exec_unknown_init(g_app.sess.get(), &j);
     apply_unknown_init(&j);
 }
 static void post_unknown_init() {
-    if (!g_app.sess || g_app.target_pid == 0) { logf("[模糊] 先 attach 进程"); return; }
-    auto j = std::make_shared<SearchJob>();
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[模糊] 先 attach 进程");
+        return;
+    }
+    auto j = std::make_shared<search_job_t>();
     j->type_idx = g_app.type_idx;
     j->region_idx = g_app.region_idx;
-    gg::Session* sess = g_app.sess;
-    g_runner.post("模糊首次扫描",
-                  [sess, j] { exec_unknown_init(sess, j.get()); },
-                  [j] { apply_unknown_init(j.get()); });
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "模糊首次扫描", [sess, j] { exec_unknown_init(sess, j.get()); },
+        [j] { apply_unknown_init(j.get()); });
 }
 
-static void exec_refine(gg::Session* sess, SearchJob* j) {
-    j->tr = call_tool(sess, "memko_search_refine", json{{"op", j->refine_op}});
+static void exec_refine(gg::session_t *sess, search_job_t *j) {
+    j->tr = call_tool(sess, "memko_search_refine", json_t{{"op", j->refine_op}});
 }
-static void apply_refine(SearchJob* j) {
-    if (!j->tr.ok) { logf("[再次扫描 %s] 失败: %s", j->refine_op.c_str(), j->tr.err.c_str()); return; }
-    int64_t remain = j->tr.data.value("remaining", (int64_t)0);
-    logf("[再次扫描 %s] 剩余 %lld", j->refine_op.c_str(), (long long)remain);
+static void apply_refine(search_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[再次扫描 %s] 失败: %s", j->refine_op.c_str(), j->tr.err.c_str());
+        return;
+    }
+    int64_t remain = j->tr.data.value("remaining", static_cast<int64_t>(0));
+    logf("[再次扫描 %s] 剩余 %lld", j->refine_op.c_str(), static_cast<long long>(remain));
     ui_publish("refine");
-    if (remain > 0 && remain <= 100000) refresh_results(g_app.page_limit);
-    else { g_app.hits.clear(); g_app.hit_total = remain; }
+    if (remain > 0 && remain <= 100000)
+        refresh_results(g_app.page_limit);
+    else {
+        g_app.hits.clear();
+        g_app.hit_total = remain;
+    }
 }
-static void do_refine(const char* op) {
+static void do_refine(const char *op) {
     if (!g_app.sess) return;
-    SearchJob j;
+    search_job_t j;
     j.refine_op = op;
-    exec_refine(g_app.sess, &j);
+    exec_refine(g_app.sess.get(), &j);
     apply_refine(&j);
 }
-static void post_refine(const char* op) {
+static void post_refine(const char *op) {
     if (!g_app.sess) return;
-    auto j = std::make_shared<SearchJob>();
+    auto j = std::make_shared<search_job_t>();
     j->refine_op = op;
-    gg::Session* sess = g_app.sess;
+    gg::session_t *sess = g_app.sess.get();
     char label[64];
     snprintf(label, sizeof(label), "再次扫描(%s)", op);
-    g_runner.post(label,
-                  [sess, j] { exec_refine(sess, j.get()); },
-                  [j] { apply_refine(j.get()); });
+    g_runner.post(label, [sess, j] { exec_refine(sess, j.get()); }, [j] { apply_refine(j.get()); });
 }
 
 static void do_undo() {
     if (!g_app.sess) return;
-    ToolResult r = call_tool(g_app.sess, "memko_search_undo", json::object());
-    if (!r.ok) { logf("[撤销] 失败: %s", r.err.c_str()); return; }
-    logf("[撤销] 恢复到 %lld", (long long)r.data.value("remaining", (int64_t)0));
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_search_undo", json_t::object());
+    if (!r.ok) {
+        logf("[撤销] 失败: %s", r.err.c_str());
+        return;
+    }
+    logf("[撤销] 恢复到 %lld",
+         static_cast<long long>(r.data.value("remaining", static_cast<int64_t>(0))));
     ui_publish("undo");
 }
 
 static void do_clear() {
     if (!g_app.sess) return;
-    call_tool(g_app.sess, "memko_clear_results", json::object());
+    call_tool(g_app.sess.get(), "memko_clear_results", json_t::object());
     g_app.hits.clear();
     g_app.hit_total = 0;
     g_app.total_seen = 0;
@@ -661,23 +731,25 @@ static void do_clear() {
 static void do_read_one(uint64_t addr) {
     if (!g_app.sess) return;
     char a[32];
-    snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    ToolResult r = call_tool(g_app.sess, "memko_read",
-                             json{{"addr", a}, {"type", kTypeNames[g_app.type_idx]}});
-    if (!r.ok) { logf("[读] %s 失败: %s", a, r.err.c_str()); return; }
+    snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(addr));
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_read",
+                                json_t{{"addr", a}, {"type", TYPE_NAMES[g_app.type_idx]}});
+    if (!r.ok) {
+        logf("[读] %s 失败: %s", a, r.err.c_str());
+        return;
+    }
     /* memko_read 返回 {bytes, value} —— **没有 value_hex**（这里以前取 value_hex，
      * 日志一直是 "0x?"）。value 可能是无符号/有符号，也可能是 float/double，
      * 所以按 JSON 类型分支打印，别硬转 int64。 */
-    const json v = r.data.contains("value") ? r.data["value"] : json(nullptr);
+    const json_t v = r.data.contains("value") ? r.data["value"] : json_t(nullptr);
     const int nb = r.data.value("bytes", 0);
     if (v.is_number_unsigned())
         logf("[读] %s = %llu (0x%llx, %d 字节)", a,
-             (unsigned long long)v.get<uint64_t>(),
-             (unsigned long long)v.get<uint64_t>(), nb);
+             static_cast<unsigned long long>(v.get<uint64_t>()),
+             static_cast<unsigned long long>(v.get<uint64_t>()), nb);
     else if (v.is_number_integer())
-        logf("[读] %s = %lld (0x%llx, %d 字节)", a,
-             (long long)v.get<int64_t>(),
-             (unsigned long long)(uint64_t)v.get<int64_t>(), nb);
+        logf("[读] %s = %lld (0x%llx, %d 字节)", a, static_cast<long long>(v.get<int64_t>()),
+             static_cast<unsigned long long>(static_cast<uint64_t>(v.get<int64_t>())), nb);
     else
         logf("[读] %s = %s (%d 字节)", a, v.dump().c_str(), nb);
 }
@@ -685,33 +757,45 @@ static void do_read_one(uint64_t addr) {
 static void do_write(uint64_t addr) {
     if (!g_app.sess) return;
     uint64_t v = 0;
-    if (!parse_num(g_app.write_input, &v)) { logf("[写] 值非法: %s", g_app.write_input); return; }
+    if (!parse_num(g_app.write_input, &v)) {
+        logf("[写] 值非法: %s", g_app.write_input);
+        return;
+    }
     char a[32];
-    snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    ToolResult r = call_tool(g_app.sess, "memko_write",
-                             json{{"addr", a}, {"type", kTypeNames[g_app.type_idx]},
-                                  {"value", g_app.write_input}});
-    if (!r.ok) { logf("[写] %s 失败: %s", a, r.err.c_str()); return; }
+    snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(addr));
+    tool_result_t r = call_tool(
+        g_app.sess.get(), "memko_write",
+        json_t{{"addr", a}, {"type", TYPE_NAMES[g_app.type_idx]}, {"value", g_app.write_input}});
+    if (!r.ok) {
+        logf("[写] %s 失败: %s", a, r.err.c_str());
+        return;
+    }
     logf("[写] %s <- %s（%d 字节）", a, g_app.write_input, r.data.value("bytes", 0));
 }
 
-static void do_freeze(uint64_t addr, const char* val) {
+static void do_freeze(uint64_t addr, const char *val) {
     if (!g_app.sess) return;
     char a[32];
-    snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    json args = {{"addr", a}, {"type", kTypeNames[g_app.type_idx]}};
+    snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(addr));
+    json_t args = {{"addr", a}, {"type", TYPE_NAMES[g_app.type_idx]}};
     if (val && *val) args["value"] = val;
-    ToolResult r = call_tool(g_app.sess, "memko_freeze", args);
-    if (!r.ok) { logf("[冻结] %s 失败: %s", a, r.err.c_str()); return; }
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_freeze", args);
+    if (!r.ok) {
+        logf("[冻结] %s 失败: %s", a, r.err.c_str());
+        return;
+    }
     logf("[冻结] %s = %s", a, (val && *val) ? val : "(当前值)");
 }
 
 static void do_unfreeze(uint64_t addr) {
     if (!g_app.sess) return;
     char a[32];
-    snprintf(a, sizeof(a), "0x%llx", (unsigned long long)addr);
-    ToolResult r = call_tool(g_app.sess, "memko_unfreeze", json{{"addr", a}});
-    if (!r.ok) { logf("[解冻] %s 失败: %s", a, r.err.c_str()); return; }
+    snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(addr));
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_unfreeze", json_t{{"addr", a}});
+    if (!r.ok) {
+        logf("[解冻] %s 失败: %s", a, r.err.c_str());
+        return;
+    }
     logf("[解冻] %s", a);
 }
 
@@ -725,35 +809,37 @@ static void do_unfreeze(uint64_t addr) {
  *      或页起点对不上时只能逐条（地址来自本地 hits，不依赖设备端下标）。
  *
  * 地址与值都在投递时快照：worker 绝不读 g_app（纪律同其它 post_*）。 */
-struct BatchJob {
+struct batch_job_t {
     std::vector<uint64_t> addrs;
-    char        value[128] = "";
-    int         type_idx = 2;
-    bool        write = false;      // true = memko_write / memko_set_results，false = memko_freeze / memko_freeze_results
-    int         ok = 0;
-    int         short_n = 0;        // 只读页 short write 计数（仅 write 用）
+    char value[128] = "";
+    int type_idx = 2;
+    bool write = false; // true = memko_write / memko_set_results，false = memko_freeze /
+                        // memko_freeze_results
+    int ok = 0;
+    int short_n = 0; // 只读页 short write 计数（仅 write 用）
     // ---- 设备端批量路径 ----
-    bool        bulk = false;
-    int64_t     offset = 0;         // 结果集起点（= 页面 offset）
-    int         limit = 0;          // 本次处理条数（从 offset 起算）
-    int         skipped = 0;        // 设备端回报的失败/跳过条数
-    int         truncated = 0;      // 冻结表容量不足，未处理的条数
-    std::string err;                // 批量调用整体失败原因（不发逐条回退）
-    bool        fell_back = false;  // 页起点核对失败 → 本次退回逐条
-    std::vector<int> failed;        // 失败条目在本 job 内的下标（用于把地址列出来）
+    bool bulk = false;
+    int64_t offset = 0;      // 结果集起点（= 页面 offset）
+    int limit = 0;           // 本次处理条数（从 offset 起算）
+    int skipped = 0;         // 设备端回报的失败/跳过条数
+    int truncated = 0;       // 冻结表容量不足，未处理的条数
+    std::string err;         // 批量调用整体失败原因（不发逐条回退）
+    bool fell_back = false;  // 页起点核对失败 → 本次退回逐条
+    std::vector<int> failed; // 失败条目在本 job 内的下标（用于把地址列出来）
 };
 
-static void exec_batch_per_item(gg::Session* sess, BatchJob* j) {
+static void exec_batch_per_item(gg::session_t *sess, batch_job_t *j) {
     for (size_t i = 0; i < j->addrs.size(); i++) {
         char a[32];
-        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
-        ToolResult r = call_tool(sess, j->write ? "memko_write" : "memko_freeze",
-                                 json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
-                                      {"value", j->value}});
-        if (r.ok) j->ok++;
+        snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(j->addrs[i]));
+        tool_result_t r =
+            call_tool(sess, j->write ? "memko_write" : "memko_freeze",
+                      json_t{{"addr", a}, {"type", TYPE_NAMES[j->type_idx]}, {"value", j->value}});
+        if (r.ok)
+            j->ok++;
         else {
             if (j->write && r.err.find("short write") != std::string::npos) j->short_n++;
-            j->failed.push_back((int)i);
+            j->failed.push_back(static_cast<int>(i));
         }
     }
 }
@@ -761,16 +847,16 @@ static void exec_batch_per_item(gg::Session* sess, BatchJob* j) {
 /* 批量成功但回报了 skipped：对同一批地址再逐条跑一遍，只为了把**哪几条**失败
  * 指出来（计数看不出地址）。这一遍对写/冻结都是幂等的（同一个值再写一次），
  * 不会改变最终结果；只在设备已确认地址窗口的前提下执行。 */
-static void probe_batch_failures(gg::Session* sess, BatchJob* j) {
+static void probe_batch_failures(gg::session_t *sess, batch_job_t *j) {
     for (size_t i = 0; i < j->addrs.size(); i++) {
         char a[32];
-        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)j->addrs[i]);
-        ToolResult r = call_tool(sess, j->write ? "memko_write" : "memko_freeze",
-                                 json{{"addr", a}, {"type", kTypeNames[j->type_idx]},
-                                      {"value", j->value}});
+        snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(j->addrs[i]));
+        tool_result_t r =
+            call_tool(sess, j->write ? "memko_write" : "memko_freeze",
+                      json_t{{"addr", a}, {"type", TYPE_NAMES[j->type_idx]}, {"value", j->value}});
         if (!r.ok) {
             if (j->write && r.err.find("short write") != std::string::npos) j->short_n++;
-            j->failed.push_back((int)i);
+            j->failed.push_back(static_cast<int>(i));
         }
     }
 }
@@ -778,10 +864,10 @@ static void probe_batch_failures(gg::Session* sess, BatchJob* j) {
 /* 批量前的一次核对：设备结果集第 offset 条的地址必须就是本地这一页的首条。
  * 只比总数不够 —— 外部客户端"换一次搜索"可以做到条数相同而内容全变，
  * 此时按设备下标批量写/冻就会打到界面上没显示的地址上。 */
-static bool bulk_window_matches(gg::Session* sess, const BatchJob* j) {
+static bool bulk_window_matches(gg::session_t *sess, const batch_job_t *j) {
     if (j->addrs.empty()) return false;
-    ToolResult r = call_tool(sess, "memko_get_results",
-                             json{{"offset", j->offset}, {"limit", 1}});
+    tool_result_t r =
+        call_tool(sess, "memko_get_results", json_t{{"offset", j->offset}, {"limit", 1}});
     if (!r.ok || !r.data.contains("results") || !r.data["results"].is_array() ||
         r.data["results"].empty())
         return false;
@@ -789,20 +875,32 @@ static bool bulk_window_matches(gg::Session* sess, const BatchJob* j) {
     return strtoull(a.c_str(), nullptr, 0) == j->addrs[0];
 }
 
-static void exec_batch(gg::Session* sess, BatchJob* j) {
+static void exec_batch(gg::session_t *sess, batch_job_t *j) {
     /* 页起点对不上就退回逐条：逐条打的是"界面上这一页的地址"，
      * 这才是用户实际想操作的目标；设备端下标只在这个前提下才等价。 */
-    if (j->bulk && !bulk_window_matches(sess, j)) { j->bulk = false; j->fell_back = true; }
-    if (!j->bulk) { exec_batch_per_item(sess, j); return; }
-    ToolResult r = j->write
-        ? call_tool(sess, "memko_set_results",
-                    json{{"all", true}, {"value", j->value},
-                         {"offset", j->offset}, {"limit", j->limit},
-                         {"type", kTypeNames[j->type_idx]}})
-        : call_tool(sess, "memko_freeze_results",
-                    json{{"value", j->value}, {"offset", j->offset},
-                         {"limit", j->limit}, {"type", kTypeNames[j->type_idx]}});
-    if (!r.ok) { j->err = r.err; return; }
+    if (j->bulk && !bulk_window_matches(sess, j)) {
+        j->bulk = false;
+        j->fell_back = true;
+    }
+    if (!j->bulk) {
+        exec_batch_per_item(sess, j);
+        return;
+    }
+    tool_result_t r = j->write ? call_tool(sess, "memko_set_results",
+                                           json_t{{"all", true},
+                                                  {"value", j->value},
+                                                  {"offset", j->offset},
+                                                  {"limit", j->limit},
+                                                  {"type", TYPE_NAMES[j->type_idx]}})
+                               : call_tool(sess, "memko_freeze_results",
+                                           json_t{{"value", j->value},
+                                                  {"offset", j->offset},
+                                                  {"limit", j->limit},
+                                                  {"type", TYPE_NAMES[j->type_idx]}});
+    if (!r.ok) {
+        j->err = r.err;
+        return;
+    }
     j->ok = j->write ? r.data.value("written", 0) : r.data.value("frozen_new", 0);
     j->skipped = r.data.value("skipped", 0);
     j->truncated = r.data.value("truncated", 0);
@@ -811,17 +909,17 @@ static void exec_batch(gg::Session* sess, BatchJob* j) {
 
 /* 把失败的条目地址列出来（最多 20 个，其余用 … 收尾）。
  * "只报总数"没法排查：404 条里失败的到底是哪几条，决定了要不要换类型/重搜。 */
-static void log_batch_failures(const BatchJob* j) {
+static void log_batch_failures(const batch_job_t *j) {
     if (j->failed.empty()) return;
     std::string s;
     char buf[32];
-    const size_t kMaxList = 20;
-    for (size_t k = 0; k < j->failed.size() && k < kMaxList; k++) {
+    const size_t MAX_LIST = 20;
+    for (size_t k = 0; k < j->failed.size() && k < MAX_LIST; k++) {
         snprintf(buf, sizeof(buf), " 0x%llx",
-                 (unsigned long long)j->addrs[(size_t)j->failed[k]]);
+                 static_cast<unsigned long long>(j->addrs[static_cast<size_t>(j->failed[k])]));
         s += buf;
     }
-    if (j->failed.size() > kMaxList) s += " …";
+    if (j->failed.size() > MAX_LIST) s += " …";
     logf("[批量%s] 失败 %zu 条：%s", j->write ? "写" : "冻结", j->failed.size(), s.c_str());
 }
 
@@ -833,23 +931,22 @@ static bool batch_offset_trusted(int n) {
     if (n <= 0 || g_app.hit_total <= 0 || g_app.page_offset < 0) return false;
     if (g_app.total_seen != g_app.hit_total) return false;
     const int64_t expect = g_app.hit_total - g_app.page_offset;
-    return expect == (int64_t)g_app.hits.size() && expect >= (int64_t)n;
+    return expect == static_cast<int64_t>(g_app.hits.size()) && expect >= static_cast<int64_t>(n);
 }
 
-static void apply_batch(BatchJob* j) {
-    const int n = (int)j->addrs.size();
-    const char* what = j->write ? "写" : "冻结";
+static void apply_batch(batch_job_t *j) {
+    const int n = static_cast<int>(j->addrs.size());
+    const char *what = j->write ? "写" : "冻结";
     if (!j->err.empty()) {
         /* 整体失败（如 offset 越界 = 结果集已缩短）：不回退逐条 —— 本地地址对应
          * 的页可能已经变了，按旧地址写比报错危险得多。 */
-        logf("[批量%s] 失败：%s（结果集可能已被外部改动，先刷新结果页再试）",
-             what, j->err.c_str());
+        logf("[批量%s] 失败：%s（结果集可能已被外部改动，先刷新结果页再试）", what, j->err.c_str());
         return;
     }
     if (j->bulk) {
         logf("[批量%s] 第 %lld-%lld 条：成功 %d/%d（值=%s）%s", what,
-             (long long)j->offset + 1, (long long)j->offset + n, j->ok, n, j->value,
-             j->write && j->short_n ? "（有只读页 short write，属正常）" : "");
+             static_cast<long long>(j->offset) + 1, static_cast<long long>(j->offset) + n, j->ok, n,
+             j->value, j->write && j->short_n ? "（有只读页 short write，属正常）" : "");
     } else {
         std::string note;
         if (j->fell_back) note += "（页起点与设备结果集不一致，已逐条处理）";
@@ -858,16 +955,15 @@ static void apply_batch(BatchJob* j) {
     }
     if (j->truncated > 0) {
         /* 冻结表上限 256：尾部这些条确实没冻上，必须点名（否则以为全冻住了） */
-        const size_t from = (size_t)n - (size_t)j->truncated;
+        const size_t from = static_cast<size_t>(n) - static_cast<size_t>(j->truncated);
         std::string s;
         char buf[32];
-        for (size_t k = from; k < (size_t)n && k < from + 10; k++) {
-            snprintf(buf, sizeof(buf), " 0x%llx", (unsigned long long)j->addrs[k]);
+        for (size_t k = from; k < static_cast<size_t>(n) && k < from + 10; k++) {
+            snprintf(buf, sizeof(buf), " 0x%llx", static_cast<unsigned long long>(j->addrs[k]));
             s += buf;
         }
-        if ((size_t)j->truncated > 10) s += " …";
-        logf("[批量冻结] 冻结表已满（上限 256），%d 条未冻结：%s",
-             j->truncated, s.c_str());
+        if (static_cast<size_t>(j->truncated) > 10) s += " …";
+        logf("[批量冻结] 冻结表已满（上限 256），%d 条未冻结：%s", j->truncated, s.c_str());
     }
     log_batch_failures(j);
     if (!j->write) return;
@@ -877,9 +973,9 @@ static void apply_batch(BatchJob* j) {
 
 /* 当前页前 N 条地址 + 值/类型快照。cap<=0 表示除 freeze_limit 外不额外设上限
  * （冻结没有 500 硬顶，写入有 —— 与异步化之前一致）。 */
-static std::shared_ptr<BatchJob> make_batch_job(bool write, int cap) {
-    auto j = std::make_shared<BatchJob>();
-    int n = (int)g_app.hits.size();
+static std::shared_ptr<batch_job_t> make_batch_job(bool write, int cap) {
+    auto j = std::make_shared<batch_job_t>();
+    int n = static_cast<int>(g_app.hits.size());
     if (n > g_app.freeze_limit) n = g_app.freeze_limit;
     if (cap > 0 && n > cap) n = cap;
     j->addrs.reserve(n);
@@ -893,29 +989,39 @@ static std::shared_ptr<BatchJob> make_batch_job(bool write, int cap) {
     return j;
 }
 
-static void run_batch_now(const std::shared_ptr<BatchJob>& j) {
-    exec_batch(g_app.sess, j.get());
+static void run_batch_now(const std::shared_ptr<batch_job_t> &j) {
+    exec_batch(g_app.sess.get(), j.get());
     apply_batch(j.get());
 }
 
-static void post_batch(const std::shared_ptr<BatchJob>& j, const char* label) {
-    gg::Session* sess = g_app.sess;
-    g_runner.post(label,
-                  [sess, j] { exec_batch(sess, j.get()); },
-                  [j] { apply_batch(j.get()); });
+static void post_batch(const std::shared_ptr<batch_job_t> &j, const char *label) {
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(label, [sess, j] { exec_batch(sess, j.get()); }, [j] { apply_batch(j.get()); });
 }
 
 // 批量冻结：搜索结果往往是"同一个值的多个副本"，真正要冻的是全部。
 // 逐个 freeze（驱动侧一条命令一次），带上限防止误点把设备冻死。
 // do_* 是同步入口（CLI --write-all / AI 指令用），post_* 是界面按钮用的。
 static void do_freeze_all() {
-    if (!g_app.sess || g_app.hits.empty()) { logf("[批量冻结] 没有结果"); return; }
-    if (!g_app.write_input[0]) { logf("[批量冻结] 先在\"写入值\"里填目标值"); return; }
+    if (!g_app.sess || g_app.hits.empty()) {
+        logf("[批量冻结] 没有结果");
+        return;
+    }
+    if (!g_app.write_input[0]) {
+        logf("[批量冻结] 先在\"写入值\"里填目标值");
+        return;
+    }
     run_batch_now(make_batch_job(false, 0));
 }
 static void post_freeze_all() {
-    if (!g_app.sess || g_app.hits.empty()) { logf("[批量冻结] 没有结果"); return; }
-    if (!g_app.write_input[0]) { logf("[批量冻结] 先在\"写入值\"里填目标值"); return; }
+    if (!g_app.sess || g_app.hits.empty()) {
+        logf("[批量冻结] 没有结果");
+        return;
+    }
+    if (!g_app.write_input[0]) {
+        logf("[批量冻结] 先在\"写入值\"里填目标值");
+        return;
+    }
     post_batch(make_batch_job(false, 0), "批量冻结");
 }
 
@@ -924,26 +1030,35 @@ static void post_freeze_all() {
 //   csv —— 地址,值,hex（带表头，Excel 直接开）
 //   纯地址 —— 每行一个 0x...（喂给批量读/批量写脚本最方便）
 static void do_export(bool csv) {
-    if (g_app.hits.empty()) { logf("[导出] 没有结果"); return; }
-    const char* path = csv ? "gg-results.csv" : "gg-results.txt";
-    FILE* f = fopen(path, "w");
-    if (!f) { logf("[导出] 打不开 %s", path); return; }
+    if (g_app.hits.empty()) {
+        logf("[导出] 没有结果");
+        return;
+    }
+    const char *path = csv ? "gg-results.csv" : "gg-results.txt";
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        logf("[导出] 打不开 %s", path);
+        return;
+    }
     if (csv) fprintf(f, "addr,value,value_hex\n");
-    for (const auto& h : g_app.hits)
-        fprintf(f, csv ? "0x%llx,%s,%s\n" : "0x%llx\n",
-                (unsigned long long)h.addr, h.value.c_str(), h.value_hex.c_str());
+    for (const auto &h : g_app.hits)
+        fprintf(f, csv ? "0x%llx,%s,%s\n" : "0x%llx\n", static_cast<unsigned long long>(h.addr),
+                h.value.c_str(), h.value_hex.c_str());
     fclose(f);
     logf("[导出] %zu 条 -> %s", g_app.hits.size(), path);
 }
 
 // 复制全部地址到剪贴板（imgui 的 backend 已接管剪贴板，跨进程可用）
 static void do_copy_addrs() {
-    if (g_app.hits.empty()) { logf("[复制] 没有结果"); return; }
+    if (g_app.hits.empty()) {
+        logf("[复制] 没有结果");
+        return;
+    }
     std::string out;
     out.reserve(g_app.hits.size() * 14);
     char buf[32];
-    for (const auto& h : g_app.hits) {
-        snprintf(buf, sizeof(buf), "0x%llx\n", (unsigned long long)h.addr);
+    for (const auto &h : g_app.hits) {
+        snprintf(buf, sizeof(buf), "0x%llx\n", static_cast<unsigned long long>(h.addr));
         out += buf;
     }
     ImGui::SetClipboardText(out.c_str());
@@ -959,7 +1074,10 @@ static void do_copy_addrs() {
 //   3. UI 侧强制二次确认（红色按钮，3 秒不点自动取消）
 // 写完后自动 refresh_results，能直接看到值变没变。
 static void do_write_all() {
-    if (!g_app.sess || g_app.hits.empty()) { logf("[批量写] 没有结果"); return; }
+    if (!g_app.sess || g_app.hits.empty()) {
+        logf("[批量写] 没有结果");
+        return;
+    }
     uint64_t v = 0;
     if (!parse_num(g_app.write_input, &v)) {
         logf("[批量写] 值非法或为空: \"%s\"", g_app.write_input);
@@ -968,7 +1086,10 @@ static void do_write_all() {
     run_batch_now(make_batch_job(true, 500));
 }
 static void post_write_all() {
-    if (!g_app.sess || g_app.hits.empty()) { logf("[批量写] 没有结果"); return; }
+    if (!g_app.sess || g_app.hits.empty()) {
+        logf("[批量写] 没有结果");
+        return;
+    }
     uint64_t v = 0;
     if (!parse_num(g_app.write_input, &v)) {
         logf("[批量写] 值非法或为空: \"%s\"", g_app.write_input);
@@ -986,30 +1107,33 @@ static void post_write_all() {
 // ===========================================================================
 namespace {
 
-static uint64_t json_num(const json& v) {
+static uint64_t json_num(const json_t &v) {
     if (v.is_string()) {
         const std::string t = v.get<std::string>();
         return strtoull(t.c_str(), nullptr, 0);
     }
     if (v.is_number_unsigned()) return v.get<uint64_t>();
-    if (v.is_number_integer())  return (uint64_t)v.get<int64_t>();
+    if (v.is_number_integer()) return static_cast<uint64_t>(v.get<int64_t>());
     return 0;
 }
 
-struct ModulesJob {
-    ToolResult tr;
+struct modules_job_t {
+    tool_result_t tr;
 };
-static void exec_refresh_modules(gg::Session* sess, ModulesJob* j) {
-    j->tr = call_tool(sess, "memko_module_list", json::object());
+static void exec_refresh_modules(gg::session_t *sess, modules_job_t *j) {
+    j->tr = call_tool(sess, "memko_module_list", json_t::object());
 }
-static void apply_refresh_modules(ModulesJob* j) {
-    if (!j->tr.ok) { logf("[模块] 失败: %s", j->tr.err.c_str()); return; }
+static void apply_refresh_modules(modules_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[模块] 失败: %s", j->tr.err.c_str());
+        return;
+    }
     g_app.modules.clear();
     if (j->tr.data.contains("modules") && j->tr.data["modules"].is_array()) {
-        for (const auto& m : j->tr.data["modules"]) {
-            ModuleRow x;
-            x.base = json_num(m.value("base", json()));
-            x.size = json_num(m.value("size", json()));
+        for (const auto &m : j->tr.data["modules"]) {
+            module_row_t x;
+            x.base = json_num(m.value("base", json_t()));
+            x.size = json_num(m.value("size", json_t()));
             x.name = m.value("name", std::string());
             x.path = m.value("path", std::string());
             if (x.name.empty()) {
@@ -1025,84 +1149,96 @@ static void apply_refresh_modules(ModulesJob* j) {
 /* 模块列表只走异步：它的两个入口（F2 刷新按钮 / dirty 自动拉）都在绘制
  * 路径里，同步版没有调用者。 */
 static void post_refresh_modules() {
-    if (!g_app.sess || !g_app.target_pid) { logf("[模块] 先 attach 进程"); return; }
-    auto j = std::make_shared<ModulesJob>();
-    gg::Session* sess = g_app.sess;
-    g_runner.post("模块列表",
-                  [sess, j] { exec_refresh_modules(sess, j.get()); },
-                  [j] { apply_refresh_modules(j.get()); });
+    if (!g_app.sess || !g_app.target_pid) {
+        logf("[模块] 先 attach 进程");
+        return;
+    }
+    auto j = std::make_shared<modules_job_t>();
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "模块列表", [sess, j] { exec_refresh_modules(sess, j.get()); },
+        [j] { apply_refresh_modules(j.get()); });
 }
 
 /* 追加一行分析结果。只留最近 400 行：指针扫描一次能出几千条，
  * 全存着会一直涨，而人真正会看完的不会超过一屏。 */
-static void push_analysis(const std::string& line) {
+static void push_analysis(const std::string &line) {
     g_app.analysis_out.push_back(line);
     if (g_app.analysis_out.size() > 400)
-        g_app.analysis_out.erase(g_app.analysis_out.begin(),
-                                 g_app.analysis_out.begin() + 100);
+        g_app.analysis_out.erase(g_app.analysis_out.begin(), g_app.analysis_out.begin() + 100);
 }
 
 /* 指针三件套共享 job：addr 快照（worker 期间用户可能在编辑地址框）。 */
-struct PtrJob {
-    ToolResult tr;
-    char       addr[64] = "";
-    int        depth = 8;
+struct ptr_job_t {
+    tool_result_t tr;
+    char addr[64] = "";
+    int depth = 8;
 };
 
-static void exec_resolve_symbol(gg::Session* sess, PtrJob* j) {
-    j->tr = call_tool(sess, "memko_resolve_symbol", json{{"addr", j->addr}});
+static void exec_resolve_symbol(gg::session_t *sess, ptr_job_t *j) {
+    j->tr = call_tool(sess, "memko_resolve_symbol", json_t{{"addr", j->addr}});
 }
-static void apply_resolve_symbol(PtrJob* j) {
-    if (!j->tr.ok) { logf("[解析] 失败: %s", j->tr.err.c_str()); return; }
+static void apply_resolve_symbol(ptr_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[解析] 失败: %s", j->tr.err.c_str());
+        return;
+    }
     g_app.analysis_out.clear();
-    const auto& d = j->tr.data;
+    const auto &d = j->tr.data;
     const bool mapped = d.value("mapped", false);
     const std::string mod_raw = d.value("module", std::string());
-    const std::string mod = !mapped ? "（该地址未映射）"
-                          : (mod_raw.empty() ? "（不在任何模块内，匿名映射）" : mod_raw);
+    const std::string mod =
+        !mapped ? "（该地址未映射）" : (mod_raw.empty() ? "（不在任何模块内，匿名映射）" : mod_raw);
     const std::string off = d.value("module_offset", std::string(""));
     const std::string off_s = off.empty() ? "-" : off;
-    const std::string mb  = d.value("module_base", std::string("?"));
+    const std::string mb = d.value("module_base", std::string("?"));
     const std::string sym = d.value("symbol", std::string(""));
     char line[512];
-    snprintf(line, sizeof(line), "%s\n  模块: %s (base %s)  偏移: %s\n  权限: %s\n  区域: %s%s%s",
-             j->addr, mod.c_str(), mb.c_str(), off_s.c_str(),
-             d.value("perms", std::string("?")).c_str(),
-             d.value("region", std::string("?")).c_str(),
-             sym.empty() ? "" : "\n  符号: ", sym.c_str());
+    snprintf(
+        line, sizeof(line), "%s\n  模块: %s (base %s)  偏移: %s\n  权限: %s\n  区域: %s%s%s",
+        j->addr, mod.c_str(), mb.c_str(), off_s.c_str(), d.value("perms", std::string("?")).c_str(),
+        d.value("region", std::string("?")).c_str(), sym.empty() ? "" : "\n  符号: ", sym.c_str());
     push_analysis(line);
-    logf("[解析] %s -> %s%s%s", j->addr, mod.c_str(),
-         off.empty() ? "" : " +", off.c_str());
+    logf("[解析] %s -> %s%s%s", j->addr, mod.c_str(), off.empty() ? "" : " +", off.c_str());
 }
 static void do_resolve_symbol() {
     if (!g_app.sess) return;
-    if (!g_app.ptr_addr[0]) { logf("[解析] 先填地址"); return; }
-    PtrJob j;
+    if (!g_app.ptr_addr[0]) {
+        logf("[解析] 先填地址");
+        return;
+    }
+    ptr_job_t j;
     snprintf(j.addr, sizeof(j.addr), "%s", g_app.ptr_addr);
-    exec_resolve_symbol(g_app.sess, &j);
+    exec_resolve_symbol(g_app.sess.get(), &j);
     apply_resolve_symbol(&j);
 }
 static void post_resolve_symbol() {
     if (!g_app.sess) return;
-    if (!g_app.ptr_addr[0]) { logf("[解析] 先填地址"); return; }
-    auto j = std::make_shared<PtrJob>();
+    if (!g_app.ptr_addr[0]) {
+        logf("[解析] 先填地址");
+        return;
+    }
+    auto j = std::make_shared<ptr_job_t>();
     snprintf(j->addr, sizeof(j->addr), "%s", g_app.ptr_addr);
-    gg::Session* sess = g_app.sess;
-    g_runner.post("解析符号",
-                  [sess, j] { exec_resolve_symbol(sess, j.get()); },
-                  [j] { apply_resolve_symbol(j.get()); });
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "解析符号", [sess, j] { exec_resolve_symbol(sess, j.get()); },
+        [j] { apply_resolve_symbol(j.get()); });
 }
 
-static void exec_pointer_chain(gg::Session* sess, PtrJob* j) {
-    j->tr = call_tool(sess, "memko_pointer_chain",
-                      json{{"addr", j->addr}, {"max_depth", j->depth}});
+static void exec_pointer_chain(gg::session_t *sess, ptr_job_t *j) {
+    j->tr =
+        call_tool(sess, "memko_pointer_chain", json_t{{"addr", j->addr}, {"max_depth", j->depth}});
 }
-static void apply_pointer_chain(PtrJob* j) {
-    if (!j->tr.ok) { logf("[指针链] 失败: %s", j->tr.err.c_str()); return; }
+static void apply_pointer_chain(ptr_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[指针链] 失败: %s", j->tr.err.c_str());
+        return;
+    }
     g_app.analysis_out.clear();
-    const auto& d = j->tr.data;
+    const auto &d = j->tr.data;
     if (d.contains("levels") && d["levels"].is_array()) {
-        for (const auto& lv : d["levels"]) {
+        for (const auto &lv : d["levels"]) {
             char line[512];
             /* mapped 说的是【解引用出来的指针指向哪里】，不是这一级的地址本身。
              * 之前写成 "(未映射) <addr>" 会让人以为起点没映射 —— 现场就误解过一次：
@@ -1114,15 +1250,15 @@ static void apply_pointer_chain(PtrJob* j) {
                 tail = "  -> 目标未映射（该处存的不是指针，链到此为止）";
             } else {
                 const std::string mod = lv.value("module", std::string());
-                if (!mod.empty()) tail = "  -> " + mod + (mo.empty() ? "" : (" +" + mo));
-                else tail = "  -> " + lv.value("region", std::string("(anonymous)"));
+                if (!mod.empty())
+                    tail = "  -> " + mod + (mo.empty() ? "" : (" +" + mo));
+                else
+                    tail = "  -> " + lv.value("region", std::string("(anonymous)"));
             }
             if (lv.value("at_base", false)) tail += "   <- 区域起点（可能是基址）";
-            snprintf(line, sizeof(line), "[%d] %s  ptr=%s%s",
-                     lv.value("depth", 0),
+            snprintf(line, sizeof(line), "[%d] %s  ptr=%s%s", lv.value("depth", 0),
                      lv.value("addr", std::string("?")).c_str(),
-                     lv.value("pointer", std::string("?")).c_str(),
-                     tail.c_str());
+                     lv.value("pointer", std::string("?")).c_str(), tail.c_str());
             push_analysis(line);
         }
     }
@@ -1134,59 +1270,66 @@ static void apply_pointer_chain(PtrJob* j) {
      *   max_depth    —— 到达深度上限，链可能还有后续
      * 只写英文原词会被当成失败，所以附一句中文。 */
     const std::string stop = d.value("stopped", std::string("?"));
-    const char* stop_zh =
-        stop == "unmapped"     ? "该处存的不是指针（正常结束，不是错误）" :
-        stop == "null_pointer" ? "读到空指针" :
-        stop == "read_failed"  ? "该地址读不出 8 字节（可能已释放/无权限）" :
-        stop == "cycle"        ? "指针自指，已断开" :
-        stop == "max_depth"    ? "到达深度上限，链可能还没走完（调大深度再试）" :
-        stop == "ok"           ? "正常走完" : "未知";
-    logf("[指针链] %s 深度 %d，结束: %s（%s）", j->addr, j->depth,
-         stop.c_str(), stop_zh);
+    const char *stop_zh = stop == "unmapped"       ? "该处存的不是指针（正常结束，不是错误）"
+                          : stop == "null_pointer" ? "读到空指针"
+                          : stop == "read_failed"  ? "该地址读不出 8 字节（可能已释放/无权限）"
+                          : stop == "cycle"        ? "指针自指，已断开"
+                          : stop == "max_depth"    ? "到达深度上限，链可能还没走完（调大深度再试）"
+                          : stop == "ok"           ? "正常走完"
+                                                   : "未知";
+    logf("[指针链] %s 深度 %d，结束: %s（%s）", j->addr, j->depth, stop.c_str(), stop_zh);
 }
 static void do_pointer_chain() {
     if (!g_app.sess) return;
-    if (!g_app.ptr_addr[0]) { logf("[指针链] 先填地址"); return; }
-    PtrJob j;
+    if (!g_app.ptr_addr[0]) {
+        logf("[指针链] 先填地址");
+        return;
+    }
+    ptr_job_t j;
     snprintf(j.addr, sizeof(j.addr), "%s", g_app.ptr_addr);
     j.depth = g_app.ptr_depth;
     if (j.depth < 1) j.depth = 1;
     if (j.depth > 32) j.depth = 32;
-    exec_pointer_chain(g_app.sess, &j);
+    exec_pointer_chain(g_app.sess.get(), &j);
     apply_pointer_chain(&j);
 }
 static void post_pointer_chain() {
     if (!g_app.sess) return;
-    if (!g_app.ptr_addr[0]) { logf("[指针链] 先填地址"); return; }
-    auto j = std::make_shared<PtrJob>();
+    if (!g_app.ptr_addr[0]) {
+        logf("[指针链] 先填地址");
+        return;
+    }
+    auto j = std::make_shared<ptr_job_t>();
     snprintf(j->addr, sizeof(j->addr), "%s", g_app.ptr_addr);
     j->depth = g_app.ptr_depth;
     if (j->depth < 1) j->depth = 1;
     if (j->depth > 32) j->depth = 32;
-    gg::Session* sess = g_app.sess;
-    g_runner.post("追踪指针链",
-                  [sess, j] { exec_pointer_chain(sess, j.get()); },
-                  [j] { apply_pointer_chain(j.get()); });
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "追踪指针链", [sess, j] { exec_pointer_chain(sess, j.get()); },
+        [j] { apply_pointer_chain(j.get()); });
 }
 
 /* 指针扫描：在可写区找"值等于当前某条结果地址"的指针。依赖搜索结果，
  * 没结果时直接提示 —— 静默返回空数组会让人以为"没有指针指向"。
  * 全内存扫描，是三件套里最慢的，异步收益最大。 */
-static void exec_pointer_scan(gg::Session* sess, PtrJob* j) {
-    j->tr = call_tool(sess, "memko_pointer_scan",
-                      json{{"type", "qword"}, {"cap", 5000}});
+static void exec_pointer_scan(gg::session_t *sess, ptr_job_t *j) {
+    j->tr = call_tool(sess, "memko_pointer_scan", json_t{{"type", "qword"}, {"cap", 5000}});
 }
-static void apply_pointer_scan(PtrJob* j) {
-    if (!j->tr.ok) { logf("[指针扫描] 失败: %s", j->tr.err.c_str()); return; }
+static void apply_pointer_scan(ptr_job_t *j) {
+    if (!j->tr.ok) {
+        logf("[指针扫描] 失败: %s", j->tr.err.c_str());
+        return;
+    }
     g_app.analysis_out.clear();
     /* 字段名以 agentd/main.c::h_pointer_scan 为准：
      *   {hits: [{container, target, ptype}]}
      * container = 存指针的地址，target = 它指向的目标（当前结果集里的某个地址）。
      * 之前这里猜成 pointers/results，是错的 —— 猜字段名不如看实现。 */
-    json arr = j->tr.data.contains("hits") ? j->tr.data["hits"] : json::array();
+    json_t arr = j->tr.data.contains("hits") ? j->tr.data["hits"] : json_t::array();
     int n = 0;
     if (arr.is_array()) {
-        for (const auto& p : arr) {
+        for (const auto &p : arr) {
             char line[256];
             snprintf(line, sizeof(line), "%s   ->   %s",
                      p.value("container", std::string("?")).c_str(),
@@ -1211,8 +1354,8 @@ static void do_pointer_scan() {
         logf("[指针扫描] 先搜出结果再扫（扫的是当前结果集的地址）");
         return;
     }
-    PtrJob j;
-    exec_pointer_scan(g_app.sess, &j);
+    ptr_job_t j;
+    exec_pointer_scan(g_app.sess.get(), &j);
     apply_pointer_scan(&j);
 }
 static void post_pointer_scan() {
@@ -1221,18 +1364,21 @@ static void post_pointer_scan() {
         logf("[指针扫描] 先搜出结果再扫（扫的是当前结果集的地址）");
         return;
     }
-    auto j = std::make_shared<PtrJob>();
-    gg::Session* sess = g_app.sess;
-    g_runner.post("指针扫描（全内存）",
-                  [sess, j] { exec_pointer_scan(sess, j.get()); },
-                  [j] { apply_pointer_scan(j.get()); });
+    auto j = std::make_shared<ptr_job_t>();
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "指针扫描（全内存）", [sess, j] { exec_pointer_scan(sess, j.get()); },
+        [j] { apply_pointer_scan(j.get()); });
 }
 
 static void draw_modules_window() {
     if (!g_app.show_modules) return;
     ImGui::SetNextWindowSize(ImVec2(620, 440), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(360, 140), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("模块列表 (F2)", &g_app.show_modules)) { ImGui::End(); return; }
+    if (!ImGui::Begin("模块列表 (F2)", &g_app.show_modules)) {
+        ImGui::End();
+        return;
+    }
 
     if (g_app.module_dirty && g_app.target_pid > 0 && g_app.connected) {
         g_app.module_dirty = false;
@@ -1248,7 +1394,7 @@ static void draw_modules_window() {
 
     if (ImGui::BeginTable("mods", 3,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
-                          ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
+                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("基址", ImGuiTableColumnFlags_WidthFixed, 120);
         ImGui::TableSetupColumn("大小", ImGuiTableColumnFlags_WidthFixed, 90);
         ImGui::TableSetupColumn("模块 / 路径", ImGuiTableColumnFlags_WidthStretch);
@@ -1256,28 +1402,29 @@ static void draw_modules_window() {
         ImGui::TableHeadersRow();
 
         const std::string flt = g_app.module_filter;
-        for (int i = 0; i < (int)g_app.modules.size(); i++) {
-            const ModuleRow& m = g_app.modules[i];
+        for (int i = 0; i < static_cast<int>(g_app.modules.size()); i++) {
+            const module_row_t &m = g_app.modules[i];
             if (!flt.empty() && m.name.find(flt) == std::string::npos &&
-                m.path.find(flt) == std::string::npos) continue;
+                m.path.find(flt) == std::string::npos)
+                continue;
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             char b[32];
-            snprintf(b, sizeof(b), "0x%llx", (unsigned long long)m.base);
+            snprintf(b, sizeof(b), "0x%llx", static_cast<unsigned long long>(m.base));
             ImGui::PushID(i);
             if (ImGui::Selectable(b, g_app.module_sel == i,
                                   ImGuiSelectableFlags_SpanAllColumns |
-                                  ImGuiSelectableFlags_AllowDoubleClick)) {
+                                      ImGuiSelectableFlags_AllowDoubleClick)) {
                 g_app.module_sel = i;
                 if (ImGui::IsMouseDoubleClicked(0)) {
                     snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "0x%llx",
-                             (unsigned long long)m.base);
+                             static_cast<unsigned long long>(m.base));
                     logf("[模块] 选中 %s base=0x%llx", m.name.c_str(),
-                         (unsigned long long)m.base);
+                         static_cast<unsigned long long>(m.base));
                 }
             }
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextDisabled("%llu KB", (unsigned long long)(m.size / 1024));
+            ImGui::TextDisabled("%llu KB", static_cast<unsigned long long>(m.size / 1024));
             ImGui::TableSetColumnIndex(2);
             ImGui::TextUnformatted(m.name.c_str());
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", m.path.c_str());
@@ -1292,16 +1439,19 @@ static void draw_pointer_window() {
     if (!g_app.show_pointer) return;
     ImGui::SetNextWindowSize(ImVec2(680, 460), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowPos(ImVec2(420, 180), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("指针 / 符号 (F3)", &g_app.show_pointer)) { ImGui::End(); return; }
+    if (!ImGui::Begin("指针 / 符号 (F3)", &g_app.show_pointer)) {
+        ImGui::End();
+        return;
+    }
 
     ImGui::SetNextItemWidth(200);
     ImGui::InputTextWithHint("##pa", "地址 0x...", g_app.ptr_addr, sizeof(g_app.ptr_addr));
     ImGui::SameLine();
     /* 一键取当前选中行 —— 最常见的一步：搜到值，想知道谁指向它 */
-    ImGui::BeginDisabled(g_app.hit_sel < 0 || g_app.hit_sel >= (int)g_app.hits.size());
+    ImGui::BeginDisabled(g_app.hit_sel < 0 || g_app.hit_sel >= static_cast<int>(g_app.hits.size()));
     if (ImGui::Button("取选中行")) {
         snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "0x%llx",
-                 (unsigned long long)g_app.hits[g_app.hit_sel].addr);
+                 static_cast<unsigned long long>(g_app.hits[g_app.hit_sel].addr));
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
@@ -1322,17 +1472,16 @@ static void draw_pointer_window() {
 
     ImGui::TextDisabled("扫描依赖当前搜索结果（%lld 条），先搜再扫。"
                         "结果格式：容器地址 -> 它指向的结果地址。",
-                        (long long)g_app.hit_total);
+                        static_cast<long long>(g_app.hit_total));
     ImGui::Separator();
 
     ImGui::BeginChild("anout", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    for (const auto& line : g_app.analysis_out)
-        ImGui::TextUnformatted(line.c_str());
+    for (const auto &line : g_app.analysis_out) ImGui::TextUnformatted(line.c_str());
     ImGui::EndChild();
     ImGui::End();
 }
 
-}  // namespace
+} // namespace
 
 // ===========================================================================
 // 与 AI 的联动
@@ -1345,68 +1494,70 @@ static void draw_pointer_window() {
 // ===========================================================================
 namespace {
 
-static int type_from_name(const std::string& s) {
-    for (int i = 0; i < (int)(sizeof(kTypeNames) / sizeof(kTypeNames[0])); i++)
-        if (s == kTypeNames[i]) return i;
-    return 2;   // dword
+static int type_from_name(const std::string &s) {
+    for (int i = 0; i < static_cast<int>(sizeof(TYPE_NAMES) / sizeof(TYPE_NAMES[0])); i++)
+        if (s == TYPE_NAMES[i]) return i;
+    return 2; // dword
 }
 
-static int region_from_name(const std::string& s) {
-    for (int i = 0; i < (int)(sizeof(kRegionNames) / sizeof(kRegionNames[0])); i++)
-        if (s == kRegionNames[i]) return i;
-    return 0;   // all
+static int region_from_name(const std::string &s) {
+    for (int i = 0; i < static_cast<int>(sizeof(REGION_NAMES) / sizeof(REGION_NAMES[0])); i++)
+        if (s == REGION_NAMES[i]) return i;
+    return 0; // all
 }
 
 // 把当前状态写出去。action 非空时同时更新 last_action（AI 靠它判断人刚做了什么）。
-void ui_publish(const char* action) {
+void ui_publish(const char *action) {
     if (!g_app.ai_context) return;
     if (action) g_app.last_action = action;
 
-    json c;
+    json_t c;
     c["schema"] = 1;
     c["ts"] = gg::ctx::now_secs();
-    c["ui_pid"] = (int)GetCurrentProcessId();
+    c["ui_pid"] = static_cast<int>(GetCurrentProcessId());
     c["connected"] = g_app.connected;
     c["drv_state"] = g_app.driver_state;
     c["last_action"] = g_app.last_action;
 
-    c["target"] = json{{"pid", g_app.target_pid}, {"name", g_app.target_name}};
+    c["target"] = json_t{{"pid", g_app.target_pid}, {"name", g_app.target_name}};
 
     // search.value 是用户输入框里的原文；mode 说明怎么解释它
     // （range 时它是 "90-110" 这样的区间写法，不是字面量）。
-    c["search"] = json{{"mode", g_app.search_mode},
-                       {"value", std::string(g_app.value_input)},
-                       {"type", kTypeNames[g_app.type_idx]},
-                       {"region", kRegionNames[g_app.region_idx]}};
+    c["search"] = json_t{{"mode", g_app.search_mode},
+                         {"value", std::string(g_app.value_input)},
+                         {"type", TYPE_NAMES[g_app.type_idx]},
+                         {"region", REGION_NAMES[g_app.region_idx]}};
 
-    c["results"] = json{{"total", g_app.hit_total}, {"loaded", (int64_t)g_app.hits.size()}};
+    c["results"] =
+        json_t{{"total", g_app.hit_total}, {"loaded", static_cast<int64_t>(g_app.hits.size())}};
 
-    if (g_app.hit_sel >= 0 && g_app.hit_sel < (int)g_app.hits.size()) {
-        const HitRow& h = g_app.hits[g_app.hit_sel];
+    if (g_app.hit_sel >= 0 && g_app.hit_sel < static_cast<int>(g_app.hits.size())) {
+        const hit_row_t &h = g_app.hits[g_app.hit_sel];
         char a[32];
-        snprintf(a, sizeof(a), "0x%llx", (unsigned long long)h.addr);
-        c["selected"] = json{{"addr", std::string(a)},
-                             {"value", h.value},
-                             {"value_hex", h.value_hex}};
+        snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(h.addr));
+        c["selected"] =
+            json_t{{"addr", std::string(a)}, {"value", h.value}, {"value_hex", h.value_hex}};
     } else {
         c["selected"] = nullptr;
     }
 
     // 日志尾部：AI 读这几行就知道人遇到过什么报错，比自己复现快。
-    json lt = json::array();
+    json_t lt = json_t::array();
     const size_t keep = 8;
-    for (size_t i = g_app.log.size() > keep ? g_app.log.size() - keep : 0; i < g_app.log.size(); ++i)
+    for (size_t i = g_app.log.size() > keep ? g_app.log.size() - keep : 0; i < g_app.log.size();
+         ++i)
         lt.push_back(g_app.log[i]);
     c["log_tail"] = lt;
 
     gg::ctx::save(c);
 }
 
-// 执行一条 AI 下发的指令。返回的 json 会写进 cmd_result.json。
-static json ui_run_cmd(const json& cmd) {
+// 执行一条 AI 下发的指令。返回的 json_t 会写进 cmd_result.json。
+static json_t ui_run_cmd(const json_t &cmd) {
     const std::string op = cmd.value("op", "");
-    const json a = cmd.contains("args") && cmd["args"].is_object() ? cmd["args"] : json::object();
-    json out;
+    const json_t a =
+        cmd.contains("args") && cmd["args"].is_object() ? cmd["args"] : json_t::object();
+    json_t out;
     out["id"] = cmd.value("id", std::string());
     out["op"] = op;
 
@@ -1422,10 +1573,14 @@ static json ui_run_cmd(const json& cmd) {
     if (op == "attach") {
         if (!need_session()) return out;
         const int pid = a.value("pid", 0);
-        if (pid <= 0) { out["ok"] = false; out["err"] = "args.pid 必须是正整数"; return out; }
+        if (pid <= 0) {
+            out["ok"] = false;
+            out["err"] = "args.pid 必须是正整数";
+            return out;
+        }
         attach_pid(pid);
         out["ok"] = g_app.target_pid == pid;
-        out["data"] = json{{"pid", g_app.target_pid}, {"name", g_app.target_name}};
+        out["data"] = json_t{{"pid", g_app.target_pid}, {"name", g_app.target_name}};
         if (!out["ok"].get<bool>()) out["err"] = "attach 失败（见日志）";
         ui_publish("ai_attach");
         return out;
@@ -1433,31 +1588,47 @@ static json ui_run_cmd(const json& cmd) {
 
     if (op == "search" || op == "search_range") {
         if (!need_session()) return out;
-        if (g_app.target_pid == 0) { out["ok"] = false; out["err"] = "还没 attach 目标进程"; return out; }
+        if (g_app.target_pid == 0) {
+            out["ok"] = false;
+            out["err"] = "还没 attach 目标进程";
+            return out;
+        }
         // 参数写进输入框再走已有函数：这样界面上的值也跟着变，人能看到 AI 搜了什么。
-        const std::string v = a.value("value", a.contains("min")
-                                      ? (a.value("min", std::string()) + "-" + a.value("max", std::string()))
-                                      : std::string());
-        if (v.empty()) { out["ok"] = false; out["err"] = "args.value 不能为空"; return out; }
+        const std::string v = a.value(
+            "value", a.contains("min")
+                         ? (a.value("min", std::string()) + "-" + a.value("max", std::string()))
+                         : std::string());
+        if (v.empty()) {
+            out["ok"] = false;
+            out["err"] = "args.value 不能为空";
+            return out;
+        }
         snprintf(g_app.value_input, sizeof(g_app.value_input), "%s", v.c_str());
         g_app.type_idx = type_from_name(a.value("type", std::string("dword")));
         g_app.region_idx = region_from_name(a.value("region", std::string("all")));
-        if (op == "search_range" || a.contains("min")) do_range_search();
-        else do_exact_search();
+        if (op == "search_range" || a.contains("min"))
+            do_range_search();
+        else
+            do_exact_search();
         out["ok"] = true;
-        out["data"] = json{{"total", g_app.hit_total}, {"loaded", (int64_t)g_app.hits.size()}};
+        out["data"] =
+            json_t{{"total", g_app.hit_total}, {"loaded", static_cast<int64_t>(g_app.hits.size())}};
         ui_publish(op == "search_range" ? "ai_range_search" : "ai_exact_search");
         return out;
     }
 
     if (op == "fuzzy_init") {
         if (!need_session()) return out;
-        if (g_app.target_pid == 0) { out["ok"] = false; out["err"] = "还没 attach 目标进程"; return out; }
+        if (g_app.target_pid == 0) {
+            out["ok"] = false;
+            out["err"] = "还没 attach 目标进程";
+            return out;
+        }
         g_app.type_idx = type_from_name(a.value("type", std::string("dword")));
         g_app.region_idx = region_from_name(a.value("region", std::string("all")));
         do_unknown_init();
         out["ok"] = true;
-        out["data"] = json{{"total", g_app.hit_total}};
+        out["data"] = json_t{{"total", g_app.hit_total}};
         ui_publish("ai_fuzzy_init");
         return out;
     }
@@ -1467,7 +1638,7 @@ static json ui_run_cmd(const json& cmd) {
         const std::string r = a.value("op", std::string("unchanged"));
         do_refine(r.c_str());
         out["ok"] = true;
-        out["data"] = json{{"total", g_app.hit_total}};
+        out["data"] = json_t{{"total", g_app.hit_total}};
         ui_publish("ai_refine");
         return out;
     }
@@ -1476,19 +1647,25 @@ static json ui_run_cmd(const json& cmd) {
         const std::string as = a.value("addr", std::string());
         uint64_t want = 0;
         if (!parse_num(as.c_str(), &want)) {
-            out["ok"] = false; out["err"] = "args.addr 必须是数值或 0x 字符串"; return out;
+            out["ok"] = false;
+            out["err"] = "args.addr 必须是数值或 0x 字符串";
+            return out;
         }
         int found = -1;
-        for (int i = 0; i < (int)g_app.hits.size(); ++i)
-            if (g_app.hits[i].addr == want) { found = i; break; }
+        for (int i = 0; i < static_cast<int>(g_app.hits.size()); ++i)
+            if (g_app.hits[i].addr == want) {
+                found = i;
+                break;
+            }
         if (found < 0) {
             out["ok"] = false;
-            out["err"] = "该地址不在当前已加载的结果页里（可以先用 memko_ui_command op=search 让 UI 重新搜）";
+            out["err"] = "该地址不在当前已加载的结果页里（可以先用 memko_ui_command op=search 让 "
+                         "UI 重新搜）";
             return out;
         }
         g_app.hit_sel = found;
         out["ok"] = true;
-        out["data"] = json{{"addr", as}, {"value", g_app.hits[found].value}};
+        out["data"] = json_t{{"addr", as}, {"value", g_app.hits[found].value}};
         ui_publish("ai_select");
         return out;
     }
@@ -1498,11 +1675,13 @@ static json ui_run_cmd(const json& cmd) {
         const std::string as = a.value("addr", std::string());
         uint64_t addr = 0;
         if (!parse_num(as.c_str(), &addr)) {
-            out["ok"] = false; out["err"] = "args.addr 必须是数值或 0x 字符串"; return out;
+            out["ok"] = false;
+            out["err"] = "args.addr 必须是数值或 0x 字符串";
+            return out;
         }
         do_read_one(addr);
         out["ok"] = true;
-        out["data"] = json{{"addr", as}};
+        out["data"] = json_t{{"addr", as}};
         ui_publish("ai_read");
         return out;
     }
@@ -1510,7 +1689,7 @@ static json ui_run_cmd(const json& cmd) {
     if (op == "export") {
         do_export(a.value("csv", true));
         out["ok"] = true;
-        out["data"] = json{{"file", a.value("csv", true) ? "gg-results.csv" : "gg-results.txt"}};
+        out["data"] = json_t{{"file", a.value("csv", true) ? "gg-results.csv" : "gg-results.txt"}};
         ui_publish("ai_export");
         return out;
     }
@@ -1536,33 +1715,33 @@ static json ui_run_cmd(const json& cmd) {
 /* 跟随探测 job：只查设备侧 result_count，发现外部改动才拉页。
  *
  * 为什么必须异步：UI 线程直接发这条查询时，只要 worker 或**别的客户端**（AI 的
- * MCP server）正在跑长操作，界面就跟着冻 —— Session::call_tool 整段持会话锁，
+ * MCP server）正在跑长操作，界面就跟着冻 —— session_t::call_tool 整段持会话锁，
  * 而 agentd 侧的 RESULT_COUNT 也不在快速通道里（要排 g_eng.mtx，见 agentd/main.c
  * 的 fast-path 分支）。实测外部 pointer_scan 期间 UI 心跳出现过 0.8s 停顿。
  * 改成 job 后 UI 线程只做 apply，不再等锁。 */
-struct FollowJob {
-    ToolResult tr;
+struct follow_job_t {
+    tool_result_t tr;
 };
 
-static void exec_follow_count(gg::Session* sess, FollowJob* j) {
-    j->tr = call_tool(sess, "memko_result_count", json::object());
+static void exec_follow_count(gg::session_t *sess, follow_job_t *j) {
+    j->tr = call_tool(sess, "memko_result_count", json_t::object());
 }
 
-static void apply_follow_count(FollowJob* j) {
+static void apply_follow_count(follow_job_t *j) {
     if (!j->tr.ok) return;
-    const int64_t remote = j->tr.data.value("count", (int64_t)0);
+    const int64_t remote = j->tr.data.value("count", static_cast<int64_t>(0));
     if (g_app.total_seen >= 0 && remote != g_app.total_seen) {
-        g_app.ai_note = "结果集被外部改动（" + std::to_string(g_app.total_seen) +
-                        " → " + std::to_string(remote) + "），已同步";
+        g_app.ai_note = "结果集被外部改动（" + std::to_string(g_app.total_seen) + " → " +
+                        std::to_string(remote) + "），已同步";
         g_app.ai_note_t = ImGui::GetTime();
         logf("[同步] 结果集外部变化 %lld -> %lld，自动刷新",
-             (long long)g_app.total_seen, (long long)remote);
+             static_cast<long long>(g_app.total_seen), static_cast<long long>(remote));
         /* 这里仍是同步拉页（评估第 5 条，本轮不动）：只在"确实变了"时才走，
          * 不像 count 查询那样每 0.9s 一次。 */
         refresh_results(g_app.page_limit);
     }
     g_app.total_seen = remote;
-    g_app.hit_total = remote;   // 顶上显示的数字也跟着对
+    g_app.hit_total = remote; // 顶上显示的数字也跟着对
 }
 
 static void ui_tick() {
@@ -1575,14 +1754,14 @@ static void ui_tick() {
 
     if (now - g_app.t_cmd > 0.2) {
         g_app.t_cmd = now;
-        json cmd;
+        json_t cmd;
         if (gg::ctx::load_cmd(&cmd)) {
             const std::string id = cmd.value("id", std::string());
             // 30 秒前的指令不执行：UI 可能刚被打开，队列里躺着上一次会话的遗留。
-            const long long age = gg::ctx::now_secs() - cmd.value("ts", (long long)0);
+            const long long age = gg::ctx::now_secs() - cmd.value("ts", static_cast<long long>(0));
             if (id != g_app.applied_cmd_id && age <= 30) {
                 g_app.applied_cmd_id = id;
-                json res = ui_run_cmd(cmd);
+                json_t res = ui_run_cmd(cmd);
                 gg::ctx::save_result(res);
                 g_app.ai_cmds_done++;
                 g_app.ai_note = "AI 下发了 " + cmd.value("op", std::string("?")) +
@@ -1604,15 +1783,15 @@ static void ui_tick() {
     // 跳过时不动 t_follow，job 一结束下一帧立刻补一次跟随：空闲时行为不变。
     if (g_app.connected && g_app.sess && !g_runner.busy() && now - g_app.t_follow > 0.9) {
         g_app.t_follow = now;
-        auto j = std::make_shared<FollowJob>();
-        gg::Session* sess = g_app.sess;
-        g_runner.post("结果集跟随",
-                      [sess, j] { exec_follow_count(sess, j.get()); },
-                      [j] { apply_follow_count(j.get()); });
+        auto j = std::make_shared<follow_job_t>();
+        gg::session_t *sess = g_app.sess.get();
+        g_runner.post(
+            "结果集跟随", [sess, j] { exec_follow_count(sess, j.get()); },
+            [j] { apply_follow_count(j.get()); });
     }
 }
 
-}  // namespace
+} // namespace
 
 // ===========================================================================
 // 界面
@@ -1620,7 +1799,7 @@ static void ui_tick() {
 /* SameLine 不会换行：当前行剩下的宽度放不下 need_w 就另起一行，别让控件被窗口
  * 右缘裁掉。纯摆位判断，不读也不写任何界面状态。 */
 static bool same_line_or_wrap(float need_w) {
-    const ImGuiStyle& st = ImGui::GetStyle();
+    const ImGuiStyle &st = ImGui::GetStyle();
     const float right = ImGui::GetItemRectMax().x + st.ItemSpacing.x + need_w;
     if (right <= ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - st.WindowPadding.x) {
         ImGui::SameLine();
@@ -1636,10 +1815,10 @@ static bool same_line_or_wrap(float need_w) {
  * **旧 ini 里没有这些键，天然不存在"旧值覆盖新字段"的冲突**：
  * 文件不存在就用默认值（300 / 280 / 116、左栏展开），升级零迁移。
  * 读失败/值越界一律夹回合法区间，坏文件最坏也就是恢复默认。 */
-static const char* kLayoutPath = "memko-ui.layout";
+static const char *LAYOUT_PATH = "memko-ui.layout";
 
 static void save_layout() {
-    FILE* f = fopen(kLayoutPath, "w");
+    FILE *f = fopen(LAYOUT_PATH, "w");
     if (!f) return;
     fprintf(f, "left %.1f\n", g_app.left_w);
     fprintf(f, "detail %.1f\n", g_app.detail_w);
@@ -1648,8 +1827,8 @@ static void save_layout() {
 }
 
 static void load_layout() {
-    FILE* f = fopen(kLayoutPath, "r");
-    if (!f) return;     /* 首次运行 / 从旧版本升上来：保持默认 */
+    FILE *f = fopen(LAYOUT_PATH, "r");
+    if (!f) return; /* 首次运行 / 从旧版本升上来：保持默认 */
     char key[32];
     float v = 0;
     while (fscanf(f, "%31s %f", key, &v) == 2) {
@@ -1675,11 +1854,12 @@ static void load_layout() {
 /* 折叠/展开左栏：0 与"上次宽度"之间切换。F1 与顶栏按钮共用这一条路径。 */
 static void toggle_left_panel() {
     if (g_app.left_w > 0.5f) g_app.left_mem = g_app.left_w;
-    g_app.left_w = (g_app.left_w > 0.5f) ? 0.0f : (g_app.left_mem > 60.0f ? g_app.left_mem : 300.0f);
+    g_app.left_w =
+        (g_app.left_w > 0.5f) ? 0.0f : (g_app.left_mem > 60.0f ? g_app.left_mem : 300.0f);
 }
 
 /* 竖向分隔条：拖动改宽度。sign=+1 往右变宽（左栏），sign=-1 往右变窄（右栏）。 */
-static void splitter_v(const char* id, float* w, float h, float sign, float def_w, float max_w) {
+static void splitter_v(const char *id, float *w, float h, float sign, float def_w, float max_w) {
     const float t = 6.0f;
     ImGui::InvisibleButton(id, ImVec2(t, h));
     const bool active = ImGui::IsItemActive();
@@ -1697,7 +1877,10 @@ static void splitter_v(const char* id, float* w, float h, float sign, float def_
         if (*w < 140.0f) *w = 0.0f;
         save_layout();
     }
-    if (hovered && ImGui::IsMouseDoubleClicked(0)) { *w = def_w; save_layout(); }
+    if (hovered && ImGui::IsMouseDoubleClicked(0)) {
+        *w = def_w;
+        save_layout();
+    }
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     const float cx = (a.x + b.x) * 0.5f;
     const ImU32 col = active ? IM_COL32(240, 200, 80, 255)
@@ -1707,7 +1890,7 @@ static void splitter_v(const char* id, float* w, float h, float sign, float def_
 
 /* 横向分隔条：拖动改日志区高度（往上拖变高）。拖到 0 = 收起日志，条本身常驻，
  * 所以随时能再拖回来；双击复位。 */
-static void splitter_h(const char* id, float* h_var, float w, float def_h, float max_h) {
+static void splitter_h(const char *id, float *h_var, float w, float def_h, float max_h) {
     const float t = 6.0f;
     ImGui::InvisibleButton(id, ImVec2(w, t));
     const bool active = ImGui::IsItemActive();
@@ -1723,7 +1906,10 @@ static void splitter_h(const char* id, float* h_var, float w, float def_h, float
         if (*h_var < 32.0f) *h_var = 0.0f;
         save_layout();
     }
-    if (hovered && ImGui::IsMouseDoubleClicked(0)) { *h_var = def_h; save_layout(); }
+    if (hovered && ImGui::IsMouseDoubleClicked(0)) {
+        *h_var = def_h;
+        save_layout();
+    }
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     const float cy = (a.y + b.y) * 0.5f;
     const ImU32 col = active ? IM_COL32(240, 200, 80, 255)
@@ -1743,8 +1929,8 @@ static void draw_top_bar() {
     if (g_runner.busy()) {
         /* busy 指示：旋转字符 + 当前任务名。imgui 没有现成 spinner，
          * 用帧数切字符就够了 —— 重点是让人知道"有个搜索在跑，按钮灰着"。 */
-        static const char kSpin[] = "-\\|/";
-        const char s = kSpin[(int)(ImGui::GetTime() * 10) % 4];
+        static const char SPIN[] = "-\\|/";
+        const char s = SPIN[static_cast<int>(ImGui::GetTime() * 10) % 4];
         ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1.0f), "%c %s ...", s,
                            g_runner.current_label().c_str());
     } else if (g_app.connected) {
@@ -1790,7 +1976,7 @@ static void draw_top_bar() {
     /* 右对齐按钮组：起点由"这组按钮的实际宽度"算出来，不再写死 -250。
      * 放不下就整组换到下一行 —— 窄窗下宁可多一行，也不压住左边的目标/状态文字。 */
     {
-        const ImGuiStyle& st = ImGui::GetStyle();
+        const ImGuiStyle &st = ImGui::GetStyle();
         const float bw = ImGui::CalcTextSize("模块").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("指针").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("进程 (F1)").x + st.FramePadding.x * 2.0f +
@@ -1816,11 +2002,12 @@ static void draw_top_bar() {
      * 每行都从表格高度里扣；搬上来后中列只剩表，能多出约 5 行可见）。
      * 右侧放近场提示（ai_note）：AI 干了什么、结果集被外部改了 —— 视线不用来回跳，
      * 也不像弹窗那样打断操作，6 秒后自己消失。 */
-    ImGui::Text("结果 %lld 条", (long long)g_app.hit_total);
+    ImGui::Text("结果 %lld 条", static_cast<long long>(g_app.hit_total));
     if (g_app.hit_total > 0) {
         ImGui::SameLine();
-        ImGui::TextDisabled("| 第 %lld - %lld", (long long)g_app.page_offset + 1,
-                            (long long)(g_app.page_offset + (int64_t)g_app.hits.size()));
+        ImGui::TextDisabled(
+            "| 第 %lld - %lld", static_cast<long long>(g_app.page_offset) + 1,
+            static_cast<long long>(g_app.page_offset + static_cast<int64_t>(g_app.hits.size())));
         ImGui::SameLine();
         ImGui::BeginDisabled(g_app.page_offset <= 0);
         if (ImGui::Button("< 上页")) {
@@ -1838,12 +2025,13 @@ static void draw_top_bar() {
     }
     ImGui::SameLine();
     ImGui::SetNextItemWidth(90);
-    /* 上限 10000 = 设备端硬顶（见 kMaxPageLimit），输出改这一行时同步 agentd。 */
+    /* 上限 10000 = 设备端硬顶（见 MAX_PAGE_LIMIT），输出改这一行时同步 agentd。 */
     {
-        const char* limits[] = {"200", "500", "1000", "5000", "10000"};
-        const int limit_vals[] = {200, 500, 1000, 5000, kMaxPageLimit};
+        const char *limits[] = {"200", "500", "1000", "5000", "10000"};
+        const int limit_vals[] = {200, 500, 1000, 5000, MAX_PAGE_LIMIT};
         int li = 2;
-        for (int i = 0; i < 5; i++) if (limit_vals[i] == g_app.page_limit) li = i;
+        for (int i = 0; i < 5; i++)
+            if (limit_vals[i] == g_app.page_limit) li = i;
         if (ImGui::Combo("##lim", &li, limits, 5)) g_app.page_limit = limit_vals[li];
     }
     ImGui::SameLine();
@@ -1854,11 +2042,13 @@ static void draw_top_bar() {
     if (!g_app.ai_note.empty() && ImGui::GetTime() - g_app.ai_note_t < 6.0) {
         /* 右对齐，但只在真放得下时才跳过去 —— 长提示在窄窗下宁可跟在后面，
          * 也别压到左边的计数/翻页上。 */
-        const ImGuiStyle& st = ImGui::GetStyle();
+        const ImGuiStyle &st = ImGui::GetStyle();
         const float need = ImGui::CalcTextSize(g_app.ai_note.c_str()).x + 60.0f;
         const float right_x = ImGui::GetWindowWidth() - need - st.WindowPadding.x;
-        if (ImGui::GetItemRectMax().x + st.ItemSpacing.x < right_x) ImGui::SameLine(right_x);
-        else ImGui::SameLine();
+        if (ImGui::GetItemRectMax().x + st.ItemSpacing.x < right_x)
+            ImGui::SameLine(right_x);
+        else
+            ImGui::SameLine();
         ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "提示: %s", g_app.ai_note.c_str());
     }
 }
@@ -1870,14 +2060,15 @@ static void draw_proc_panel() {
     ImGui::Separator();
     const std::string filt = g_app.proc_filter;
     if (ImGui::BeginTable("proc_tbl", 2,
-                          ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingFixedFit)) {
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                              ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("pid", ImGuiTableColumnFlags_WidthFixed, 56);
         ImGui::TableSetupColumn("进程", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
         int shown = 0;
-        for (int i = 0; i < (int)g_app.procs.size() && shown < 4000; i++) {
-            const ProcEntry& e = g_app.procs[i];
+        for (int i = 0; i < static_cast<int>(g_app.procs.size()) && shown < 4000; i++) {
+            const proc_entry_t &e = g_app.procs[i];
             char pidbuf[16];
             snprintf(pidbuf, sizeof(pidbuf), "%d", e.pid);
             bool match = filt.empty() || e.comm.find(filt) != std::string::npos ||
@@ -1909,10 +2100,10 @@ static void draw_search_panel() {
                              sizeof(g_app.value_input));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110);
-    ImGui::Combo("##type", &g_app.type_idx, kTypeNames, IM_ARRAYSIZE(kTypeNames));
+    ImGui::Combo("##type", &g_app.type_idx, TYPE_NAMES, IM_ARRAYSIZE(TYPE_NAMES));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(110);
-    ImGui::Combo("##region", &g_app.region_idx, kRegionNames, IM_ARRAYSIZE(kRegionNames));
+    ImGui::Combo("##region", &g_app.region_idx, REGION_NAMES, IM_ARRAYSIZE(REGION_NAMES));
     ImGui::SameLine();
     /* 搜索家族在 busy 时整体禁用（P1-7）：搜索中再点搜索会无意义排队，
      * 而"搜索完成前界面活着"正是异步化的目的 —— 用户此时可以去翻结果页、
@@ -1947,8 +2138,8 @@ static void draw_results() {
     // 这里只剩表本身：每一行标题都是从中列高度里扣的。
     if (ImGui::BeginTable("hits", 3,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
-                          ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
-                          ImGuiTableFlags_NoHostExtendX)) {
+                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
+                              ImGuiTableFlags_NoHostExtendX)) {
         ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 170);
         ImGui::TableSetupColumn("值（十进制）", ImGuiTableColumnFlags_WidthFixed, 140);
         ImGui::TableSetupColumn("hex", ImGuiTableColumnFlags_WidthStretch);
@@ -1959,17 +2150,17 @@ static void draw_results() {
          * 布局与顶点生成（万级行 = 每帧几万个 widget），而屏幕上一屏只看得见
          * 二三十行。地址列用 refresh_results 预算好的 addr_hex，不再每帧 snprintf。 */
         ImGuiListClipper clipper;
-        clipper.Begin((int)g_app.hits.size());
+        clipper.Begin(static_cast<int>(g_app.hits.size()));
         while (clipper.Step()) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
-                const HitRow& h = g_app.hits[i];
+                const hit_row_t &h = g_app.hits[i];
                 ImGui::TableNextRow();
                 ImGui::TableSetColumnIndex(0);
                 ImGui::PushID(i);
                 bool sel = (g_app.hit_sel == i);
                 if (ImGui::Selectable(h.addr_hex.c_str(), sel,
                                       ImGuiSelectableFlags_SpanAllColumns |
-                                      ImGuiSelectableFlags_AllowDoubleClick)) {
+                                          ImGuiSelectableFlags_AllowDoubleClick)) {
                     g_app.hit_sel = i;
                     if (ImGui::IsMouseDoubleClicked(0)) do_read_one(h.addr);
                 }
@@ -1990,13 +2181,16 @@ static void draw_results() {
  * SameLine 不会自动折行，窄窗下必然溢出；竖排后每行都不超过 300px 的列宽。
  * 纯布局搬迁 —— 每个按钮调的函数、禁用条件、二次确认逻辑都没动。 */
 static void draw_single_actions() {
-    const bool has_sel = (g_app.hit_sel >= 0 && g_app.hit_sel < (int)g_app.hits.size());
+    const bool has_sel =
+        (g_app.hit_sel >= 0 && g_app.hit_sel < static_cast<int>(g_app.hits.size()));
     const uint64_t sel_addr = has_sel ? g_app.hits[g_app.hit_sel].addr : 0;
 
     ImGui::TextDisabled("选中:");
     ImGui::SameLine();
-    if (has_sel) ImGui::Text("0x%llx", (unsigned long long)sel_addr);
-    else ImGui::TextDisabled("（无）");
+    if (has_sel)
+        ImGui::Text("0x%llx", static_cast<unsigned long long>(sel_addr));
+    else
+        ImGui::TextDisabled("（无）");
 
     ImGui::SetNextItemWidth(150);
     ImGui::InputTextWithHint("##wv", "写入/冻结的值", g_app.write_input, sizeof(g_app.write_input));
@@ -2022,14 +2216,17 @@ static void draw_batch_actions() {
 
     ImGui::BeginDisabled(g_app.hits.empty() || !g_app.write_input[0] || g_runner.busy());
     if (g_app.confirm_write_all) {
-        int n = (int)g_app.hits.size();
+        int n = static_cast<int>(g_app.hits.size());
         if (n > g_app.freeze_limit) n = g_app.freeze_limit;
         if (n > 500) n = 500;
         char lbl[64];
         snprintf(lbl, sizeof(lbl), "确认写 %d 条？", n);
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.72f, 0.24f, 0.20f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.32f, 0.26f, 1.0f));
-        if (ImGui::Button(lbl)) { post_write_all(); g_app.confirm_write_all = false; }
+        if (ImGui::Button(lbl)) {
+            post_write_all();
+            g_app.confirm_write_all = false;
+        }
         ImGui::PopStyleColor(2);
         ImGui::SameLine();
         if (ImGui::Button("取消##wa")) g_app.confirm_write_all = false;
@@ -2060,7 +2257,7 @@ static void draw_result_tools() {
 
 static void draw_log(float height) {
     ImGui::BeginChild("log", ImVec2(0, height), ImGuiChildFlags_Borders);
-    for (const auto& l : g_app.log) ImGui::TextUnformatted(l.c_str());
+    for (const auto &l : g_app.log) ImGui::TextUnformatted(l.c_str());
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();
 }
@@ -2071,15 +2268,17 @@ static void draw_ui() {
     if (ImGui::IsKeyPressed(ImGuiKey_F3)) g_app.show_pointer = !g_app.show_pointer;
     /* F1 = 收起/展开进程栏。与顶栏"进程 (F1)"按钮同一条路径，
      * 保证左栏被拖到 0 之后至少有两条明确回入口。 */
-    if (ImGui::IsKeyPressed(ImGuiKey_F1)) { toggle_left_panel(); save_layout(); }
+    if (ImGui::IsKeyPressed(ImGuiKey_F1)) {
+        toggle_left_panel();
+        save_layout();
+    }
 
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImGuiViewport *vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(vp->WorkSize);
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-                             ImGuiWindowFlags_NoBringToFrontOnFocus |
-                             ImGuiWindowFlags_NoScrollbar |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar |
                              ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::Begin("##root", nullptr, flags);
 
@@ -2102,7 +2301,7 @@ static void draw_ui() {
     }
 
     const float sp = ImGui::GetStyle().ItemSpacing.x;
-    const float sph = 6.0f;                     /* 分隔条厚度 */
+    const float sph = 6.0f; /* 分隔条厚度 */
     const float avail_w = ImGui::GetContentRegionAvail().x;
     const float avail_h = ImGui::GetContentRegionAvail().y;
     if (g_app.log_h > avail_h - 220.0f) g_app.log_h = (avail_h > 260.0f) ? avail_h - 220.0f : 0.0f;
@@ -2124,7 +2323,7 @@ static void draw_ui() {
         }
     }
 
-    const ImVec2 p0 = ImGui::GetCursorPos();      /* 内容区左上角（窗口坐标） */
+    const ImVec2 p0 = ImGui::GetCursorPos(); /* 内容区左上角（窗口坐标） */
     const float content_h = avail_h - g_app.log_h - sph - sp * 2.0f;
     float x = p0.x;
 
@@ -2137,8 +2336,8 @@ static void draw_ui() {
     }
 
     /* 中列宽度 = 总量 - 已占 - 后面还要占的分隔条与详情列 */
-    const float mid_w = avail_w - (x - p0.x) - (sph + sp) -
-                        (detail_w > 0.5f ? detail_w + sp : 0.0f);
+    const float mid_w =
+        avail_w - (x - p0.x) - (sph + sp) - (detail_w > 0.5f ? detail_w + sp : 0.0f);
     ImGui::SetCursorPos(ImVec2(x, p0.y));
     splitter_v("##sp_left", &g_app.left_w, content_h, +1.0f, g_app.left_mem, 800.0f);
     x += sph + sp;
@@ -2169,7 +2368,7 @@ static void draw_ui() {
 
     /* 日志区：分隔条常驻（拖到 0 也还在），双击复位。 */
     float max_log = avail_h - 220.0f;
-    if (max_log < 0.0f) max_log = 0.0f;   /* 窗口极矮时别把上限算成负数 */
+    if (max_log < 0.0f) max_log = 0.0f; /* 窗口极矮时别把上限算成负数 */
     ImGui::SetCursorPos(ImVec2(p0.x, p0.y + content_h + sp));
     splitter_h("##sp_log", &g_app.log_h, avail_w, 116.0f, max_log);
     if (g_app.log_h > 0.5f) draw_log(g_app.log_h);
@@ -2185,13 +2384,13 @@ static void draw_ui() {
 // ===========================================================================
 // main
 // ===========================================================================
-static const char* g_font_loaded = "(none)";
+static const char *g_font_loaded = "(none)";
 
 static void load_fonts() {
-    ImGuiIO& io = ImGui::GetIO();
+    ImGuiIO &io = ImGui::GetIO();
     // 中文必须显式加载字体：imgui 内置的 ProggyClean 只有 ASCII，中文全是方块。
     // 字体文件优先用 build/ 下的副本（本机直接读 C:\Windows\Fonts 的 ttc 会失败）。
-    const char* candidates[] = {
+    const char *candidates[] = {
         "build\\msyh.ttc",
         "build\\Deng.ttf",
         "C:\\Windows\\Fonts\\msyh.ttc",
@@ -2204,7 +2403,7 @@ static void load_fonts() {
     // 传这个指针 glyph 没被烘进图集，界面仍旧全是方块；Builder 这条路不依赖
     // 那个 API 的内部行为。ranges 必须 static —— AddFont 之后到 Build 之间
     // 才读它，局部变量会悬垂。
-    static const char* kUiZh =
+    static const char *UI_ZH =
         "连接重连未目标选择刷新进程列表过滤名值支持前缀区间用精确搜索模糊首次扫描"
         "然后改数再点变不增减撤销清空结果显示上限地址冻结解冻写入读批量前条选中"
         "无日志帮助中文字体位加载失败已断开始正在结果本页总数命中截断错误非法需"
@@ -2214,23 +2413,23 @@ static void load_fonts() {
     if (ranges.empty()) {
         ImFontGlyphRangesBuilder b;
         b.AddRanges(io.Fonts->GetGlyphRangesDefault());
-        // 再把"常用 2500 字"整段加进来：手写 kUiZh 必然漏字（第一版就漏了
+        // 再把"常用 2500 字"整段加进来：手写 UI_ZH 必然漏字（第一版就漏了
         // "模糊/首次/进程"里的字，界面上是方块）。2500 字 @17px 的图集约
         // 2048x2048，D3D11 完全吃得下。
         b.AddRanges(io.Fonts->GetGlyphRangesChineseSimplifiedCommon());
-        b.AddText(kUiZh);
+        b.AddText(UI_ZH);
         b.BuildRanges(&ranges);
     }
 
     ImFontConfig cfg;
     cfg.OversampleH = 2;
     cfg.OversampleV = 1;
-    for (const char* path : candidates) {
+    for (const char *path : candidates) {
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
-        ImFont* f = io.Fonts->AddFontFromFileTTF(path, 17.0f, &cfg, ranges.Data);
+        ImFont *f = io.Fonts->AddFontFromFileTTF(path, 17.0f, &cfg, ranges.Data);
         if (f) {
             g_font_loaded = path;
-            printf("[字体] %s (glyph ranges=%d)\n", path, (int)ranges.Size);
+            printf("[字体] %s (glyph ranges=%d)\n", path, static_cast<int>(ranges.Size));
             return;
         }
     }
@@ -2238,48 +2437,59 @@ static void load_fonts() {
     printf("[字体] 未找到中文字体，界面中文会显示为方块\n");
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     SetProcessDPIAware();
 
     // 命令行：--pid <n>  启动即 attach（省得每次在列表里找）；
     //         带上 --search 时再自动按当前值/类型搜一次，方便脚本化验证。
-    int  auto_pid = 0;
-    int  auto_page = 0;
+    int auto_pid = 0;
+    int auto_page = 0;
     bool auto_search = false;
-    bool auto_write_all = false;      // 配合 --write-value；危险操作，见下方注释
-    bool auto_analyze = false;        // --analyze：打开的指针窗口跑一次分析
+    bool auto_write_all = false; // 配合 --write-value；危险操作，见下方注释
+    bool auto_analyze = false;   // --analyze：打开的指针窗口跑一次分析
     for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--pid") && i + 1 < argc) auto_pid = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--page") && i + 1 < argc) auto_page = atoi(argv[++i]);
+        if (!strcmp(argv[i], "--pid") && i + 1 < argc)
+            auto_pid = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--page") && i + 1 < argc)
+            auto_page = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--write-value") && i + 1 < argc)
             snprintf(g_app.write_input, sizeof(g_app.write_input), "%s", argv[++i]);
-        else if (!strcmp(argv[i], "--write-all")) auto_write_all = true;
-        else if (!strcmp(argv[i], "--modules")) g_app.show_modules = true;
-        else if (!strcmp(argv[i], "--pointer")) g_app.show_pointer = true;
+        else if (!strcmp(argv[i], "--write-all"))
+            auto_write_all = true;
+        else if (!strcmp(argv[i], "--modules"))
+            g_app.show_modules = true;
+        else if (!strcmp(argv[i], "--pointer"))
+            g_app.show_pointer = true;
         else if (!strcmp(argv[i], "--ptr-addr") && i + 1 < argc) {
             snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "%s", argv[++i]);
             g_app.show_pointer = true;
-        } else if (!strcmp(argv[i], "--analyze")) auto_analyze = true;
-        else if (!strcmp(argv[i], "--search")) auto_search = true;
+        } else if (!strcmp(argv[i], "--analyze"))
+            auto_analyze = true;
+        else if (!strcmp(argv[i], "--search"))
+            auto_search = true;
         else if (!strcmp(argv[i], "--value") && i + 1 < argc)
             snprintf(g_app.value_input, sizeof(g_app.value_input), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--type") && i + 1 < argc) {
-            for (int t = 0; t < (int)(sizeof(kTypeNames) / sizeof(kTypeNames[0])); t++)
-                if (!strcmp(argv[i + 1], kTypeNames[t])) { g_app.type_idx = t; break; }
+            for (int t = 0; t < static_cast<int>(sizeof(TYPE_NAMES) / sizeof(TYPE_NAMES[0])); t++)
+                if (!strcmp(argv[i + 1], TYPE_NAMES[t])) {
+                    g_app.type_idx = t;
+                    break;
+                }
             i++;
         }
     }
 
-    WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L,
-                      GetModuleHandle(nullptr), nullptr, nullptr, nullptr, nullptr,
-                      L"GG-UI", nullptr};
+    WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wnd_proc, 0L,      0L,       GetModuleHandle(nullptr),
+                      nullptr,    nullptr,    nullptr,  nullptr, L"GG-UI", nullptr};
     ::RegisterClassExW(&wc);
-    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"GG-UI — 内存搜索",
-                                WS_OVERLAPPEDWINDOW, 80, 60, 1280, 820,
-                                nullptr, nullptr, wc.hInstance, nullptr);
-    if (!hwnd) { printf("CreateWindow failed\n"); return 1; }
-    if (!CreateDeviceD3D(hwnd)) {
-        CleanupDeviceD3D();
+    HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"GG-UI — 内存搜索", WS_OVERLAPPEDWINDOW, 80, 60,
+                                1280, 820, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd) {
+        printf("CreateWindow failed\n");
+        return 1;
+    }
+    if (!create_device_d3d(hwnd)) {
+        cleanup_device_d3d();
         ::DestroyWindow(hwnd);
         printf("D3D11 init failed\n");
         return 1;
@@ -2289,17 +2499,16 @@ int main(int argc, char** argv) {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
+    ImGuiIO &io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = "memko-ui.ini";     // 窗口布局落盘，下次启动保持
-    load_layout();                    // 自绘分隔条的宽高（独立小文件，见 kLayoutPath）
+    io.IniFilename = "memko-ui.ini"; // 窗口布局落盘，下次启动保持
+    load_layout();                   // 自绘分隔条的宽高（独立小文件，见 LAYOUT_PATH）
     ImGui::StyleColorsDark();
     load_fonts();
     {
         char title[512];
-        const int n = (int)io.Fonts->Fonts.Size;
-        snprintf(title, sizeof(title), "GG-UI - font=%s nfonts=%d",
-                 g_font_loaded, n);
+        const int n = static_cast<int>(io.Fonts->Fonts.Size);
+        snprintf(title, sizeof(title), "GG-UI - font=%s nfonts=%d", g_font_loaded, n);
         SetWindowTextA(hwnd, title);
     }
 
@@ -2316,7 +2525,7 @@ int main(int argc, char** argv) {
     // --page N：搜索后直接跳到第 N 页（0 = 第一页）。给脚本和截图验证用，
     // 手点翻页和这条路走的是同一个 refresh_results。
     if (auto_page > 0 && g_app.hit_total > 0) {
-        g_app.page_offset = (int64_t)auto_page * g_app.page_limit;
+        g_app.page_offset = static_cast<int64_t>(auto_page) * g_app.page_limit;
         refresh_results(g_app.page_limit);
     }
     // --write-all：把当前页前 N 条批量改成 --write-value 给的值。
@@ -2347,23 +2556,24 @@ int main(int argc, char** argv) {
         if (done) break;
 
         if (g_resize) {
-            CleanupRenderTarget();
+            cleanup_render_target();
             g_pSwapChain->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, 0);
-            CreateRenderTarget();
+            create_render_target();
             g_resize = false;
         }
 
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
-        g_runner.drain_completed();  /* worker 完成的任务在此刻应用到 g_app（UI 线程） */
-        ui_tick();      /* 与 AI 的联动：心跳 / 取指令 / 跟随外部结果集变化 */
+        g_runner.drain_completed(); /* worker 完成的任务在此刻应用到 g_app（UI 线程） */
+        ui_tick();                  /* 与 AI 的联动：心跳 / 取指令 / 跟随外部结果集变化 */
         draw_ui();
         ImGui::Render();
 
         const ImVec4 clear(0.08f, 0.08f, 0.09f, 1.0f);
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
-        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, (float*)&clear);
+        g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView,
+                                                   reinterpret_cast<const float *>(&clear));
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         g_pSwapChain->Present(1, 0);
     }
@@ -2372,12 +2582,12 @@ int main(int argc, char** argv) {
      * apply 已无意义）。必须在 imgui/D3D 清理之前 —— 任务还引用着 g_app.sess。 */
     g_runner.shutdown();
 
-    save_layout();   /* 自绘分隔条的宽高：拖拽结束已存过一次，退出再存一次兜住"没拖过"的情况 */
+    save_layout(); /* 自绘分隔条的宽高：拖拽结束已存过一次，退出再存一次兜住"没拖过"的情况 */
 
     // 标记为已关闭而不是删文件：AI 那边 memko_context 仍能看到"人最后在搜什么"，
     // 只是 running=false（shared_ctx::ui_alive 会先看 closed）。
     if (g_app.ai_context) {
-        json c;
+        json_t c;
         if (gg::ctx::load(&c)) {
             c["closed"] = true;
             c["ts"] = gg::ctx::now_secs();
@@ -2389,7 +2599,7 @@ int main(int argc, char** argv) {
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
-    CleanupDeviceD3D();
+    cleanup_device_d3d();
     ::DestroyWindow(hwnd);
     ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
     return 0;

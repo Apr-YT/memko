@@ -18,7 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>   /* getuid —— device_info 里判断是否 root */
+#include <unistd.h> /* getuid —— device_info 里判断是否 root */
 
 void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
     gg_driver_t *d = &g_eng.drv;
@@ -49,26 +49,29 @@ void h_kernel_status(int fd, uint32_t seq, cJSON *p) {
      * 并发 —— 整型字段原子读（ARM64 对齐原子读写零额外开销）,
      * 字符串快照容忍撕裂（仅内容短暂不完整, JSON 仍合法）。 */
     int st = __atomic_load_n(&d->state, __ATOMIC_RELAXED);
-    uint64_t reads  = atomic_load_explicit(&d->stat_reads, memory_order_relaxed);
+    uint64_t reads = atomic_load_explicit(&d->stat_reads, memory_order_relaxed);
     uint64_t writes = atomic_load_explicit(&d->stat_writes, memory_order_relaxed);
     int ko_loaded = __atomic_load_n(&d->ko_loaded, __ATOMIC_RELAXED);
-    int frozen    = freeze_count(&g_eng.freeze);
-    int safe      = __atomic_load_n(&g_eng.safe_mode, __ATOMIC_RELAXED);
-    int shell     = __atomic_load_n(&g_eng.shell_enabled, __ATOMIC_RELAXED);
-    int s_pid     = __atomic_load_n(&g_eng.session_pid, __ATOMIC_RELAXED);
+    int frozen = freeze_count(&g_eng.freeze);
+    int safe = __atomic_load_n(&g_eng.safe_mode, __ATOMIC_RELAXED);
+    int shell = __atomic_load_n(&g_eng.shell_enabled, __ATOMIC_RELAXED);
+    int s_pid = __atomic_load_n(&g_eng.session_pid, __ATOMIC_RELAXED);
     char err[256], ko_mod[256], ko_file[512], ko_ver[64], s_name[256];
-#define SNAP(dst, src) do { \
-        strncpy((dst), (src), sizeof(dst) - 1); \
-        (dst)[sizeof(dst) - 1] = 0; \
+#define SNAP(dst, src)                                                                             \
+    do {                                                                                           \
+        strncpy((dst), (src), sizeof(dst) - 1);                                                    \
+        (dst)[sizeof(dst) - 1] = 0;                                                                \
     } while (0)
-    SNAP(err, d->last_error);   SNAP(ko_mod, d->ko_module);
-    SNAP(ko_file, d->ko_file);  SNAP(ko_ver, d->ko_version);
+    SNAP(err, d->last_error);
+    SNAP(ko_mod, d->ko_module);
+    SNAP(ko_file, d->ko_file);
+    SNAP(ko_ver, d->ko_version);
     SNAP(s_name, g_eng.session_name);
 #undef SNAP
     int w_active = __atomic_load_n(&g_watch.active, __ATOMIC_RELAXED);
-    int w_pid    = __atomic_load_n(&g_watch.pid, __ATOMIC_RELAXED);
-    int w_hits   = __atomic_load_n(&g_watch.hit_count, __ATOMIC_RELAXED);
-    int w_mode   = __atomic_load_n(&g_watch.use_driver, __ATOMIC_RELAXED);
+    int w_pid = __atomic_load_n(&g_watch.pid, __ATOMIC_RELAXED);
+    int w_hits = __atomic_load_n(&g_watch.hit_count, __ATOMIC_RELAXED);
+    int w_mode = __atomic_load_n(&g_watch.use_driver, __ATOMIC_RELAXED);
 
     cJSON_AddNumberToObject(r, "state", st);
     cJSON_AddStringToObject(r, "state_str", driver_state_str(st));
@@ -138,11 +141,12 @@ void h_module_unhide(int fd, uint32_t seq, cJSON *p) {
         cJSON_AddStringToObject(r, "module", which);
         if (rc != 0)
             cJSON_AddStringToObject(r, "error",
-                is_brk ? "breakpoint module node unavailable or command rejected"
-                       : "memory module node unavailable or command rejected");
+                                    is_brk
+                                        ? "breakpoint module node unavailable or command rejected"
+                                        : "memory module node unavailable or command rejected");
         else
             cJSON_AddStringToObject(r, "info",
-                "module is visible again; stop agentd then run: rmmod <name>");
+                                    "module is visible again; stop agentd then run: rmmod <name>");
     } else {
         cJSON_AddBoolToObject(r, "unhidden", 0);
         cJSON_AddStringToObject(r, "error", "module must be \"mem\" or \"brk\"");
@@ -150,5 +154,3 @@ void h_module_unhide(int fd, uint32_t seq, cJSON *p) {
     send_ok(fd, GGCMD_MODULE_UNHIDE, seq, r);
     cJSON_Delete(r);
 }
-
-

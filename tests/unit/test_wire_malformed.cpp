@@ -2,7 +2,7 @@
 //
 // 来源：2026-11-27 畸形输入审计的临时探针 C1–C6，收进仓库作为长期护栏。
 // 做法与 test_wire_io 相同：本机 127.0.0.1 起临时监听当假 agentd，让真实的
-// AgentClient::call() 走完整的 auth/写帧/读帧路径，假对端按用例制造畸形响应。
+// agent_client_t::call() 走完整的 auth/写帧/读帧路径，假对端按用例制造畸形响应。
 //
 // 覆盖：
 //   C1 声明长度 2MiB（超 GGWM_MAX_PAYLOAD）→ 协议错误，且不能先分配再校验
@@ -12,10 +12,10 @@
 //   C5 200 个错 seq 帧后给正确响应 → 仍能取到自己的响应（seq 杂散帧只是跳过）
 //   C6 事件帧轰炸后关闭 → 明确失败，不会把事件帧当响应
 //   C7 分片 seq 错位 → 协议错误（分片必须同 seq/cmd/RESP）
-//   C8 首片带 MORE 后断连 → 分片中断专属码，last_error 写明已重组字节数
+//   C8 首片带 MORE 后断连 → 分片中断专属码，last_error_ 写明已重组字节数
 //   C9 累计分片超 8MiB → 在拼装边界处拒绝
 //
-// 断言只看 call() 的返回码 + last_outcome + last_error，这是上层判断
+// 断言只看 call() 的返回码 + last_outcome_ + last_error_，这是上层判断
 // 「能否安全重放 / 是否协议错位」的唯一依据。
 #include "../../server/device/agent_client.h"
 
@@ -171,8 +171,8 @@ CaseResult run_case(const char* name, PeerFn peer_fn, int io_ms) {
         std::printf("[%s] listen failed\n", name);
         return res;
     }
-    gg::AgentClient client(([&] {
-        gg::AgentClient::Config cfg;
+    gg::agent_client_t client(([&] {
+        gg::agent_client_t::config_t cfg;
         cfg.agent_port = peer.port;
         cfg.io_timeout_ms = io_ms;
         cfg.connect_timeout_ms = io_ms;
@@ -199,8 +199,8 @@ CaseResult run_case(const char* name, PeerFn peer_fn, int io_ms) {
 
     nlohmann::json out;
     res.rc = client.call(GGCMD_PING, nlohmann::json::object(), &out);
-    res.outcome = static_cast<int>(client.last_outcome);
-    res.err = client.last_error;
+    res.outcome = static_cast<int>(client.last_outcome_);
+    res.err = client.last_error_;
     res.out = out.dump();
     peer.stop_listen();
     th.join();
@@ -236,7 +236,7 @@ int main() {
             },
             1500);
         check(r.rc == GGERR_INTERNAL, "C1) oversize payload_len -> GGERR_INTERNAL");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::ProtocolError),
               "C1) oversize payload_len -> ProtocolError");
     }
 
@@ -254,7 +254,7 @@ int main() {
             },
             1500);
         check(r.rc == GGERR_NO_DEVICE, "C2) truncated payload -> GGERR_NO_DEVICE");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::OutcomeUnknown),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::OutcomeUnknown),
               "C2) truncated payload -> OutcomeUnknown (no silent success)");
     }
 
@@ -271,7 +271,7 @@ int main() {
             },
             1500);
         check(r.rc == GGERR_INTERNAL, "C3) bad version -> GGERR_INTERNAL");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::ProtocolError),
               "C3) bad version -> ProtocolError");
     }
 
@@ -286,7 +286,7 @@ int main() {
             },
             1500);
         check(r.rc == GGERR_INTERNAL, "C4) cmd mismatch -> GGERR_INTERNAL (not silently accepted)");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::ProtocolError),
               "C4) cmd mismatch -> ProtocolError");
         check(r.err.find("cmd mismatch") != std::string::npos,
               "C4) cmd mismatch code names the cause");
@@ -324,7 +324,7 @@ int main() {
             },
             2000);
         check(r.rc != 0, "C6) event flood without response -> failure");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::OutcomeUnknown),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::OutcomeUnknown),
               "C6) event flood -> OutcomeUnknown after peer closes");
     }
 
@@ -339,13 +339,13 @@ int main() {
             },
             2000);
         check(r.rc == GGERR_INTERNAL, "C7) fragmented seq mismatch -> GGERR_INTERNAL");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::ProtocolError),
               "C7) fragmented seq mismatch -> ProtocolError");
     }
 
     // ---- C8: 首片带 MORE 后对端关闭（BACKLOG P2-5 的"半帧"）----
     // 期望：分片中断走 -5 专属码 → GGERR_NO_DEVICE + OutcomeUnknown，且
-    // last_error 写明已经重放到第几个字节。上层据此判断"命令已执行过，不能重放"，
+    // last_error_ 写明已经重放到第几个字节。上层据此判断"命令已执行过，不能重放"，
     // 而不是把它当普通的连接断开。不得把半截 payload 交给调用方。
     {
         CaseResult r = run_case(
@@ -355,7 +355,7 @@ int main() {
             },
             2000);
         check(r.rc == GGERR_NO_DEVICE, "C8) fragmented read broken -> GGERR_NO_DEVICE");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::OutcomeUnknown),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::OutcomeUnknown),
               "C8) fragmented read broken -> OutcomeUnknown (no replay)");
         check(r.err.find("fragmented response broke at 4 bytes") != std::string::npos,
               "C8) last_error names the reassembled byte count");
@@ -376,7 +376,7 @@ int main() {
             },
             20000);
         check(r.rc == GGERR_INTERNAL, "C9) reassembly cap exceeded -> GGERR_INTERNAL");
-        check(r.outcome == static_cast<int>(gg::CallOutcome::ProtocolError),
+        check(r.outcome == static_cast<int>(gg::call_outcome_t::ProtocolError),
               "C9) reassembly cap exceeded -> ProtocolError");
     }
 

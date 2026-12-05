@@ -2,7 +2,7 @@
 // 工具数量不在这里写死：以 schema.cpp::build() 为准，由
 // tests/unit/check_dispatch_consistency.py 交叉校验（写死数字必然漂移）。
 //
-// 分发查表 kTools（每项 {name, fn, write_op}）：safe_mode 的写拦截读 write_op
+// 分发查表 TOOLS（每项 {name, fn, write_op}）：safe_mode 的写拦截读 write_op
 // 字段，不再维护一份硬编码名字集合。
 #include "session.h"
 
@@ -39,29 +39,29 @@ namespace gg {
 // save_to 的落盘路径收敛：只接受 export_dir 下的相对路径。
 // 拒绝绝对路径、盘符、以及任何 `..` 段 —— 否则 MCP 工具调用方可以让服务端
 // 覆盖任意可写文件（配置、密钥、其它工程源码）。
-static bool resolve_save_path(const std::string& raw, const std::string& root, std::string* out) {
+static bool resolve_save_path(const std::string &raw, const std::string &root, std::string *out) {
     if (raw.empty() || raw.size() > 512) return false;
     if (raw.find('\0') != std::string::npos) return false;
-    if (raw[0] == '/' || raw[0] == '\\') return false;         // 绝对路径
-    if (raw.size() >= 2 && raw[1] == ':') return false;        // 盘符
-    if (raw.find(':') != std::string::npos) return false;      // 备用数据流 / 盘符变体
+    if (raw[0] == '/' || raw[0] == '\\') return false;    // 绝对路径
+    if (raw.size() >= 2 && raw[1] == ':') return false;   // 盘符
+    if (raw.find(':') != std::string::npos) return false; // 备用数据流 / 盘符变体
 
     std::vector<std::string> parts;
     std::string cur;
     for (char c : raw) {
         if (c == '/' || c == '\\') {
-            if (cur.empty()) return false;                     // 连续分隔符 / 空段
+            if (cur.empty()) return false; // 连续分隔符 / 空段
             parts.push_back(cur);
             cur.clear();
         } else {
-            if (static_cast<unsigned char>(c) < 0x20) return false;   // 控制字符
+            if (static_cast<unsigned char>(c) < 0x20) return false; // 控制字符
             cur += c;
         }
     }
     if (!cur.empty()) parts.push_back(cur);
     if (parts.empty()) return false;
-    for (const auto& p : parts) {
-        if (p == "." || p == "..") return false;               // 目录穿越
+    for (const auto &p : parts) {
+        if (p == "." || p == "..") return false; // 目录穿越
     }
 
     const std::string base = root.empty() ? std::string("exports") : root;
@@ -77,7 +77,7 @@ static bool resolve_save_path(const std::string& raw, const std::string& root, s
 }
 
 // 逐级创建目录（父目录部分，不含文件名）
-static void ensure_parent_dirs(const std::string& path) {
+static void ensure_parent_dirs(const std::string &path) {
     size_t pos = 0;
     while ((pos = path.find('/', pos + 1)) != std::string::npos) {
         std::string sub = path.substr(0, pos);
@@ -88,10 +88,10 @@ static void ensure_parent_dirs(const std::string& path) {
 // 地址参数统一解析：接受 JSON 整数或数字字符串。必须统一 —— JSON number 是 double，
 // 超过 2^53 的地址会被序列化成科学计数法，agentd 侧 strtoull 失败后静默当 0，
 // 表现成"读不到"而不是"地址错了"。统一转 "0x..." 下行可彻底避免。
-static bool parse_addr(const json& v, uint64_t* out) {
+static bool parse_addr(const json_t &v, uint64_t *out) {
     if (v.is_string()) {
         const std::string s = v.get<std::string>();
-        char* end = nullptr;
+        char *end = nullptr;
         errno = 0;
         /* strtoull 接受前导 '-' 并做模运算：'-1' → 0xFFFFFFFFFFFFFFFF，且不设 ERANGE。
          * 不拦的话，写错的负地址会被当成一个巨大的合法地址去读。 */
@@ -103,7 +103,10 @@ static bool parse_addr(const json& v, uint64_t* out) {
         *out = static_cast<uint64_t>(a);
         return true;
     }
-    if (v.is_number_unsigned()) { *out = v.get<uint64_t>(); return true; }
+    if (v.is_number_unsigned()) {
+        *out = v.get<uint64_t>();
+        return true;
+    }
     if (v.is_number_integer()) {
         long long n = v.get<long long>();
         if (n < 0) return false;
@@ -114,16 +117,16 @@ static bool parse_addr(const json& v, uint64_t* out) {
 }
 
 // 长度参数统一解析：缺省用 def，显式值必须是 1..maxv 的整数。
-// 旧实现对 len 不做任何检查：传字符串会抛 json 异常被吞成 -32603，
+// 旧实现对 len 不做任何检查：传字符串会抛 json_t 异常被吞成 -32603，
 // 传 0 或负数则被静默改成默认值 —— 两者都让调用方看不出是自己参数错了。
-static bool parse_len(const json& v, long long def, long long maxv, long long* out) {
+static bool parse_len(const json_t &v, long long def, long long maxv, long long *out) {
     long long n = def;
     if (!v.is_null()) {
         if (v.is_number_integer()) {
             n = v.get<long long>();
         } else if (v.is_string()) {
             const std::string s = v.get<std::string>();
-            char* end = nullptr;
+            char *end = nullptr;
             errno = 0;
             long long t = strtoll(s.c_str(), &end, 0);
             if (end == s.c_str() || *end != '\0' || errno == ERANGE) return false;
@@ -138,11 +141,17 @@ static bool parse_len(const json& v, long long def, long long maxv, long long* o
 }
 
 // force 参数：只接受 0/1（bool / 整数 / 数字字符串）。
-// 旧写法 a["force"].get<int>() 在传 "1"/true/null 时会抛 json::type_error，
+// 旧写法 a["force"].get<int>() 在传 "1"/true/null 时会抛 json_t::type_error，
 // 被协议层统一吞成 -32603 Internal error —— 明明是参数错，却报成服务端故障。
-static bool parse_flag01(const json& v, int* out) {
-    if (v.is_null()) { *out = 0; return true; }
-    if (v.is_boolean()) { *out = v.get<bool>() ? 1 : 0; return true; }
+static bool parse_flag01(const json_t &v, int *out) {
+    if (v.is_null()) {
+        *out = 0;
+        return true;
+    }
+    if (v.is_boolean()) {
+        *out = v.get<bool>() ? 1 : 0;
+        return true;
+    }
     if (v.is_number_integer()) {
         long long n = v.get<long long>();
         if (n != 0 && n != 1) return false;
@@ -151,8 +160,14 @@ static bool parse_flag01(const json& v, int* out) {
     }
     if (v.is_string()) {
         const std::string s = v.get<std::string>();
-        if (s == "0") { *out = 0; return true; }
-        if (s == "1") { *out = 1; return true; }
+        if (s == "0") {
+            *out = 0;
+            return true;
+        }
+        if (s == "1") {
+            *out = 1;
+            return true;
+        }
         return false;
     }
     return false;
@@ -162,11 +177,11 @@ static bool parse_flag01(const json& v, int* out) {
  * 内核），agentd 侧一律拒绝。schema 已不声明该参数，但旧客户端/直连脚本仍可能传
  * —— 传了必须明确报错，静默忽略会让调用方以为"强制读生效了"。
  * 返回非 null 即表示本次调用直接返回该错误。 */
-static json force_guard(Session::CallCtx& c, const json& a) {
+static json_t force_guard(session_t::call_ctx_t &c, const json_t &a) {
     int f = 0;
-    if (!parse_flag01(a.contains("force") ? a["force"] : json(), &f))
+    if (!parse_flag01(a.contains("force") ? a["force"] : json_t(), &f))
         return c.fail(GGERR_BAD_REQUEST, "force must be 0 or 1");
-    if (!f) return json();
+    if (!f) return json_t();
     return c.fail(GGERR_BAD_REQUEST,
                   "force is permanently disabled: rw-driver is_force_read panics this kernel "
                   "on live pages. Remove the force parameter (plain reads are unaffected).");
@@ -175,7 +190,7 @@ static json force_guard(Session::CallCtx& c, const json& a) {
 // 把 uint64 地址格式化成下行用的字符串
 static std::string addr_to_wire(uint64_t addr) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "0x%llx", (unsigned long long)addr);
+    snprintf(buf, sizeof(buf), "0x%llx", static_cast<unsigned long long>(addr));
     return std::string(buf);
 }
 
@@ -183,21 +198,21 @@ static std::string addr_to_wire(uint64_t addr) {
 // schema 声明 string，但客户端传 JSON 数字是常态。数字原样透传下去，agentd 按
 // ->valuestring 取会拿到 NULL —— watch_inject 曾因此段错误，其余工具误报
 // "addr required"（明明传了地址）。
-static bool put_addr_param(const json& args, json& params) {
+static bool put_addr_param(const json_t &args, json_t &params) {
     uint64_t addr = 0;
     if (!parse_addr(args["addr"], &addr)) return false;
     params["addr"] = addr_to_wire(addr);
     return true;
 }
 
-Session::Session(ServerConfig cfg)
+session_t::session_t(server_config_t cfg)
     : cfg_(std::move(cfg)),
       /* ⚠ 必须读 cfg_ 而不是形参 cfg。成员按声明顺序初始化，cfg_ 先于 client_，
        * 而 cfg_ 的初始化已经把形参整体 move 走 —— 此后 cfg.adb / serial / wire_key
-       * 全是空串，只有 POD 的 agent_port 幸存。旧实现读形参，AgentClient 拿到的 adb
+       * 全是空串，只有 POD 的 agent_port 幸存。旧实现读形参，agent_client_t 拿到的 adb
        * 恒为 ""，直连失败后 adb forward 也拼不出来，只能靠部署脚本预建的 forward。 */
       client_([this] {
-          AgentClient::Config ac;
+          agent_client_t::config_t ac;
           ac.adb = cfg_.adb;
           ac.serial = cfg_.serial;
           ac.agent_port = cfg_.agent_port;
@@ -206,32 +221,32 @@ Session::Session(ServerConfig cfg)
       }()),
       store_(cfg_.annotations_file.empty() ? "annotations.json" : cfg_.annotations_file) {}
 
-json Session::ok(const json& data) {
-    json result;
-    result["content"] = json::array();
+json_t session_t::ok(const json_t &data) {
+    json_t result;
+    result["content"] = json_t::array();
     result["content"].push_back({{"type", "text"}, {"text", data.dump(2)}});
     result["isError"] = false;
     return result;
 }
 
-json Session::fail(int code, const std::string& msg) {
-    json result;
-    result["content"] = json::array();
-    json err = {{"error", {{"code", code}, {"message", msg}}}};
+json_t session_t::fail(int code, const std::string &msg) {
+    json_t result;
+    result["content"] = json_t::array();
+    json_t err = {{"error", {{"code", code}, {"message", msg}}}};
     result["content"].push_back({{"type", "text"}, {"text", err.dump(2)}});
     result["isError"] = true;
     return result;
 }
 
-int Session::device_call(uint16_t cmd, const json& req, json* out) {
+int session_t::device_call(uint16_t cmd, const json_t &req, json_t *out) {
     int rc = client_.call(cmd, req, out);
     // 只有「连接都没建立起来」才是干净失败：请求一个字节都没发出去，重放不会
     // 改变任何远端状态。发送失败 / 响应超时 / 读中断 都可能意味着远端已经执行过，
     // 盲目重放会让 memko_write、memko_set_results、memko_freeze 这类有副作用的命令跑两次。
-    if (rc != 0 && client_.last_outcome == CallOutcome::ConnectFailed) {
+    if (rc != 0 && client_.last_outcome_ == call_outcome_t::ConnectFailed) {
         client_.close();
         // 重放只值一次快速尝试，不能再给一份完整预算：第一次 call() 内部已经按
-        // kRetryBudget(30s) 退避重试过。这里若再等一轮，无设备或 agentd 停的时候
+        // RETRY_BUDGET(30s) 退避重试过。这里若再等一轮，无设备或 agentd 停的时候
         // 一次工具调用会挂满 60 秒以上（2026-12-05 实测：agentd 停时 150 秒仍未返回，
         // 根因就是这两层预算叠加，见 tests/regression/test_edge_cases.py）。
         // 5 秒足够覆盖"agentd 恰好在这期间恢复"，也不至于把调用拖死。
@@ -243,8 +258,8 @@ int Session::device_call(uint16_t cmd, const json& req, json* out) {
 // 返回值约定：>=1 为合法枚举；-1 表示「显式传入但非法」。
 // 旧实现把未知值一律回落成 DWORD/ANONYMOUS/CHANGED，等于把「type 拼错了」
 // 静默变成「换个类型再搜一次」，调用方拿到的是另一个操作的结果。
-int Session::norm_type(const json& t) {
-    if (t.is_null()) return VT_DWORD;   // 未提供 → 默认 dword（保持兼容）
+int session_t::norm_type(const json_t &t) {
+    if (t.is_null()) return VT_DWORD; // 未提供 → 默认 dword（保持兼容）
     if (t.is_string()) {
         const std::string s = t.get<std::string>();
         if (s == "byte" || s == "u8") return VT_BYTE;
@@ -264,7 +279,7 @@ int Session::norm_type(const json& t) {
     return -1;
 }
 
-int Session::norm_region(const json& r) {
+int session_t::norm_region(const json_t &r) {
     if (r.is_null()) return REGION_ANONYMOUS;
     if (r.is_string()) {
         const std::string s = r.get<std::string>();
@@ -281,7 +296,7 @@ int Session::norm_region(const json& r) {
     return -1;
 }
 
-int Session::norm_op(const json& o) {
+int session_t::norm_op(const json_t &o) {
     if (o.is_null()) return REFINE_CHANGED;
     if (o.is_string()) {
         const std::string s = o.get<std::string>();
@@ -301,31 +316,31 @@ int Session::norm_op(const json& o) {
     return -1;
 }
 
-// 会话概览。仅在 call_tool 的会话锁内调用（它读 client_.last_error，
-// 而该字段由 AgentClient::call 在另一把锁下写）。
-json Session::local_status() {
-    json out;
-    json ks;
-    if (device_call(GGCMD_KERNEL_STATUS, json::object(), &ks) == 0) {
+// 会话概览。仅在 call_tool 的会话锁内调用（它读 client_.last_error_，
+// 而该字段由 agent_client_t::call 在另一把锁下写）。
+json_t session_t::local_status() {
+    json_t out;
+    json_t ks;
+    if (device_call(GGCMD_KERNEL_STATUS, json_t::object(), &ks) == 0) {
         out["kernel"] = ks;
     } else {
-        out["kernel"] = {{"state_str", "unavailable"}, {"error", client_.last_error}};
+        out["kernel"] = {{"state_str", "unavailable"}, {"error", client_.last_error_}};
     }
     return out;
 }
 
-// CallCtx::send —— 请求 agentd 并包装结果（嵌套类可访问 Session private）
-json Session::CallCtx::send(uint16_t cmd) {
-    json out;
+// call_ctx_t::send —— 请求 agentd 并包装结果（嵌套类可访问 session_t private）
+json_t session_t::call_ctx_t::send(uint16_t cmd) {
+    json_t out;
     int rc = s->device_call(cmd, params, &out);
-    if (rc != 0) return s->fail(rc, s->client_.last_error);
+    if (rc != 0) return s->fail(rc, s->client_.last_error_);
     return s->ok(out);
 }
 
 /* 屏幕基线表的访问原语（调用方须持 screen_mtx_）。
  * get 命中即把 key 提到 LRU 头部（"读"也是使用）；put 时超上限淘汰最久未用的键。
  * 淘汰不写日志：这是正常容量管理，不是错误；对调用方只表现为下次重建基线。 */
-std::vector<unsigned char>* Session::screen_frame_get_locked(const std::string& key) {
+std::vector<unsigned char> *session_t::screen_frame_get_locked(const std::string &key) {
     auto it = screen_frames_.find(key);
     if (it == screen_frames_.end()) return nullptr;
     screen_lru_.remove(key);
@@ -333,14 +348,14 @@ std::vector<unsigned char>* Session::screen_frame_get_locked(const std::string& 
     return &it->second;
 }
 
-void Session::screen_frame_put_locked(const std::string& key, std::vector<unsigned char> frame) {
+void session_t::screen_frame_put_locked(const std::string &key, std::vector<unsigned char> frame) {
     auto it = screen_frames_.find(key);
     if (it != screen_frames_.end()) {
         it->second = std::move(frame);
         screen_lru_.remove(key);
     } else {
         screen_frames_.emplace(key, std::move(frame));
-        if (screen_frames_.size() > kScreenMaxKeys) {
+        if (screen_frames_.size() > SCREEN_MAX_KEYS) {
             /* 新键还没进 lru，所以 back() 一定是"比新键更久未用"的那个旧键。
              * lru 与 frames 的键集合由这两个函数保证始终一致。 */
             screen_frames_.erase(screen_lru_.back());
@@ -353,71 +368,77 @@ void Session::screen_frame_put_locked(const std::string& key, std::vector<unsign
 // ==================== 表驱动 handlers（匿名 namespace） ====================
 namespace {
 
-typedef json (*tool_fn)(Session::CallCtx& c, const json& args);
+typedef json_t (*tool_fn)(session_t::call_ctx_t &c, const json_t &args);
 
-struct ToolEntry {
-    const char* name;
+struct tool_entry_t {
+    const char *name;
     tool_fn fn;
-    bool write_op;          // true = safe_mode 下本地拒绝（与 agentd 双保险）
+    bool write_op; // true = safe_mode 下本地拒绝（与 agentd 双保险）
 };
 
 // ---- 进程/会话 ----
-json tool_list_processes(Session::CallCtx& c, const json& a) {
+json_t tool_list_processes(session_t::call_ctx_t &c, const json_t &a) {
     if (a.contains("filter")) c.params["filter"] = a["filter"];
     return c.send(GGCMD_LIST_PROCESSES);
 }
-json tool_attach(Session::CallCtx& c, const json& a) {
+json_t tool_attach(session_t::call_ctx_t &c, const json_t &a) {
     if (a.contains("pid")) c.params["pid"] = a["pid"];
     if (a.contains("name")) c.params["name"] = a["name"];
     return c.send(GGCMD_ATTACH);
 }
-json tool_detach(Session::CallCtx& c, const json&) { return c.send(GGCMD_DETACH); }
-json tool_target_info(Session::CallCtx& c, const json&) { return c.send(GGCMD_TARGET_INFO); }
-json tool_module_list(Session::CallCtx& c, const json&) { return c.send(GGCMD_MODULE_LIST); }
+json_t tool_detach(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_DETACH); }
+json_t tool_target_info(session_t::call_ctx_t &c, const json_t &) {
+    return c.send(GGCMD_TARGET_INFO);
+}
+json_t tool_module_list(session_t::call_ctx_t &c, const json_t &) {
+    return c.send(GGCMD_MODULE_LIST);
+}
 
 // ---- 搜索 ----
-json tool_search(Session::CallCtx& c, const json& a) {
+json_t tool_search(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("value")) return c.fail(GGERR_BAD_REQUEST, "value required");
     /* 字符串搜索：encoding 存在时 value 是原始文本，设备端转字节走 AoB。
      * type 缺省补 bytes；显式给了别的 type 是调用方搞错了语义，直接拒绝
      * （静默忽略会让"utf-16 搜玩家名"退化成按 dword 解析文本）。 */
     bool str_mode = a.contains("encoding");
     if (str_mode) {
-        const json& e = a["encoding"];
-        if (!e.is_string() || (e.get<std::string>() != "utf-8" &&
-                               e.get<std::string>() != "utf-16"))
+        const json_t &e = a["encoding"];
+        if (!e.is_string() || (e.get<std::string>() != "utf-8" && e.get<std::string>() != "utf-16"))
             return c.fail(GGERR_BAD_REQUEST, "encoding must be utf-8 or utf-16");
-        json t = a.value("type", json("bytes"));
+        json_t t = a.value("type", json_t("bytes"));
         if (!t.is_string() || t.get<std::string>() != "bytes")
             return c.fail(GGERR_BAD_REQUEST, "encoding requires type=bytes");
         c.params["type"] = 7 /* VT_BYTES, shared/wire_protocol.h */;
         c.params["value"] = a["value"];
         c.params["encoding"] = e;
         if (a.contains("substring")) c.params["substring"] = a["substring"];
-        if (!c.put_module(a.value("module", json())))
+        if (!c.put_module(a.value("module", json_t())))
             return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
-        if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
+        if (!c.put_region(a.value("region", json_t())))
+            return c.fail(GGERR_BAD_REQUEST, "invalid region");
         return c.send(GGCMD_SEARCH);
     }
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     c.params["value"] = a["value"];
-    if (!c.put_module(a.value("module", json())))
+    if (!c.put_module(a.value("module", json_t())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
-    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
+    if (!c.put_region(a.value("region", json_t())))
+        return c.fail(GGERR_BAD_REQUEST, "invalid region");
     return c.send(GGCMD_SEARCH);
 }
-json tool_search_unknown_init(Session::CallCtx& c, const json& a) {
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
-    if (!c.put_module(a.value("module", json())))
+json_t tool_search_unknown_init(session_t::call_ctx_t &c, const json_t &a) {
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (!c.put_module(a.value("module", json_t())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
-    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
+    if (!c.put_region(a.value("region", json_t())))
+        return c.fail(GGERR_BAD_REQUEST, "invalid region");
     return c.send(GGCMD_SEARCH_UNKNOWN_INIT);
 }
-json tool_search_refine(Session::CallCtx& c, const json& a) {
-    if (!c.put_op(a.value("op", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid op");
+json_t tool_search_refine(session_t::call_ctx_t &c, const json_t &a) {
+    if (!c.put_op(a.value("op", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid op");
     /* by：增量比较的目标变化量（op=increased_by/decreased_by 必传且 > 0） */
     if (a.contains("by")) {
-        const json& b = a["by"];
+        const json_t &b = a["by"];
         if (!b.is_number()) return c.fail(GGERR_BAD_REQUEST, "by must be a number");
         double by = b.get<double>();
         if (by <= 0) return c.fail(GGERR_BAD_REQUEST, "by must be > 0");
@@ -425,16 +446,16 @@ json tool_search_refine(Session::CallCtx& c, const json& a) {
     }
     return c.send(GGCMD_SEARCH_REFINE);
 }
-json tool_search_undo(Session::CallCtx& c, const json& a) {
-    (void)a;
+json_t tool_search_undo(session_t::call_ctx_t &c, const json_t &a) {
+    static_cast<void>(a);
     /* wire 层复用 SEARCH_REFINE + op="undo"：不新增命令码，协议 ABI 不变。 */
     c.params["op"] = "undo";
     return c.send(GGCMD_SEARCH_REFINE);
 }
-json tool_filter_results(Session::CallCtx& c, const json& a) {
+json_t tool_filter_results(session_t::call_ctx_t &c, const json_t &a) {
     /* 一个条件都不给等于"原样重读全量候选"：设备端会拒绝，这里提前挡掉省一次往返。 */
-    if (!a.contains("min") && !a.contains("max") &&
-        !a.contains("exclude_nan") && !a.contains("nonzero"))
+    if (!a.contains("min") && !a.contains("max") && !a.contains("exclude_nan") &&
+        !a.contains("nonzero"))
         return c.fail(GGERR_BAD_REQUEST, "at least one of min/max/exclude_nan/nonzero required");
     if (a.contains("min")) c.params["min"] = a["min"];
     if (a.contains("max")) c.params["max"] = a["max"];
@@ -451,16 +472,16 @@ json tool_filter_results(Session::CallCtx& c, const json& a) {
  * 基线在 PC 侧（screen_frames_），设备端每次只回降采样灰度、不带历史：agentd 重启后
  * 差分仍可用，多客户端也不会互相踩基线。
  */
-json tool_screen_diff(Session::CallCtx& c, const json& a) {
-    for (const char* k : {"x", "y", "w", "h"}) {
+json_t tool_screen_diff(session_t::call_ctx_t &c, const json_t &a) {
+    for (const char *k : {"x", "y", "w", "h"}) {
         if (!a.contains(k) || !a[k].is_number())
             return c.fail(GGERR_BAD_REQUEST, std::string(k) + " must be a number");
     }
-    json req = {{"x", a["x"]}, {"y", a["y"]}, {"w", a["w"]}, {"h", a["h"]}};
+    json_t req = {{"x", a["x"]}, {"y", a["y"]}, {"w", a["w"]}, {"h", a["h"]}};
     if (a.contains("scale")) req["scale"] = a["scale"];
-    json shot;
+    json_t shot;
     int rc = c.device_call(GGCMD_SCREENSHOT_ROI, req, &shot);
-    if (rc != 0) return c.fail(rc, c.last_error());
+    if (rc != 0) return c.fail(rc, c.last_error_());
     if (!shot.is_object() || !shot.contains("data") || !shot["data"].is_string())
         return c.fail(GGERR_INTERNAL, "malformed screenshot response");
 
@@ -477,37 +498,40 @@ json tool_screen_diff(Session::CallCtx& c, const json& a) {
         int hi = nib(hexs[i]);
         int lo = nib(hexs[i + 1]);
         if (hi < 0 || lo < 0) return c.fail(GGERR_INTERNAL, "bad hex from device");
-        cur.push_back((unsigned char)((hi << 4) | lo));
+        cur.push_back(static_cast<unsigned char>((hi << 4) | lo));
     }
 
-    int threshold = (a.contains("threshold") && a["threshold"].is_number())
-                        ? a["threshold"].get<int>() : 16;
+    int threshold =
+        (a.contains("threshold") && a["threshold"].is_number()) ? a["threshold"].get<int>() : 16;
     double min_ratio = (a.contains("min_ratio") && a["min_ratio"].is_number())
-                           ? a["min_ratio"].get<double>() : 0.02;
+                           ? a["min_ratio"].get<double>()
+                           : 0.02;
     bool reset = a.contains("reset") && a["reset"].is_boolean() && a["reset"].get<bool>();
-    std::string key = std::to_string(shot.value("x", 0)) + ":" + std::to_string(shot.value("y", 0)) +
-                      ":" + std::to_string(shot.value("w", 0)) + ":" + std::to_string(shot.value("h", 0));
+    std::string key = std::to_string(shot.value("x", 0)) + ":" +
+                      std::to_string(shot.value("y", 0)) + ":" +
+                      std::to_string(shot.value("w", 0)) + ":" + std::to_string(shot.value("h", 0));
 
     std::lock_guard<std::mutex> lk(c.screen_mtx());
-    std::vector<unsigned char>* prev = c.screen_frame_get(key);
+    std::vector<unsigned char> *prev = c.screen_frame_get(key);
     /* 尺寸变化（设备自动抬了 scale）就重建基线：拿不同尺寸的两帧逐像素比毫无意义。
      * prev 为空同样重建 —— 该区域可能从未采过，也可能基线已被 LRU 淘汰。 */
     bool baseline = reset || prev == nullptr || prev->size() != cur.size();
-    json r;
+    json_t r;
     if (baseline) {
         r["baseline"] = true;
         r["note"] = "首帧已建立基线。等画面上的数值真的变化后再调一次";
         c.screen_frame_put(key, std::move(cur));
     } else {
-        const std::vector<unsigned char>& prev_ref = *prev;
+        const std::vector<unsigned char> &prev_ref = *prev;
         size_t diff_px = 0;
         int maxd = 0;
         for (size_t i = 0; i < cur.size(); i++) {
-            int d = std::abs((int)cur[i] - (int)prev_ref[i]);
+            int d = std::abs(static_cast<int>(cur[i]) - static_cast<int>(prev_ref[i]));
             if (d >= threshold) diff_px++;
             if (d > maxd) maxd = d;
         }
-        double ratio = cur.empty() ? 0.0 : (double)diff_px / (double)cur.size();
+        double ratio =
+            cur.empty() ? 0.0 : static_cast<double>(diff_px) / static_cast<double>(cur.size());
         r["changed"] = ratio >= min_ratio;
         r["ratio"] = ratio;
         r["max_delta"] = maxd;
@@ -532,36 +556,41 @@ json tool_screen_diff(Session::CallCtx& c, const json& a) {
  * 能把服务冻住一分钟。再长请改用 screen_diff + 手动 refine。
  * settle_ms：数值滚动动画期间 refine 会按中间值判定，默认等 100ms。
  */
-json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
-    for (const char* k : {"x", "y", "w", "h"}) {
+json_t tool_screen_watch_refine(session_t::call_ctx_t &c, const json_t &a) {
+    for (const char *k : {"x", "y", "w", "h"}) {
         if (!a.contains(k) || !a[k].is_number())
             return c.fail(GGERR_BAD_REQUEST, std::string(k) + " must be a number");
     }
-    if (!c.put_op(a.value("op", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid op");
+    if (!c.put_op(a.value("op", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid op");
 
     auto clamp_i = [](int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); };
     int timeout_ms = clamp_i((a.contains("timeout_ms") && a["timeout_ms"].is_number())
-                                 ? a["timeout_ms"].get<int>() : 5000, 200, 10000);
-    int poll_ms = clamp_i((a.contains("poll_ms") && a["poll_ms"].is_number())
-                              ? a["poll_ms"].get<int>() : 250, 100, 5000);
-    int settle_ms = clamp_i((a.contains("settle_ms") && a["settle_ms"].is_number())
-                                ? a["settle_ms"].get<int>() : 100, 0, 5000);
-    int threshold = (a.contains("threshold") && a["threshold"].is_number())
-                        ? a["threshold"].get<int>() : 16;
+                                 ? a["timeout_ms"].get<int>()
+                                 : 5000,
+                             200, 10000);
+    int poll_ms =
+        clamp_i((a.contains("poll_ms") && a["poll_ms"].is_number()) ? a["poll_ms"].get<int>() : 250,
+                100, 5000);
+    int settle_ms = clamp_i(
+        (a.contains("settle_ms") && a["settle_ms"].is_number()) ? a["settle_ms"].get<int>() : 100,
+        0, 5000);
+    int threshold =
+        (a.contains("threshold") && a["threshold"].is_number()) ? a["threshold"].get<int>() : 16;
     double min_ratio = (a.contains("min_ratio") && a["min_ratio"].is_number())
-                           ? a["min_ratio"].get<double>() : 0.02;
+                           ? a["min_ratio"].get<double>()
+                           : 0.02;
     bool reset = a.contains("reset") && a["reset"].is_boolean() && a["reset"].get<bool>();
 
-    json req = {{"x", a["x"]}, {"y", a["y"]}, {"w", a["w"]}, {"h", a["h"]}};
+    json_t req = {{"x", a["x"]}, {"y", a["y"]}, {"w", a["w"]}, {"h", a["h"]}};
     if (a.contains("scale")) req["scale"] = a["scale"];
-    const std::string key = std::to_string(req["x"].get<double>()) + ":" +
-                            std::to_string(req["y"].get<double>()) + ":" +
-                            std::to_string(req["w"].get<double>()) + ":" +
-                            std::to_string(req["h"].get<double>());
+    const std::string key =
+        std::to_string(req["x"].get<double>()) + ":" + std::to_string(req["y"].get<double>()) +
+        ":" + std::to_string(req["w"].get<double>()) + ":" + std::to_string(req["h"].get<double>());
 
     auto now_ms = [] {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch()).count();
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
     };
     const long long t_start = now_ms();
     const long long t_deadline = t_start + timeout_ms;
@@ -569,9 +598,9 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
     double max_ratio = 0.0;
 
     while (true) {
-        json shot;
+        json_t shot;
         int rc = c.device_call(GGCMD_SCREENSHOT_ROI, req, &shot);
-        if (rc != 0) return c.fail(rc, c.last_error());
+        if (rc != 0) return c.fail(rc, c.last_error_());
         if (!shot.is_object() || !shot.contains("data") || !shot["data"].is_string())
             return c.fail(GGERR_INTERNAL, "malformed screenshot response");
         const std::string hexs = shot["data"].get<std::string>();
@@ -587,7 +616,7 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
             int hi = nib(hexs[i]);
             int lo = nib(hexs[i + 1]);
             if (hi < 0 || lo < 0) return c.fail(GGERR_INTERNAL, "bad hex from device");
-            cur.push_back((unsigned char)((hi << 4) | lo));
+            cur.push_back(static_cast<unsigned char>((hi << 4) | lo));
         }
         polls++;
 
@@ -597,7 +626,7 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
         double ratio = 0.0;
         {
             std::lock_guard<std::mutex> lk(c.screen_mtx());
-            std::vector<unsigned char>* prev = c.screen_frame_get(key);
+            std::vector<unsigned char> *prev = c.screen_frame_get(key);
             /* reset 只作用于第一帧，避免每轮都重建基线导致永远检测不到变化。
              * prev 为空也重建：没采过，或基线已被 LRU 淘汰。 */
             if (reset || prev == nullptr || prev->size() != cur.size()) {
@@ -605,14 +634,16 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
                 c.screen_frame_put(key, std::move(cur));
                 baseline = true;
             } else {
-                const std::vector<unsigned char>& prev_ref = *prev;
+                const std::vector<unsigned char> &prev_ref = *prev;
                 for (size_t i = 0; i < cur.size(); i++) {
-                    int d = std::abs((int)cur[i] - (int)prev_ref[i]);
+                    int d = std::abs(static_cast<int>(cur[i]) - static_cast<int>(prev_ref[i]));
                     if (d >= threshold) diff_px++;
                     if (d > maxd) maxd = d;
                 }
-                ratio = cur.empty() ? 0.0 : (double)diff_px / (double)cur.size();
-                c.screen_frame_put(key, std::move(cur));   /* 滚动基线 */
+                ratio = cur.empty()
+                            ? 0.0
+                            : static_cast<double>(diff_px) / static_cast<double>(cur.size());
+                c.screen_frame_put(key, std::move(cur)); /* 滚动基线 */
             }
         }
         if (baseline) {
@@ -621,11 +652,11 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
         } else if (ratio >= min_ratio) {
             if (ratio > max_ratio) max_ratio = ratio;
             if (settle_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(settle_ms));
-            json ref;
+            json_t ref;
             int rrc = c.device_call(GGCMD_SEARCH_REFINE, c.params, &ref);
-            json r;
+            json_t r;
             r["triggered"] = true;
-            r["waited_ms"] = (double)(now_ms() - t_start);
+            r["waited_ms"] = static_cast<double>(now_ms() - t_start);
             r["polls"] = polls;
             r["ratio"] = ratio;
             r["max_delta"] = maxd;
@@ -634,7 +665,7 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
             } else {
                 /* 视觉触发成功但 refine 失败（常见：还没搜过）——
                  * 分开报，不要让调用方以为是"画面没变" */
-                r["refine_error"] = c.last_error();
+                r["refine_error"] = c.last_error_();
             }
             return c.ok(r);
         } else if (ratio > max_ratio) {
@@ -642,10 +673,10 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
         }
 
         if (now_ms() >= t_deadline) {
-            json r;
+            json_t r;
             r["triggered"] = false;
             r["timeout"] = true;
-            r["waited_ms"] = (double)(now_ms() - t_start);
+            r["waited_ms"] = static_cast<double>(now_ms() - t_start);
             r["polls"] = polls;
             r["max_ratio"] = max_ratio;
             r["note"] = "画面在超时内没有超过阈值的变化；确认 ROI 框住了会变的那块，"
@@ -658,15 +689,16 @@ json tool_screen_watch_refine(Session::CallCtx& c, const json& a) {
         if (sleep_for > 0) std::this_thread::sleep_for(std::chrono::milliseconds(sleep_for));
     }
 }
-json tool_search_range(Session::CallCtx& c, const json& a) {
+json_t tool_search_range(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("min") || !a.contains("max"))
         return c.fail(GGERR_BAD_REQUEST, "min and max required");
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     c.params["min"] = a["min"];
     c.params["max"] = a["max"];
-    if (!c.put_module(a.value("module", json())))
+    if (!c.put_module(a.value("module", json_t())))
         return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
-    if (!c.put_region(a.value("region", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid region");
+    if (!c.put_region(a.value("region", json_t())))
+        return c.fail(GGERR_BAD_REQUEST, "invalid region");
     /* aligned（可选）：只扫自然对齐位置。agentd 默认 1，这里只在显式给出时转发。
      * 曾经漏了这一行：schema 声明、agentd 也实现了，但 PC 侧从不传 —— aligned=false
      * 静默失效，查 packed 结构会得到一堆非对齐巧合命中且毫无迹象。
@@ -679,55 +711,58 @@ json tool_search_range(Session::CallCtx& c, const json& a) {
     }
     return c.send(GGCMD_SEARCH_RANGE);
 }
-json tool_result_count(Session::CallCtx& c, const json& a) {
+json_t tool_result_count(session_t::call_ctx_t &c, const json_t &a) {
     /* summary 只在明确要时才下发：设备端要为此读一遍全量候选（3 万条约 20ms）。 */
     if (a.contains("summary")) c.params["summary"] = a["summary"];
     return c.send(GGCMD_RESULT_COUNT);
 }
-json tool_get_results(Session::CallCtx& c, const json& a) {
+json_t tool_get_results(session_t::call_ctx_t &c, const json_t &a) {
     c.params["offset"] = a.value("offset", 0);
     c.params["limit"] = a.value("limit", 100);
     /* type 由 agentd 按结果集自身类型（exact_vt/fuzzy_vt）决定，不再传递，
        避免调用方 type 误导读值字节数（2026-08-18 CF 实测修复） */
     return c.send(GGCMD_GET_RESULTS);
 }
-json tool_clear_results(Session::CallCtx& c, const json&) { return c.send(GGCMD_CLEAR_RESULTS); }
+json_t tool_clear_results(session_t::call_ctx_t &c, const json_t &) {
+    return c.send(GGCMD_CLEAR_RESULTS);
+}
 
 // 结果集持久化：name 设备端校验（路径穿越防御在 agentd，这里只挡空值）
-json tool_results_save(Session::CallCtx& c, const json& a) {
+json_t tool_results_save(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
     c.params["name"] = a["name"];
     return c.send(GGCMD_RESULTS_SAVE);
 }
-json tool_results_load(Session::CallCtx& c, const json& a) {
+json_t tool_results_load(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
     c.params["name"] = a["name"];
     return c.send(GGCMD_RESULTS_LOAD);
 }
 // 手动刷新（重置 refine 基线）：只读操作，无参数
-json tool_results_refresh(Session::CallCtx& c, const json&) { return c.send(GGCMD_RESULTS_REFRESH); }
+json_t tool_results_refresh(session_t::call_ctx_t &c, const json_t &) {
+    return c.send(GGCMD_RESULTS_REFRESH);
+}
 
 // ---- 内存区域快照（CE "Memory dump" 对应物）----
 // 与结果集 save/load 一样落盘在设备端：大区域走 wire 回 PC 按 USB 带宽要几十秒。
 // dump 只读不写内存，restore 是写操作（表里 write_op=true，safe_mode 双保险拒绝）。
-json tool_region_dump(Session::CallCtx& c, const json& a) {
+json_t tool_region_dump(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
-    if (!a.contains("addr"))
-        return c.fail(GGERR_BAD_REQUEST, "addr required");
+    if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or hex string");
     // len 双端校验：这里先挡明显异常，agentd 用同一上限再挡一遍（wire 直连脚本绕过时兜底）
-    if (!a.contains("len") || !a["len"].is_number() ||
-        a["len"].get<double>() < 1 || a["len"].get<double>() > (64.0 * 1024 * 1024))
+    if (!a.contains("len") || !a["len"].is_number() || a["len"].get<double>() < 1 ||
+        a["len"].get<double>() > (64.0 * 1024 * 1024))
         return c.fail(GGERR_BAD_REQUEST, "len must be 1..67108864 bytes");
     c.params["name"] = a["name"];
     c.params["len"] = a["len"];
     return c.send(GGCMD_REGION_DUMP);
 }
-json tool_region_restore(Session::CallCtx& c, const json& a) {
+json_t tool_region_restore(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
     // addr 可选：缺省写回 dump 时的原址；给了就由 agentd 解析（j_addr_u64 兼容数字/字符串）
@@ -738,11 +773,11 @@ json tool_region_restore(Session::CallCtx& c, const json& a) {
     c.params["name"] = a["name"];
     return c.send(GGCMD_REGION_RESTORE);
 }
-json tool_dump_list(Session::CallCtx& c, const json&) { return c.send(GGCMD_DUMP_LIST); }
+json_t tool_dump_list(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_DUMP_LIST); }
 
 // 区域差异比较：只读。不给 other 时对比 dump 与目标进程当前内存
 // （离线分析两个备份则不需要 attach —— agentd 侧按 other 是否存在分流）。
-json tool_region_diff(Session::CallCtx& c, const json& a) {
+json_t tool_region_diff(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
     c.params["name"] = a["name"];
@@ -766,17 +801,18 @@ json tool_region_diff(Session::CallCtx& c, const json& a) {
 }
 
 // ---- 内存读/写 ----
-json tool_read(Session::CallCtx& c, const json& a) {
+json_t tool_read(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     uint64_t addr = 0;
     if (!parse_addr(a["addr"], &addr))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     c.params["addr"] = addr_to_wire(addr);
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
-    if (json g = force_guard(c, a); !g.is_null()) return g;
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (json_t g = force_guard(c, a); !g.is_null()) return g;
     return c.send(GGCMD_READ);
 }
-json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes / memko_hex_dump
+json_t tool_read_bytes(session_t::call_ctx_t &c,
+                       const json_t &a) { // memko_read_bytes / memko_hex_dump
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     // 落盘模式（save_to）：server 自动分段循环读（agentd 单段上限 65536），原始二进制
     // 写本地文件，只返回元信息，不占对话带宽。三条硬约束：
@@ -784,8 +820,7 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
     //   2. len 与 addr 必须显式校验，解析失败不许静默变默认值；
     //   3. 分段失败补 0 保长度对齐，但必须带 complete=false 与缺失区间。
     if (a.contains("save_to")) {
-        if (!a["save_to"].is_string())
-            return c.fail(GGERR_BAD_REQUEST, "save_to must be a string");
+        if (!a["save_to"].is_string()) return c.fail(GGERR_BAD_REQUEST, "save_to must be a string");
 
         std::string path;
         if (!resolve_save_path(a["save_to"].get<std::string>(), c.cfg().export_dir, &path))
@@ -795,12 +830,12 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
         // ---- len ----
         long long len = 64;
         if (a.contains("len")) {
-            const json& lj = a["len"];
+            const json_t &lj = a["len"];
             if (lj.is_number_integer()) {
                 len = lj.get<long long>();
             } else if (lj.is_string()) {
                 const std::string ls = lj.get<std::string>();
-                char* end = nullptr;
+                char *end = nullptr;
                 errno = 0;
                 long long v = strtoll(ls.c_str(), &end, 0);
                 len = (end == ls.c_str() || *end != '\0' || errno == ERANGE) ? -1 : v;
@@ -816,7 +851,7 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
         uint64_t addr = 0;
         if (a["addr"].is_string()) {
             const std::string as = a["addr"].get<std::string>();
-            char* end = nullptr;
+            char *end = nullptr;
             errno = 0;
             addr = strtoull(as.c_str(), &end, 0);
             if (end == as.c_str() || *end != '\0' || errno == ERANGE)
@@ -833,12 +868,12 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
         if (addr > UINT64_MAX - static_cast<uint64_t>(len))
             return c.fail(GGERR_BAD_REQUEST, "addr + len overflows the address space");
 
-        if (json g = force_guard(c, a); !g.is_null()) return g;
+        if (json_t g = force_guard(c, a); !g.is_null()) return g;
 
         // 先写 .part，全部段成功才改名 —— 避免中途失败把同名旧文件截断成半截数据。
         ensure_parent_dirs(path);
         const std::string tmp_path = path + ".part";
-        FILE* f = fopen(tmp_path.c_str(), "wb");
+        FILE *f = fopen(tmp_path.c_str(), "wb");
         if (!f) return c.fail(GGERR_BAD_REQUEST, "cannot open save_to: " + tmp_path);
 
         /* 每段 256KB：等于 agentd 的 GG_SEARCH_CHUNK，也是驱动单次读上限
@@ -848,35 +883,36 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
         unsigned long long file_len = 0, read_ok = 0;
         int segs = 0;
         int first_err = 0;
-        json missing = json::array();
+        json_t missing = json_t::array();
 
         for (long long done = 0; done < len; done += SEG) {
             long long chunk = (len - done < SEG) ? (len - done) : SEG;
             char addr_buf[32];
             snprintf(addr_buf, sizeof(addr_buf), "0x%llx",
-                     (unsigned long long)(addr + (uint64_t)done));
-            json params;
+                     static_cast<unsigned long long>(addr + static_cast<uint64_t>(done)));
+            json_t params;
             params["addr"] = addr_buf;
             params["len"] = chunk;
-            json out;
+            json_t out;
             int rc = c.device_call(GGCMD_READ_BYTES, params, &out);
             std::string hex;
             if (rc == 0 && out.contains("hex") && out["hex"].is_string())
                 hex = out["hex"].get<std::string>();
             size_t n = hex.size() / 2;
-            if (n > (size_t)chunk) n = (size_t)chunk;   // 防御远端返回超长
-            if (n < (size_t)chunk) {
+            if (n > static_cast<size_t>(chunk)) n = static_cast<size_t>(chunk); // 防御远端返回超长
+            if (n < static_cast<size_t>(chunk)) {
                 if (!first_err && rc != 0) first_err = rc;
-                missing.push_back({{"offset", (unsigned long long)done},
-                                   {"len", (long long)((size_t)chunk - n)}});
+                missing.push_back(
+                    {{"offset", static_cast<unsigned long long>(done)},
+                     {"len", static_cast<long long>(static_cast<size_t>(chunk) - n)}});
             }
             for (size_t i = 0; i < n; i++) {
                 unsigned int b;
                 if (sscanf(hex.c_str() + i * 2, "%2x", &b) != 1) b = 0;
-                fputc((int)b, f);
+                fputc(static_cast<int>(b), f);
             }
-            for (size_t i = n; i < (size_t)chunk; i++) fputc(0, f);   // 缺失段补 0
-            file_len += (unsigned long long)chunk;
+            for (size_t i = n; i < static_cast<size_t>(chunk); i++) fputc(0, f); // 缺失段补 0
+            file_len += static_cast<unsigned long long>(chunk);
             read_ok += n;
             segs++;
         }
@@ -898,21 +934,23 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
                 bool had_old = (std::rename(path.c_str(), bak_path.c_str()) == 0);
                 if (had_old) {
                     promoted = (std::rename(tmp_path.c_str(), path.c_str()) == 0);
-                    if (promoted) std::remove(bak_path.c_str());
-                    else std::rename(bak_path.c_str(), path.c_str());   // 回滚旧文件
+                    if (promoted)
+                        std::remove(bak_path.c_str());
+                    else
+                        std::rename(bak_path.c_str(), path.c_str()); // 回滚旧文件
                 }
             }
             if (!promoted) write_ok = false;
         }
 
-        json r{{"saved", promoted ? path : tmp_path},
-               {"size", file_len},
-               {"read_ok", read_ok},
-               {"segments", segs},
-               {"complete", missing.empty() && write_ok}};
+        json_t r{{"saved", promoted ? path : tmp_path},
+                 {"size", file_len},
+                 {"read_ok", read_ok},
+                 {"segments", segs},
+                 {"complete", missing.empty() && write_ok}};
         if (!missing.empty()) {
             r["missing"] = missing;
-            r["missing_bytes"] = (unsigned long long)(file_len - read_ok);
+            r["missing_bytes"] = static_cast<unsigned long long>(file_len - read_ok);
             if (first_err) r["first_error"] = first_err;
             r["warning"] = "partial read: failed ranges were zero-filled; data is NOT complete";
         }
@@ -928,29 +966,31 @@ json tool_read_bytes(Session::CallCtx& c, const json& a) {   // memko_read_bytes
     if (!parse_addr(a["addr"], &addr))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     long long len = 64;
-    if (!parse_len(a.contains("len") ? a["len"] : json(), 64, 65536, &len))
+    if (!parse_len(a.contains("len") ? a["len"] : json_t(), 64, 65536, &len))
         return c.fail(GGERR_BAD_REQUEST, "len must be an integer in 1..65536");
     c.params["addr"] = addr_to_wire(addr);
     c.params["len"] = len;
-    if (json g = force_guard(c, a); !g.is_null()) return g;
+    if (json_t g = force_guard(c, a); !g.is_null()) return g;
     return c.send(GGCMD_READ_BYTES);
 }
-json tool_view_memory(Session::CallCtx& c, const json& a) {
+json_t tool_view_memory(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     long long rng = 8;
     if (a.contains("range")) {
-        const json& rj = a["range"];
-        if (rj.is_number()) rng = rj.get<long long>();
-        else if (rj.is_string()) rng = strtoll(rj.get<std::string>().c_str(), nullptr, 0);
+        const json_t &rj = a["range"];
+        if (rj.is_number())
+            rng = rj.get<long long>();
+        else if (rj.is_string())
+            rng = strtoll(rj.get<std::string>().c_str(), nullptr, 0);
     }
     c.params["range"] = rng;
     if (a.contains("element_type")) c.params["element_type"] = a["element_type"];
-    if (json g = force_guard(c, a); !g.is_null()) return g;
+    if (json_t g = force_guard(c, a); !g.is_null()) return g;
     return c.send(GGCMD_VIEW_MEMORY);
 }
-json tool_write(Session::CallCtx& c, const json& a) {
+json_t tool_write(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr") || !a.contains("value"))
         return c.fail(GGERR_BAD_REQUEST, "addr and value required");
     uint64_t addr = 0;
@@ -958,17 +998,19 @@ json tool_write(Session::CallCtx& c, const json& a) {
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     c.params["addr"] = addr_to_wire(addr);
     c.params["value"] = a["value"];
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     return c.send(GGCMD_WRITE);
 }
-json tool_set_results(Session::CallCtx& c, const json& a) {
+json_t tool_set_results(session_t::call_ctx_t &c, const json_t &a) {
     /* all=true：整个结果集改成同一值，设备端遍历（10000 条不必过线）。
      * 这条路径**不填 type**：norm_type(空) 默认是 dword，会把 qword 结果集写成半个值；
      * 缺省交给设备端按结果集自身类型处理。 */
     bool all = false;
     if (a.contains("all")) {
-        if (a["all"].is_boolean()) all = a["all"].get<bool>();
-        else if (a["all"].is_number()) all = a["all"].get<double>() != 0;
+        if (a["all"].is_boolean())
+            all = a["all"].get<bool>();
+        else if (a["all"].is_number())
+            all = a["all"].get<double>() != 0;
     }
     if (all) {
         if (!a.contains("value")) return c.fail(GGERR_BAD_REQUEST, "value required when all=true");
@@ -998,21 +1040,21 @@ json tool_set_results(Session::CallCtx& c, const json& a) {
         return c.fail(GGERR_BAD_REQUEST, "invalid type");
     return c.send(GGCMD_SET_RESULTS);
 }
-json tool_freeze(Session::CallCtx& c, const json& a) {
+json_t tool_freeze(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr") || !a.contains("value"))
         return c.fail(GGERR_BAD_REQUEST, "addr and value required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     c.params["value"] = a["value"];
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     return c.send(GGCMD_FREEZE);
 }
-json tool_unfreeze(Session::CallCtx& c, const json& a) {
+json_t tool_unfreeze(session_t::call_ctx_t &c, const json_t &a) {
     if (a.contains("addr") && !put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     return c.send(GGCMD_UNFREEZE);
 }
-json tool_freeze_results(Session::CallCtx& c, const json& a) {
+json_t tool_freeze_results(session_t::call_ctx_t &c, const json_t &a) {
     /* value 省略 = 锁住每条当前值（设备端读回再冻），不在这里补默认值。 */
     if (a.contains("value")) c.params["value"] = a["value"];
     if (a.contains("type") && !c.put_type(a["type"]))
@@ -1031,13 +1073,13 @@ json tool_freeze_results(Session::CallCtx& c, const json& a) {
     return c.send(GGCMD_FREEZE_RESULTS);
 }
 // 冻结表持久化：load 填表后循环线程立即开始写目标内存 → write_op=true（safe_mode 拒）
-json tool_freeze_save(Session::CallCtx& c, const json& a) {
+json_t tool_freeze_save(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
     c.params["name"] = a["name"];
     return c.send(GGCMD_FREEZE_SAVE);
 }
-json tool_freeze_load(Session::CallCtx& c, const json& a) {
+json_t tool_freeze_load(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name") || !a["name"].is_string() || a["name"].get<std::string>().empty())
         return c.fail(GGERR_BAD_REQUEST, "name required");
     c.params["name"] = a["name"];
@@ -1045,87 +1087,89 @@ json tool_freeze_load(Session::CallCtx& c, const json& a) {
 }
 
 // ---- 模块/符号 ----
-json tool_module_base(Session::CallCtx& c, const json& a) {
+json_t tool_module_base(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("name")) return c.fail(GGERR_BAD_REQUEST, "name required");
     c.params["name"] = a["name"];
     return c.send(GGCMD_MODULE_BASE);
 }
-json tool_calc_offset(Session::CallCtx& c, const json& a) {
+json_t tool_calc_offset(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     if (a.contains("module")) c.params["module"] = a["module"];
     return c.send(GGCMD_CALC_OFFSET);
 }
-json tool_aob_resolve(Session::CallCtx& c, const json& a) {
-    if (!a.contains("pattern"))
-        return c.fail(GGERR_BAD_REQUEST, "pattern required");
+json_t tool_aob_resolve(session_t::call_ctx_t &c, const json_t &a) {
+    if (!a.contains("pattern")) return c.fail(GGERR_BAD_REQUEST, "pattern required");
     c.params["pattern"] = a["pattern"];
     if (a.contains("back")) c.params["back"] = a["back"];
     if (a.contains("count")) c.params["count"] = a["count"];
     if (a.contains("deref")) c.params["deref"] = a["deref"];
     return c.send(GGCMD_AOB_RESOLVE);
 }
-json tool_pointer_scan(Session::CallCtx& c, const json& a) {
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+json_t tool_pointer_scan(session_t::call_ctx_t &c, const json_t &a) {
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     c.params["cap"] = a.value("cap", 5000);
     /* addr：单目标模式（不传则扫当前结果集的每个地址） */
     if (a.contains("addr")) {
         if (!put_addr_param(a, c.params))
-            return c.fail(GGERR_BAD_REQUEST,
-                          "addr must be a non-negative integer or hex string");
+            return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or hex string");
     }
     /* lookback / aligned 只在显式给出时才下发，保持与旧版 agentd 的兼容
      * （旧 agentd 不认识这两个键也无害，它会忽略）。 */
     if (a.contains("lookback")) {
-        const json& jl = a["lookback"];
+        const json_t &jl = a["lookback"];
         if (!jl.is_number() || jl.get<double>() < 0)
             return c.fail(GGERR_BAD_REQUEST, "lookback must be a non-negative number");
         c.params["lookback"] = jl;
     }
     if (a.contains("aligned")) {
-        const json& ja = a["aligned"];
+        const json_t &ja = a["aligned"];
         int flag;
-        if (ja.is_boolean()) flag = ja.get<bool>() ? 1 : 0;
-        else if (ja.is_number()) flag = ja.get<double>() != 0 ? 1 : 0;
-        else return c.fail(GGERR_BAD_REQUEST, "aligned must be boolean");
+        if (ja.is_boolean())
+            flag = ja.get<bool>() ? 1 : 0;
+        else if (ja.is_number())
+            flag = ja.get<double>() != 0 ? 1 : 0;
+        else
+            return c.fail(GGERR_BAD_REQUEST, "aligned must be boolean");
         c.params["aligned"] = flag;
     }
     return c.send(GGCMD_POINTER_SCAN);
 }
-json tool_pointer_chain(Session::CallCtx& c, const json& a) {
+json_t tool_pointer_chain(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
     long long md = 8;
     if (a.contains("max_depth")) {
-        const json& mj = a["max_depth"];
-        if (mj.is_number()) md = mj.get<long long>();
-        else if (mj.is_string()) md = strtoll(mj.get<std::string>().c_str(), nullptr, 0);
+        const json_t &mj = a["max_depth"];
+        if (mj.is_number())
+            md = mj.get<long long>();
+        else if (mj.is_string())
+            md = strtoll(mj.get<std::string>().c_str(), nullptr, 0);
     }
     c.params["max_depth"] = md;
     return c.send(GGCMD_POINTER_CHAIN);
 }
-json tool_pointer_path(Session::CallCtx& c, const json& a) {
+json_t tool_pointer_path(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or hex string");
-    if (!c.put_type(a.value("type", json()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
+    if (!c.put_type(a.value("type", json_t()))) return c.fail(GGERR_BAD_REQUEST, "invalid type");
     if (a.contains("depth")) {
-        const json& jd = a["depth"];
+        const json_t &jd = a["depth"];
         if (!jd.is_number_integer() || jd.get<long long>() < 1 || jd.get<long long>() > 6)
             return c.fail(GGERR_BAD_REQUEST, "depth must be an integer 1..6");
         c.params["depth"] = jd;
     }
     if (a.contains("lookback")) {
-        const json& jl = a["lookback"];
+        const json_t &jl = a["lookback"];
         if (!jl.is_number() || jl.get<double>() < 0 || jl.get<double>() > 0x10000)
-            return c.fail(GGERR_BAD_REQUEST,
-                          "lookback must be 0..0x10000 (default 0x1000)");
+            return c.fail(GGERR_BAD_REQUEST, "lookback must be 0..0x10000 (default 0x1000)");
         c.params["lookback"] = jl;
     }
     if (a.contains("cap")) {
-        const json& jc = a["cap"];
+        const json_t &jc = a["cap"];
         if (!jc.is_number_integer() || jc.get<long long>() < 1 || jc.get<long long>() > 2000)
             return c.fail(GGERR_BAD_REQUEST, "cap must be an integer 1..2000");
         c.params["cap"] = jc;
@@ -1133,75 +1177,74 @@ json tool_pointer_path(Session::CallCtx& c, const json& a) {
     /* module 只是过滤锚点段（strstr 匹配），不校验存在性 —— 存在性由 agentd
      * 判，那里能拿到真实 maps，能给出"哪些模块在映射里"的准确错误。 */
     if (a.contains("module")) {
-        const json& jm = a["module"];
+        const json_t &jm = a["module"];
         if (!jm.is_string() || jm.get<std::string>().empty())
             return c.fail(GGERR_BAD_REQUEST, "module must be a non-empty string");
         c.params["module"] = jm;
     }
     return c.send(GGCMD_POINTER_PATH);
 }
-json tool_resolve_symbol(Session::CallCtx& c, const json& a) {
+json_t tool_resolve_symbol(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
-    json out;
+    json_t out;
     int rc = c.device_call(GGCMD_RESOLVE_SYMBOL, c.params, &out);
-    if (rc != 0) return c.fail(rc, c.last_error());
+    if (rc != 0) return c.fail(rc, c.last_error_());
     return c.ok(out);
 }
 
 // ---- 进程控制 ----
-json tool_pause(Session::CallCtx& c, const json&) { return c.send(GGCMD_PAUSE); }
-json tool_resume(Session::CallCtx& c, const json&) { return c.send(GGCMD_RESUME); }
+json_t tool_pause(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_PAUSE); }
+json_t tool_resume(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_RESUME); }
 
 // ---- MEMKO-TOUCH 内核虚拟触摸 ----
-json tool_ghost_tap(Session::CallCtx& c, const json& a) {
-    if (!a.contains("x") || !a.contains("y"))
-        return c.fail(GGERR_BAD_REQUEST, "x,y required");
+json_t tool_ghost_tap(session_t::call_ctx_t &c, const json_t &a) {
+    if (!a.contains("x") || !a.contains("y")) return c.fail(GGERR_BAD_REQUEST, "x,y required");
     c.params["x"] = a["x"];
     c.params["y"] = a["y"];
     if (a.contains("hold_ms")) c.params["hold_ms"] = a["hold_ms"];
     return c.send(GGCMD_GHOST_TAP);
 }
-json tool_ghost_swipe(Session::CallCtx& c, const json& a) {
-    if (!a.contains("x1") || !a.contains("y1") ||
-        !a.contains("x2") || !a.contains("y2"))
+json_t tool_ghost_swipe(session_t::call_ctx_t &c, const json_t &a) {
+    if (!a.contains("x1") || !a.contains("y1") || !a.contains("x2") || !a.contains("y2"))
         return c.fail(GGERR_BAD_REQUEST, "x1,y1,x2,y2 required");
-    c.params["x1"] = a["x1"]; c.params["y1"] = a["y1"];
-    c.params["x2"] = a["x2"]; c.params["y2"] = a["y2"];
+    c.params["x1"] = a["x1"];
+    c.params["y1"] = a["y1"];
+    c.params["x2"] = a["x2"];
+    c.params["y2"] = a["y2"];
     if (a.contains("ms")) c.params["ms"] = a["ms"];
     return c.send(GGCMD_GHOST_SWIPE);
 }
 
 // ---- 状态/内核 ----
-json tool_self_test(Session::CallCtx& c, const json&) { return c.send(GGCMD_SELF_TEST); }
+json_t tool_self_test(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_SELF_TEST); }
 /* 内核状态（可选 op="reconnect"）。reconnect = 驱动热重连：KO 重载/回滚后不重启
  * agentd 恢复通道。失败由 agentd 回明确错误码，PC 侧只透传。
  * 不传 op 时 params 保持空对象，负载与旧版逐字节一致。 */
-json tool_kernel_status(Session::CallCtx& c, const json& a) {
+json_t tool_kernel_status(session_t::call_ctx_t &c, const json_t &a) {
     if (a.contains("op") && !a["op"].is_null()) {
         const std::string op = a["op"].is_string() ? a["op"].get<std::string>() : std::string();
-        if (op != "reconnect")
-            return c.fail(GGERR_BAD_REQUEST, "op 目前只支持 reconnect");
+        if (op != "reconnect") return c.fail(GGERR_BAD_REQUEST, "op 目前只支持 reconnect");
         c.params["op"] = op;
     }
     return c.send(GGCMD_KERNEL_STATUS);
 }
-json tool_status(Session::CallCtx& c, const json&) {
-    return c.ok(c.s->local_status());
-}
-json tool_shell(Session::CallCtx& c, const json& a) {
+json_t tool_status(session_t::call_ctx_t &c, const json_t &) { return c.ok(c.s->local_status()); }
+json_t tool_shell(session_t::call_ctx_t &c, const json_t &a) {
     if (!c.cfg().shell_enabled)
         return c.fail(GGERR_SHELL_DISABLED, "shell disabled (set shell_enabled=true in config)");
     if (!a.contains("cmd")) return c.fail(GGERR_BAD_REQUEST, "cmd required");
     c.params["cmd"] = a["cmd"];
     return c.send(GGCMD_SHELL);
 }
-json tool_device_info(Session::CallCtx& c, const json&) { return c.send(GGCMD_DEVICE_INFO); }
+json_t tool_device_info(session_t::call_ctx_t &c, const json_t &) {
+    return c.send(GGCMD_DEVICE_INFO);
+}
 
 /* 解除内核模块隐身：让 rmmod 重新可用，换驱动版本不必重启设备。
  * 只解除隐身，不卸载 —— 卸载要先停 agentd 再手工 rmmod。 */
-json tool_module_unhide(Session::CallCtx& c, const json& a) {
+json_t tool_module_unhide(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("module"))
         return c.fail(GGERR_BAD_REQUEST, "module required (\"mem\" or \"brk\")");
     c.params["module"] = a["module"];
@@ -1222,26 +1265,26 @@ json tool_module_unhide(Session::CallCtx& c, const json& a) {
 // 只覆盖"看"和"定位"类操作（attach / 搜索 / 选中 / 读取 / 导出），不含 write / freeze
 // —— 改内存走 memko_write 那条有 safe_mode 和审计的路径，不在这里开第二条。
 
-json tool_context(Session::CallCtx& c, const json&) {
-    json out = json::object();
-    json face;
+json_t tool_context(session_t::call_ctx_t &c, const json_t &) {
+    json_t out = json_t::object();
+    json_t face;
     if (!ctx::load(&face)) {
-        out["ui"] = json{{"running", false},
-                         {"hint", "没读到 build/gg-shared/context.json —— memko-ui 没启动过，"
-                                  "或者两个进程的 GG_SHARED_DIR / 工作目录不一致"}};
+        out["ui"] = json_t{{"running", false},
+                           {"hint", "没读到 build/gg-shared/context.json —— memko-ui 没启动过，"
+                                    "或者两个进程的 GG_SHARED_DIR / 工作目录不一致"}};
     } else {
         const bool alive = ctx::ui_alive(face);
-        const long long age = ctx::now_secs() - face.value("ts", (long long)0);
-        out["ui"] = json{{"running", alive}, {"stale_secs", age}};
+        const long long age = ctx::now_secs() - face.value("ts", static_cast<long long>(0));
+        out["ui"] = json_t{{"running", alive}, {"stale_secs", age}};
         // 死了的上下文仍有价值（能看到人最后在搜什么），所以状态字段照给，
         // 只是显式标出它是旧的 —— 别让 AI 把十分钟前的选中行当成当前值。
-        out["ui"]["target"]      = face.value("target", json::object());
-        out["ui"]["search"]      = face.value("search", json::object());
-        out["ui"]["selected"]    = face.value("selected", json::object());
-        out["ui"]["results"]     = face.value("results", json::object());
+        out["ui"]["target"] = face.value("target", json_t::object());
+        out["ui"]["search"] = face.value("search", json_t::object());
+        out["ui"]["selected"] = face.value("selected", json_t::object());
+        out["ui"]["results"] = face.value("results", json_t::object());
         out["ui"]["last_action"] = face.value("last_action", "");
-        out["ui"]["log_tail"]    = face.value("log_tail", json::array());
-        out["ui"]["window"]      = face.value("window", json::object());
+        out["ui"]["log_tail"] = face.value("log_tail", json_t::array());
+        out["ui"]["window"] = face.value("window", json_t::object());
         if (!alive)
             out["ui"]["hint"] = "上下文超过 3 秒没更新，memko-ui 可能已关闭；"
                                 "下面的 search/selected 只是它最后的状态";
@@ -1249,18 +1292,21 @@ json tool_context(Session::CallCtx& c, const json&) {
 
     // 设备侧实时快照：文件里的 total 是 UI 上次刷新时的数字，可能已经变了
     // （比如 AI 刚搜过）。给一份当下的，AI 才不会拿旧数字推理。
-    json live;
-    if (c.device_call(GGCMD_RESULT_COUNT, json::object(), &live) == 0)
-        out["device"] = live;
+    json_t live;
+    if (c.device_call(GGCMD_RESULT_COUNT, json_t::object(), &live) == 0) out["device"] = live;
     return c.ok(out);
 }
 
-json tool_ui_command(Session::CallCtx& c, const json& a) {
+json_t tool_ui_command(session_t::call_ctx_t &c, const json_t &a) {
     const std::string op = a.value("op", "");
-    static const char* kOps[] = {"attach", "search", "search_range", "fuzzy_init",
-                                 "refine", "select", "read", "export", "refresh"};
+    static const char *OPS[] = {"attach", "search", "search_range", "fuzzy_init", "refine",
+                                "select", "read",   "export",       "refresh"};
     bool known = false;
-    for (const char* k : kOps) if (op == k) { known = true; break; }
+    for (const char *k : OPS)
+        if (op == k) {
+            known = true;
+            break;
+        }
     if (!known)
         return c.fail(GGERR_BAD_REQUEST,
                       "op 必须是 attach / search / search_range / fuzzy_init / refine / "
@@ -1268,46 +1314,47 @@ json tool_ui_command(Session::CallCtx& c, const json& a) {
 
     // 先确认对端活着。UI 没开时把命令写进去等于埋雷：用户下次开 UI 会执行
     // 一条几十分钟前的 attach。
-    json face;
+    json_t face;
     if (!ctx::load(&face) || !ctx::ui_alive(face))
-        return c.fail(GGERR_BUSY,
-                      "memko-ui 没在运行（context.json 缺失或超过 3 秒未更新）——"
-                      "先启动 build\\pc\\memko-ui.exe 再下发指令");
+        return c.fail(GGERR_BUSY, "memko-ui 没在运行（context.json 缺失或超过 3 秒未更新）——"
+                                  "先启动 build\\pc\\memko-ui.exe 再下发指令");
 
     static unsigned seq = 0;
     char idbuf[64];
     // id 带 pid + 时间戳：UI 靠它去重（同一个 id 只执行一次），
     // 单用递增计数器在多进程/重启后会撞。
-    snprintf(idbuf, sizeof(idbuf), "%d-%lld-%u",
-             (int)GG_GETPID(), ctx::now_secs(), ++seq);
+    snprintf(idbuf, sizeof(idbuf), "%d-%lld-%u", static_cast<int>(GG_GETPID()), ctx::now_secs(),
+             ++seq);
 
-    json cmd;
-    cmd["id"]   = idbuf;
-    cmd["op"]   = op;
-    cmd["args"] = a.value("args", json::object());
-    cmd["ts"]   = ctx::now_secs();
+    json_t cmd;
+    cmd["id"] = idbuf;
+    cmd["op"] = op;
+    cmd["args"] = a.value("args", json_t::object());
+    cmd["ts"] = ctx::now_secs();
     if (!ctx::save_cmd(cmd))
         return c.fail(GGERR_INTERNAL, "写不了 build/gg-shared/cmd.json（目录不可写？）");
 
     // 等 UI 消费。UI 轮询 200ms，正常 1 秒内出结果；等满 5 秒就当它没处理
     // （比如 UI 卡在别的同步操作里），返回 queued 让调用方自己决定要不要重试。
-    json res;
+    json_t res;
     for (int i = 0; i < 100; ++i) {
         if (ctx::load_result(&res) && res.value("id", std::string()) == idbuf) {
-            json wrapped = json{{"op", op}, {"ok", res.value("ok", false)}};
+            json_t wrapped = json_t{{"op", op}, {"ok", res.value("ok", false)}};
             if (res.contains("data")) wrapped["data"] = res["data"];
-            if (res.contains("err"))  wrapped["err"]  = res["err"];
+            if (res.contains("err")) wrapped["err"] = res["err"];
             return c.ok(wrapped);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    return c.ok(json{{"op", op}, {"queued", true}, {"id", idbuf},
-                     {"hint", "UI 5 秒内没回执，指令仍留在队列里；"
-                              "可以用 memko_context 看它有没有执行"}});
+    return c.ok(json_t{{"op", op},
+                       {"queued", true},
+                       {"id", idbuf},
+                       {"hint", "UI 5 秒内没回执，指令仍留在队列里；"
+                                "可以用 memko_context 看它有没有执行"}});
 }
 
 // ---- 硬件断点 ----
-json tool_watch_set(Session::CallCtx& c, const json& a) {
+json_t tool_watch_set(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     c.params["op"] = "set";
     if (!put_addr_param(a, c.params))
@@ -1316,16 +1363,16 @@ json tool_watch_set(Session::CallCtx& c, const json& a) {
     if (a.contains("len")) c.params["len"] = a["len"];
     return c.send(GGCMD_WATCH);
 }
-json tool_watch_poll(Session::CallCtx& c, const json&) {
+json_t tool_watch_poll(session_t::call_ctx_t &c, const json_t &) {
     c.params["op"] = "poll";
     return c.send(GGCMD_WATCH);
 }
-json tool_watch_inject(Session::CallCtx& c, const json& a) {
+json_t tool_watch_inject(session_t::call_ctx_t &c, const json_t &a) {
     /* 调试: 手动构造命中, 走模块解析+回溯+预反汇编管道 */
     c.params["op"] = "inject";
     /* pc/fp/sp/lr 同样规范化：schema 写的是 string，客户端传数字时若原样透传，
      * JSON double 会丢掉 >2^53 的精度，且 agentd 侧要额外兜一次。 */
-    for (const char* k : {"pc", "fp", "sp", "lr"}) {
+    for (const char *k : {"pc", "fp", "sp", "lr"}) {
         if (!a.contains(k)) continue;
         uint64_t v = 0;
         if (!parse_addr(a[k], &v))
@@ -1335,7 +1382,7 @@ json tool_watch_inject(Session::CallCtx& c, const json& a) {
     }
     return c.send(GGCMD_WATCH);
 }
-json tool_watch_clear(Session::CallCtx& c, const json& a) {
+json_t tool_watch_clear(session_t::call_ctx_t &c, const json_t &a) {
     c.params["op"] = "clear";
     /* 可选 addr：只清这一个断点；不给则全清。 */
     if (a.contains("addr")) {
@@ -1345,7 +1392,7 @@ json tool_watch_clear(Session::CallCtx& c, const json& a) {
     }
     return c.send(GGCMD_WATCH);
 }
-json tool_disassemble(Session::CallCtx& c, const json& a) {
+json_t tool_disassemble(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("addr")) return c.fail(GGERR_BAD_REQUEST, "addr required");
     if (!put_addr_param(a, c.params))
         return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or numeric string");
@@ -1354,130 +1401,130 @@ json tool_disassemble(Session::CallCtx& c, const json& a) {
 }
 
 // ---- AI 标注库（本地 JSON 持久化, 不经过 agentd） ----
-json tool_annotate_add(Session::CallCtx& c, const json& a) {
+json_t tool_annotate_add(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("tag")) return c.fail(GGERR_BAD_REQUEST, "tag required");
-    json saved = c.store().add(a);
+    json_t saved = c.store().add(a);
     if (saved.is_null()) return c.fail(GGERR_BAD_REQUEST, "add failed");
-    return c.ok(json{{"saved", saved}});
+    return c.ok(json_t{{"saved", saved}});
 }
-json tool_annotate_list(Session::CallCtx& c, const json& a) {
+json_t tool_annotate_list(session_t::call_ctx_t &c, const json_t &a) {
     std::string tag = a.value("tag", "");
     return c.ok(c.store().list(tag));
 }
-json tool_annotate_get(Session::CallCtx& c, const json& a) {
+json_t tool_annotate_get(session_t::call_ctx_t &c, const json_t &a) {
     std::string tag = a.value("tag", "");
-    json saved = c.store().get(tag);
+    json_t saved = c.store().get(tag);
     if (saved.is_null()) return c.fail(GGERR_NOT_FOUND, "annotation not found: " + tag);
     return c.ok(saved);
 }
-json tool_annotate_remove(Session::CallCtx& c, const json& a) {
+json_t tool_annotate_remove(session_t::call_ctx_t &c, const json_t &a) {
     std::string tag = a.value("tag", "");
     bool removed = c.store().remove(tag);
-    return c.ok(json{{"removed", removed}, {"tag", tag}});
+    return c.ok(json_t{{"removed", removed}, {"tag", tag}});
 }
-json tool_annotate_context(Session::CallCtx& c, const json& a) {
+json_t tool_annotate_context(session_t::call_ctx_t &c, const json_t &a) {
     std::string tag = a.value("tag", "");
-    return c.ok(json{{"context", c.store().context_text(tag)}});
+    return c.ok(json_t{{"context", c.store().context_text(tag)}});
 }
 
 // ---- 分发表（单一数据源；与 schema.cpp::build() 的工具清单交叉校验见
 //      tests/unit/check_dispatch_consistency.py）----
-const ToolEntry kTools[] = {
-    {"memko_list_processes",   tool_list_processes,   false},
-    {"memko_attach",           tool_attach,           false},
-    {"memko_detach",           tool_detach,           false},
-    {"memko_target_info",      tool_target_info,      false},
-    {"memko_module_list",      tool_module_list,      false},
+const tool_entry_t TOOLS[] = {
+    {"memko_list_processes", tool_list_processes, false},
+    {"memko_attach", tool_attach, false},
+    {"memko_detach", tool_detach, false},
+    {"memko_target_info", tool_target_info, false},
+    {"memko_module_list", tool_module_list, false},
 
-    {"memko_search",           tool_search,           false},
+    {"memko_search", tool_search, false},
     {"memko_search_unknown_init", tool_search_unknown_init, false},
-    {"memko_search_refine",    tool_search_refine,    false},
-    {"memko_search_undo",      tool_search_undo,      false},
-    {"memko_filter_results",   tool_filter_results,   false},
-    {"memko_screen_diff",      tool_screen_diff,      false},
+    {"memko_search_refine", tool_search_refine, false},
+    {"memko_search_undo", tool_search_undo, false},
+    {"memko_filter_results", tool_filter_results, false},
+    {"memko_screen_diff", tool_screen_diff, false},
     {"memko_screen_watch_refine", tool_screen_watch_refine, false},
-    {"memko_search_range",     tool_search_range,     false},
-    {"memko_result_count",     tool_result_count,     false},
-    {"memko_get_results",      tool_get_results,      false},
-    {"memko_clear_results",    tool_clear_results,    false},
-    {"memko_results_save",     tool_results_save,     false},
-    {"memko_results_load",     tool_results_load,     false},
-    {"memko_results_refresh",  tool_results_refresh,  false},
-    {"memko_region_dump",      tool_region_dump,      false},
-    {"memko_region_restore",   tool_region_restore,   true},
-    {"memko_dump_list",        tool_dump_list,        false},
-    {"memko_region_diff",      tool_region_diff,      false},
+    {"memko_search_range", tool_search_range, false},
+    {"memko_result_count", tool_result_count, false},
+    {"memko_get_results", tool_get_results, false},
+    {"memko_clear_results", tool_clear_results, false},
+    {"memko_results_save", tool_results_save, false},
+    {"memko_results_load", tool_results_load, false},
+    {"memko_results_refresh", tool_results_refresh, false},
+    {"memko_region_dump", tool_region_dump, false},
+    {"memko_region_restore", tool_region_restore, true},
+    {"memko_dump_list", tool_dump_list, false},
+    {"memko_region_diff", tool_region_diff, false},
 
-    {"memko_read",             tool_read,             false},
-    {"memko_read_bytes",       tool_read_bytes,       false},
-    {"memko_hex_dump",         tool_read_bytes,       false},
-    {"memko_view_memory",      tool_view_memory,      false},
-    {"memko_write",            tool_write,            true},
-    {"memko_set_results",      tool_set_results,      true},
-    {"memko_freeze",           tool_freeze,           true},
-    {"memko_unfreeze",         tool_unfreeze,         true},
-    {"memko_freeze_results",   tool_freeze_results,   true},
-    {"memko_freeze_save",      tool_freeze_save,      false},
-    {"memko_freeze_load",      tool_freeze_load,      true},
+    {"memko_read", tool_read, false},
+    {"memko_read_bytes", tool_read_bytes, false},
+    {"memko_hex_dump", tool_read_bytes, false},
+    {"memko_view_memory", tool_view_memory, false},
+    {"memko_write", tool_write, true},
+    {"memko_set_results", tool_set_results, true},
+    {"memko_freeze", tool_freeze, true},
+    {"memko_unfreeze", tool_unfreeze, true},
+    {"memko_freeze_results", tool_freeze_results, true},
+    {"memko_freeze_save", tool_freeze_save, false},
+    {"memko_freeze_load", tool_freeze_load, true},
 
-    {"memko_module_base",      tool_module_base,      false},
-    {"memko_calc_offset",      tool_calc_offset,      false},
-    {"memko_aob_resolve",      tool_aob_resolve,      false},
-    {"memko_pointer_scan",     tool_pointer_scan,     false},
-    {"memko_pointer_chain",    tool_pointer_chain,    false},
-    {"memko_pointer_path",     tool_pointer_path,     false},
-    {"memko_resolve_symbol",   tool_resolve_symbol,   false},
+    {"memko_module_base", tool_module_base, false},
+    {"memko_calc_offset", tool_calc_offset, false},
+    {"memko_aob_resolve", tool_aob_resolve, false},
+    {"memko_pointer_scan", tool_pointer_scan, false},
+    {"memko_pointer_chain", tool_pointer_chain, false},
+    {"memko_pointer_path", tool_pointer_path, false},
+    {"memko_resolve_symbol", tool_resolve_symbol, false},
 
-    {"memko_pause",            tool_pause,            true},
-    {"memko_resume",           tool_resume,           true},
+    {"memko_pause", tool_pause, true},
+    {"memko_resume", tool_resume, true},
 
-    {"memko_ghost_tap",        tool_ghost_tap,        true},
-    {"memko_ghost_swipe",      tool_ghost_swipe,      true},
+    {"memko_ghost_tap", tool_ghost_tap, true},
+    {"memko_ghost_swipe", tool_ghost_swipe, true},
 
-    {"memko_self_test",        tool_self_test,        false},
-    {"memko_kernel_status",    tool_kernel_status,    false},
-    {"memko_status",           tool_status,           false},
-    {"memko_shell",            tool_shell,            true},
-    {"memko_device_info",      tool_device_info,      false},
-    {"memko_module_unhide",    tool_module_unhide,    true},
+    {"memko_self_test", tool_self_test, false},
+    {"memko_kernel_status", tool_kernel_status, false},
+    {"memko_status", tool_status, false},
+    {"memko_shell", tool_shell, true},
+    {"memko_device_info", tool_device_info, false},
+    {"memko_module_unhide", tool_module_unhide, true},
 
-    {"memko_watch_set",        tool_watch_set,        true},
-    {"memko_watch_poll",       tool_watch_poll,       false},
-    {"memko_watch_inject",     tool_watch_inject,     false},
-    {"memko_watch_clear",      tool_watch_clear,      true},
-    {"memko_disassemble",      tool_disassemble,      false},
+    {"memko_watch_set", tool_watch_set, true},
+    {"memko_watch_poll", tool_watch_poll, false},
+    {"memko_watch_inject", tool_watch_inject, false},
+    {"memko_watch_clear", tool_watch_clear, true},
+    {"memko_disassemble", tool_disassemble, false},
 
-    {"memko_annotate_add",     tool_annotate_add,     false},
-    {"memko_annotate_list",    tool_annotate_list,    false},
-    {"memko_annotate_get",     tool_annotate_get,     false},
-    {"memko_annotate_remove",  tool_annotate_remove,  false},
+    {"memko_annotate_add", tool_annotate_add, false},
+    {"memko_annotate_list", tool_annotate_list, false},
+    {"memko_annotate_get", tool_annotate_get, false},
+    {"memko_annotate_remove", tool_annotate_remove, false},
     {"memko_annotate_context", tool_annotate_context, false},
 
     // UI 联动：和 memko-ui 共用一份工作上下文
-    {"memko_context",          tool_context,          false},
-    {"memko_ui_command",       tool_ui_command,       false},
+    {"memko_context", tool_context, false},
+    {"memko_ui_command", tool_ui_command, false},
 };
 
-}  // namespace
+} // namespace
 
-json Session::call_tool(const std::string& name, const json& args) {
+json_t session_t::call_tool(const std::string &name, const json_t &args) {
     /* HTTP 传输下 httplib 用线程池并发处理 POST /mcp，本函数会并发进入。
-     * AgentClient::mtx_ 只串行化单次 call，保护不到 client_.last_error/last_outcome 的
+     * agent_client_t::mtx_ 只串行化单次 call，保护不到 client_.last_error_/last_outcome_ 的
      * 跨调用读写，也挡不住 device_call 的 close()+重放掐断另一个线程正在用的连接。
      * 用会话级锁把整次工具调用串起来。设备端本来单连接串行，没有额外代价。
      * local_status() 假定调用方持有本锁，不要自己再加（std::mutex 非递归）。 */
     std::lock_guard<std::mutex> lk(mtx_);
-    for (const ToolEntry& t : kTools) {
+    for (const tool_entry_t &t : TOOLS) {
         if (name == t.name) {
             // 写操作在 safe_mode 下本地拒绝（双保险；表驱动 write_op 字段为单一数据源）
             if (t.write_op && cfg_.safe_mode) {
                 return fail(GGERR_SAFE_MODE, "safe mode: " + name + " denied (read-only session)");
             }
-            CallCtx c{this, json::object()};
+            call_ctx_t c{this, json_t::object()};
             return t.fn(c, args);
         }
     }
     return fail(GGERR_BAD_REQUEST, "unknown tool: " + name);
 }
 
-}  // namespace gg
+} // namespace gg

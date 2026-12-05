@@ -16,7 +16,10 @@ static inline int shell_split_argv(char *cmd, char **argv, int max_argv) {
         if (!*p) break;
         argv[argc++] = p;
         while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r') p++;
-        if (*p) { *p = 0; p++; }
+        if (*p) {
+            *p = 0;
+            p++;
+        }
     }
     argv[argc] = NULL;
     return argc;
@@ -27,7 +30,7 @@ static inline int shell_argv_allowed(const char *prog) {
     if (!prog || !*prog) return 0;
     const char *base = strrchr(prog, '/');
     base = base ? base + 1 : prog;
-    static const char *allowed[] = { "ps", "ls", "cat", "dumpsys", "getprop", "id" };
+    static const char *allowed[] = {"ps", "ls", "cat", "dumpsys", "getprop", "id"};
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
         if (strcmp(base, allowed[i]) == 0) return 1;
     }

@@ -26,8 +26,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define GG_SCREEN_MAX_PIXELS  8192   /* 回传灰度点数上限（hex 后 16KB，单帧 1MiB 内） */
-#define GG_SCREEN_TIMEOUT_MS  5000   /* screencap 正常 180ms，5s 只是兜底 */
+#define GG_SCREEN_MAX_PIXELS 8192 /* 回传灰度点数上限（hex 后 16KB，单帧 1MiB 内） */
+#define GG_SCREEN_TIMEOUT_MS 5000 /* screencap 正常 180ms，5s 只是兜底 */
 #define GG_SCREEN_BIN "/system/bin/screencap"
 
 /* 读满 n 字节。screencap 的输出是管道、不能 seek，所以整帧都必须顺序读完
@@ -40,7 +40,7 @@ static int screen_read_full(int fd, void *buf, size_t n, struct timespec deadlin
         long left_ms = (long)(deadline.tv_sec - now.tv_sec) * 1000L +
                        (deadline.tv_nsec - now.tv_nsec) / 1000000L;
         if (left_ms <= 0) return -1;
-        struct pollfd pfd = { fd, POLLIN, 0 };
+        struct pollfd pfd = {fd, POLLIN, 0};
         int pr = poll(&pfd, 1, (int)left_ms);
         if (pr <= 0) return -1;
         ssize_t r = read(fd, (char *)buf + got, n - got);
@@ -119,7 +119,8 @@ void h_screenshot_roi(int fd, uint32_t seq, cJSON *p) {
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
         char msg[96];
-        snprintf(msg, sizeof(msg), "unsupported screenshot: %ux%u fmt=%u", sw_screen, sh_screen, fmt);
+        snprintf(msg, sizeof(msg), "unsupported screenshot: %ux%u fmt=%u", sw_screen, sh_screen,
+                 fmt);
         send_err(fd, GGCMD_SCREENSHOT_ROI, seq, GGERR_INTERNAL, msg);
         return;
     }
@@ -146,7 +147,10 @@ void h_screenshot_roi(int fd, uint32_t seq, cJSON *p) {
     uint32_t *acc = calloc(sw, sizeof(uint32_t));
     uint32_t *cnt = calloc(sw, sizeof(uint32_t));
     if (!line || !out || !acc || !cnt) {
-        free(line); free(out); free(acc); free(cnt);
+        free(line);
+        free(out);
+        free(acc);
+        free(cnt);
         close(pipefd[0]);
         kill(pid, SIGKILL);
         waitpid(pid, NULL, 0);
@@ -169,8 +173,9 @@ void h_screenshot_roi(int fd, uint32_t seq, cJSON *p) {
             uint32_t px1 = px0 + (uint32_t)scale;
             if (px1 > (uint32_t)(rx + rw)) px1 = (uint32_t)(rx + rw);
             for (uint32_t px = px0; px < px1; px++) {
-                const uint8_t *q = line + (size_t)px * 4u;   /* RGBA */
-                acc[bx] += ((uint32_t)q[0] * 77u + (uint32_t)q[1] * 151u + (uint32_t)q[2] * 28u) >> 8;
+                const uint8_t *q = line + (size_t)px * 4u; /* RGBA */
+                acc[bx] +=
+                    ((uint32_t)q[0] * 77u + (uint32_t)q[1] * 151u + (uint32_t)q[2] * 28u) >> 8;
                 cnt[bx]++;
             }
         }
@@ -188,11 +193,13 @@ void h_screenshot_roi(int fd, uint32_t seq, cJSON *p) {
     }
     free(line);
     close(pipefd[0]);
-    kill(pid, SIGKILL);          /* 已读完就不等它自然退出，避免残留 */
+    kill(pid, SIGKILL); /* 已读完就不等它自然退出，避免残留 */
     waitpid(pid, NULL, 0);
 
     if (failed || by != sh) {
-        free(out); free(acc); free(cnt);
+        free(out);
+        free(acc);
+        free(cnt);
         send_err(fd, GGCMD_SCREENSHOT_ROI, seq, GGERR_TIMEOUT, "screencap interrupted");
         return;
     }

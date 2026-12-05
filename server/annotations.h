@@ -16,39 +16,39 @@
 
 namespace gg {
 
-using json = nlohmann::json;
+using json_t = nlohmann::json;
 
-class AnnotationStore {
-public:
-    explicit AnnotationStore(std::string path) : path_(std::move(path)) { load(); }
+class annotation_store_t {
+  public:
+    explicit annotation_store_t(std::string path) : path_(std::move(path)) { load(); }
 
     /* 添加/更新标注（按 tag 去重: 已存在则合并字段并更新 updated）。
      * a 至少含 "tag"。返回保存后的标注。 */
-    json add(const json& a);
+    json_t add(const json_t &a);
 
     /* 列出标注（tag 为空=全部）。返回 {"annotations":[...]} */
-    json list(const std::string& tag);
+    json_t list(const std::string &tag);
 
     /* 取单个标注；不存在返回 null。 */
-    json get(const std::string& tag);
+    json_t get(const std::string &tag);
 
     /* 删除标注。返回是否删除。 */
-    bool remove(const std::string& tag);
+    bool remove(const std::string &tag);
 
     /* 生成 AI 上下文文本（纯文本摘要, 供会话注入）。 */
-    std::string context_text(const std::string& tag);
+    std::string context_text(const std::string &tag);
 
     /* 数量 */
     size_t count();
 
-private:
+  private:
     void load();
     void save();
     std::string now_iso();
 
     std::string path_;
-    json data_ = json::object();
+    json_t data_ = json_t::object();
     std::mutex mtx_;
 };
 
-}  // namespace gg
+} // namespace gg

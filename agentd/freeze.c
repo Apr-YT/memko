@@ -4,8 +4,8 @@
  * 进程退出（写入 ESRCH）时自动停掉对应条目并记 last_err。
  */
 #include "freeze.h"
-#include "process.h"   /* process_starttime */
-#include "third_party/cJSON.h"   /* freeze_deserialize 的 JSON 解析 */
+#include "process.h"           /* process_starttime */
+#include "third_party/cJSON.h" /* freeze_deserialize 的 JSON 解析 */
 
 #include <errno.h>
 #include <pthread.h>
@@ -79,9 +79,9 @@ static void *freeze_loop(void *arg) {
                 /* 驱动失败分支不一定设 errno（如"节点未打开"），用 EIO 兜底，
                  * 否则 last_err=0 会被展示端当成"冻结正常" */
                 e->last_err = errno ? errno : EIO;
-                if (e->last_err == ESRCH) e->active = 0;   /* 进程退出 */
+                if (e->last_err == ESRCH) e->active = 0; /* 进程退出 */
             } else if (r != (ssize_t)e->size) {
-                e->last_err = EIO;   /* 短写：锁定值没完整落进目标 */
+                e->last_err = EIO; /* 短写：锁定值没完整落进目标 */
             } else {
                 e->last_err = 0;
             }
@@ -95,7 +95,7 @@ static void *freeze_loop(void *arg) {
 int freeze_start(gg_freeze_t *f, pid_t pid) {
     if (!f || !f->mtx || !f->thread) return -1;
     pthread_mutex_lock((pthread_mutex_t *)f->mtx);
-    if (f->thread_started) {   /* 已在运行：不重复创建，否则旧线程变孤儿 */
+    if (f->thread_started) { /* 已在运行：不重复创建，否则旧线程变孤儿 */
         pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
         return -1;
     }
@@ -107,7 +107,7 @@ int freeze_start(gg_freeze_t *f, pid_t pid) {
         pthread_mutex_lock((pthread_mutex_t *)f->mtx);
         atomic_store(&f->running, 0);
         pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
-        return -1;   /* 创建失败必须让调用方知道，否则冻结静默失效 */
+        return -1; /* 创建失败必须让调用方知道，否则冻结静默失效 */
     }
     pthread_mutex_lock((pthread_mutex_t *)f->mtx);
     f->thread_started = 1;
@@ -150,7 +150,10 @@ int freeze_add(gg_freeze_t *f, uint64_t addr, const void *value, size_t size) {
             return 0;
         }
     }
-    if (f->count >= GG_FREEZE_MAX) { pthread_mutex_unlock((pthread_mutex_t *)f->mtx); return -1; }
+    if (f->count >= GG_FREEZE_MAX) {
+        pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
+        return -1;
+    }
     gg_freeze_entry_t *e = &f->entries[f->count++];
     e->addr = addr;
     memcpy(e->value, value, size);
@@ -226,15 +229,17 @@ char *freeze_serialize(const gg_freeze_t *f) {
          * 按 8 截断，否则 vhex 越界写（size 是 uint8_t，损坏时可达 255）。 */
         char vhex[19] = {0};
         size_t nbytes = e->size <= sizeof(e->value) ? (size_t)e->size : sizeof(e->value);
-        for (size_t b = 0; b < nbytes; b++)
-            snprintf(vhex + b * 2, 3, "%02x", e->value[b]);
+        for (size_t b = 0; b < nbytes; b++) snprintf(vhex + b * 2, 3, "%02x", e->value[b]);
         off += snprintf(s + off, cap - (size_t)off,
                         "%s{\"addr\":\"0x%llx\",\"size\":%d,\"active\":%d,"
                         "\"value\":\"0x%s\"}",
-                        i ? "," : "", (unsigned long long)e->addr,
-                        (int)e->size, e->active ? 1 : 0, vhex);
+                        i ? "," : "", (unsigned long long)e->addr, (int)e->size, e->active ? 1 : 0,
+                        vhex);
     }
-    if (off <= 0 || (size_t)off >= cap - 4) { free(s); return NULL; }
+    if (off <= 0 || (size_t)off >= cap - 4) {
+        free(s);
+        return NULL;
+    }
     /* 收尾的 "]}": 返回值不再使用（直接 return s），所以不加回 off ——
      * clang 分析器对此报 deadcode.DeadStores，虽然无害但会掩盖真正的死赋值。 */
     snprintf(s + off, cap - (size_t)off, "]}");
@@ -247,13 +252,17 @@ int64_t freeze_deserialize(gg_freeze_t *f, const char *json_text) {
     if (!j) return -1;
     cJSON *jc = cJSON_GetObjectItem(j, "count");
     cJSON *je = cJSON_GetObjectItem(j, "entries");
-    if (!cJSON_IsNumber(jc) || !cJSON_IsArray(je)) { cJSON_Delete(j); return -1; }
+    if (!cJSON_IsNumber(jc) || !cJSON_IsArray(je)) {
+        cJSON_Delete(j);
+        return -1;
+    }
     size_t n = (size_t)jc->valuedouble;
     /* cJSON_GetArraySize 返回 int：直接和 size_t 比会触发 -Wsign-compare。
      * 负数只可能来自 API 异常，按非法处理。 */
     int asz = cJSON_GetArraySize(je);
     if (n == 0 || asz < 0 || n != (size_t)asz || n > GG_FREEZE_MAX) {
-        cJSON_Delete(j); return -1;
+        cJSON_Delete(j);
+        return -1;
     }
     /* 先离线校验全部条目，全或无：任一条非法就放弃，不动原表 ——
      * 半载入的冻结表比没载入的更危险（用户以为都锁上了，实际锁了一半） */
@@ -266,22 +275,35 @@ int64_t freeze_deserialize(gg_freeze_t *f, const char *json_text) {
         cJSON *js = cJSON_GetObjectItem(item, "size");
         cJSON *jv = cJSON_GetObjectItem(item, "value");
         cJSON *jact = cJSON_GetObjectItem(item, "active");
-        if (!cJSON_IsString(ja) || !cJSON_IsNumber(js) ||
-            !cJSON_IsString(jv) || !cJSON_IsNumber(jact)) {
-            cJSON_Delete(j); return -1;
+        if (!cJSON_IsString(ja) || !cJSON_IsNumber(js) || !cJSON_IsString(jv) ||
+            !cJSON_IsNumber(jact)) {
+            cJSON_Delete(j);
+            return -1;
         }
         int sz = (int)js->valuedouble;
-        if (sz < 1 || sz > 8) { cJSON_Delete(j); return -1; }
+        if (sz < 1 || sz > 8) {
+            cJSON_Delete(j);
+            return -1;
+        }
         char *end = NULL;
         uint64_t addr = strtoull(ja->valuestring, &end, 16);
-        if (!end || *end) { cJSON_Delete(j); return -1; }
+        if (!end || *end) {
+            cJSON_Delete(j);
+            return -1;
+        }
         const char *vs = jv->valuestring;
         if (vs[0] == '0' && (vs[1] == 'x' || vs[1] == 'X')) vs += 2;
-        if (strlen(vs) != (size_t)sz * 2) { cJSON_Delete(j); return -1; }
+        if (strlen(vs) != (size_t)sz * 2) {
+            cJSON_Delete(j);
+            return -1;
+        }
         for (int b = 0; b < sz; b++) {
             int hi = fz_hexval(vs[b * 2]);
             int lo = fz_hexval(vs[b * 2 + 1]);
-            if (hi < 0 || lo < 0) { cJSON_Delete(j); return -1; }
+            if (hi < 0 || lo < 0) {
+                cJSON_Delete(j);
+                return -1;
+            }
             tmp[k].value[b] = (uint8_t)((hi << 4) | lo);
         }
         tmp[k].addr = addr;

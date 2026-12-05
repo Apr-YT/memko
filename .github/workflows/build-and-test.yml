@@ -53,6 +53,16 @@ jobs:
         with:
           python-version: '3.12'
 
+      # run_tests.bat 里有 ruff 与 clang-format 两道护栏；工具缺失时它们会打印
+      # [SKIP] / NOT CHECKED 而不是失败 —— 那样 CI 全绿但等于没检查。这里装固定
+      # 版本，让 16 道护栏在 CI 里真正生效。版本与本地一致（见 code-rules job 注释）。
+      - name: Install pinned lint tools
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check ruff==0.9.9 clang-format==21.1.0
+          $scripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          echo $scripts | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Run unit tests
         shell: cmd
         run: tests\unit\run_tests.bat
@@ -147,3 +157,49 @@ jobs:
           echo "== test_search =="
           gcc $SAN $C_INC tests/unit/test_search.c agentd/search.c -o /tmp/t_search
           /tmp/t_search
+
+  # Job 5: 规则护栏的快速反馈通道（Linux，不需要 MinGW / cppcheck / NDK）。
+  #
+  # 为什么单独一个 job：unit-tests 里 run_tests.bat 也会跑这些检查，但那个 job
+  # 要装 MinGW + cppcheck，失败时输出很长；这里只跑纯 Python 护栏，PR 上几十秒
+  # 就能给出「哪条规则新增了违规」。
+  #
+  # 版本固定：本地用 ruff 0.9.9 与 Android NDK 的 clang-format 21.0.0 格式化。
+  # CI 用 pip 的 clang-format 21.1.0 —— 实测 21.1.0 对全部 48 个源文件、
+  # 两套 .clang-format 的 --dry-run --Werror 判定与 21.0.0 完全一致（0 处差异），
+  # 所以固定这个版本不会出现「本地过了 CI 假红」。
+  code-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned lint tools
+        run: |
+          python -m pip install --disable-pip-version-check ruff==0.9.9 clang-format==21.1.0
+          echo "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')" >> "$GITHUB_PATH"
+
+      # 工具缺失会让 check_code_rules.py 把格式标成 NOT CHECKED 却不失败；
+      # 这一步失败即 job 失败，保证格式检查真的跑过。
+      - name: Tool versions
+        run: |
+          python -m ruff --version
+          clang-format --version
+
+      - name: Code rules (naming / casts / resources / errors / format)
+        run: python scripts/check_code_rules.py
+
+      - name: Python format + lint
+        run: |
+          python -m ruff format --check scripts tests/unit
+          python -m ruff check scripts tests/unit
+
+      - name: Python script contract / swallowed errors / text encoding
+        run: python scripts/check_py_rules.py
+
+      - name: Documented numbers vs measured
+        run: python tests/unit/check_doc_numbers.py

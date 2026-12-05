@@ -121,7 +121,7 @@ svr.set_mount_point("/", "../web");
 `norm_*` 四个归一化、`screen_frame_*`），剩下 1,350 行是 `tool_*` 函数。
 
 **方案**：`server/tools/{proc,search,results,mem,freeze,dump,pointer,watch,disasm,annotate,ui}.cpp`，
-`session.cpp` 只留生命周期与 `device_call`。工具表 `kTools[]` 留在 `session.cpp`（它是对外名字的
+`session.cpp` 只留生命周期与 `device_call`。工具表 `TOOLS[]` 留在 `session.cpp`（它是对外名字的
 单一事实源，`check_dispatch_consistency.py` 靠它解析）。
 
 ### B3. `server/device/wire.cpp` 与 `shared/wire_protocol.h` 撞概念
@@ -183,9 +183,9 @@ h_disassemble  h_watch  h_module_base  h_calc_offset  h_pointer_scan  h_pointer_
 
 ```c
 /* ---------------- 事件广播遗留覆写（已删除，AI 主力走 pull） ---------------- */
-#define event_results_update()          ((void)0)
-#define event_session_change(s, p, n)   ((void)0)
-#define event_watch_hit(h)              ((void)0)
+#define EVENT_RESULTS_UPDATE()          ((void)0)
+#define EVENT_SESSION_CHANGE(s, p, n)   ((void)0)
+#define EVENT_WATCH_HIT(h)              ((void)0)
 ```
 
 **方案**：两条路。要么把 `g_eng` 与 dispatch 表挪进 `engine.c`，`main.c` 只剩参数解析与线程
@@ -343,14 +343,14 @@ rwproc_hwbp_get_hits  rwproc_hwbp_hit_item_t  rwproc_hwbp_regs_t
 | 现在 | 改为 | 依据 |
 |---|---|---|
 | `rwproc_hwbp_*`、`rwproc_bp_*`、`rwproc_hwbp_*_t` | `bp_*` | 属于 `brk-driver.ko` |
-| `rwproc_call`、`rwproc_call_ex`、`rwproc_buf`、`rwproc_ring*`、`rwproc_mtx` | `drv_io_*` | 通道层，两个模块共用 |
+| `rwproc_call`、`rwproc_call_ex`、`g_rwproc_buf`、`rwproc_ring*`、`g_rwproc_mtx` | `drv_io_*` | 通道层，两个模块共用 |
 | `rwproc_attach`、`rwproc_open_process`、`rwproc_close_process`、`rwproc_read_mem`、`rwproc_write_mem`、`rwproc_module_unhide`、`rwproc_init_*` | `driver_*` | 对外 API，与已有的 `driver_read`/`driver_write` 合流 |
 
 ### D2. 同一层两套前缀，词汇表分不清哪套是对外 API
 
 对外：`driver_init_rwproc`、`driver_read`、`driver_read_ex`、`driver_write`、`driver_write_force`、
 `driver_close`、`driver_reconnect`、`driver_self_test`、`driver_state_str`、`driver_touch_tap/swipe`。
-内部：`rwproc_attach`、`rwproc_open_process`、`rwproc_call`、`rwproc_buf`、`rwproc_ring_setup`。
+内部：`rwproc_attach`、`rwproc_open_process`、`rwproc_call`、`g_rwproc_buf`、`rwproc_ring_setup`。
 
 `driver_init_rwproc` 一个名字里塞了两套。
 

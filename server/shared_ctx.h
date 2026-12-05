@@ -41,21 +41,21 @@
 namespace gg {
 namespace ctx {
 
-using nlohmann::json;
+using json_t = nlohmann::json;
 
 // 对端超过这个秒数没更新 context，就认为 UI 已经关了。
 // 3 秒：UI 每 200ms 刷新一次 ts，留 15 倍的余量，避免偶尔卡帧误判。
-constexpr int kStaleSecs = 3;
+constexpr int STALE_SECS = 3;
 
 inline std::string dir() {
-    const char* env = getenv("GG_SHARED_DIR");
+    const char *env = getenv("GG_SHARED_DIR");
     if (env && *env) return std::string(env);
     return std::string("build/gg-shared");
 }
 
 inline std::string context_path() { return dir() + "/context.json"; }
-inline std::string cmd_path()     { return dir() + "/cmd.json"; }
-inline std::string result_path()  { return dir() + "/cmd_result.json"; }
+inline std::string cmd_path() { return dir() + "/cmd.json"; }
+inline std::string result_path() { return dir() + "/cmd_result.json"; }
 
 inline void ensure_dir() {
 #ifdef _WIN32
@@ -67,8 +67,8 @@ inline void ensure_dir() {
 #endif
 }
 
-inline std::string read_all(const std::string& path) {
-    FILE* f = fopen(path.c_str(), "rb");
+inline std::string read_all(const std::string &path) {
+    FILE *f = fopen(path.c_str(), "rb");
     if (!f) return std::string();
     std::string out;
     char buf[4096];
@@ -81,10 +81,10 @@ inline std::string read_all(const std::string& path) {
 // 原子写：先写 .tmp 再 rename。中途崩了也不会留下半个 JSON
 // （读的一方要么看到旧文件，要么看到新的完整文件）。
 // Windows 的 rename 不能覆盖已存在的目标，所以先删。
-inline bool write_atomic(const std::string& path, const std::string& body) {
+inline bool write_atomic(const std::string &path, const std::string &body) {
     ensure_dir();
     const std::string tmp = path + ".tmp";
-    FILE* f = fopen(tmp.c_str(), "wb");
+    FILE *f = fopen(tmp.c_str(), "wb");
     if (!f) return false;
     const size_t n = fwrite(body.data(), 1, body.size(), f);
     fclose(f);
@@ -95,11 +95,9 @@ inline bool write_atomic(const std::string& path, const std::string& body) {
     return rename(tmp.c_str(), path.c_str()) == 0;
 }
 
-inline long long now_secs() {
-    return (long long)time(nullptr);
-}
+inline long long now_secs() { return static_cast<long long>(time(nullptr)); }
 
-inline bool remove_file(const std::string& path) {
+inline bool remove_file(const std::string &path) {
 #ifdef _WIN32
     return _unlink(path.c_str()) == 0;
 #else
@@ -112,13 +110,13 @@ inline bool remove_file(const std::string& path) {
 // ---------------------------------------------------------------------------
 
 // 读上下文；文件不存在或坏掉返回 false（AI 侧据此回答"UI 未运行"）。
-inline bool load(json* out) {
+inline bool load(json_t *out) {
     const std::string body = read_all(context_path());
     if (body.empty()) return false;
     try {
-        *out = json::parse(body);
+        *out = json_t::parse(body);
     } catch (...) {
-        return false;   // 半截文件 / 被手改坏，按"没有上下文"处理
+        return false; // 半截文件 / 被手改坏，按"没有上下文"处理
     }
     return out->is_object();
 }
@@ -126,52 +124,51 @@ inline bool load(json* out) {
 // UI 是否还活着。判据是 ts 新鲜度而不是进程探测 —— 跨平台、无额外依赖。
 // closed:true 是 UI 正常退出时写的：文件留着（AI 仍能看到人最后在搜什么），
 // 但明确标出"已经关了"，比等 ts 过期准确。
-inline bool ui_alive(const json& c) {
-    if (c.contains("closed") && c["closed"].is_boolean() && c["closed"].get<bool>())
-        return false;
+inline bool ui_alive(const json_t &c) {
+    if (c.contains("closed") && c["closed"].is_boolean() && c["closed"].get<bool>()) return false;
     if (!c.contains("ts") || !c["ts"].is_number()) return false;
     const long long ts = c["ts"].get<long long>();
     const long long d = now_secs() - ts;
-    return d >= -2 && d <= kStaleSecs;   // 容忍时钟小幅回拨
+    return d >= -2 && d <= STALE_SECS; // 容忍时钟小幅回拨
 }
 
-inline bool save(const json& c) {
-    return write_atomic(context_path(), c.dump(1, ' ', false, json::error_handler_t::replace));
+inline bool save(const json_t &c) {
+    return write_atomic(context_path(), c.dump(1, ' ', false, json_t::error_handler_t::replace));
 }
 
 // ---------------------------------------------------------------------------
 // 指令（AI → UI）
 // ---------------------------------------------------------------------------
 
-inline bool load_cmd(json* out) {
+inline bool load_cmd(json_t *out) {
     const std::string body = read_all(cmd_path());
     if (body.empty()) return false;
     try {
-        *out = json::parse(body);
+        *out = json_t::parse(body);
     } catch (...) {
         return false;
     }
     return out->is_object() && out->contains("id");
 }
 
-inline bool save_cmd(const json& c) {
-    return write_atomic(cmd_path(), c.dump(1, ' ', false, json::error_handler_t::replace));
+inline bool save_cmd(const json_t &c) {
+    return write_atomic(cmd_path(), c.dump(1, ' ', false, json_t::error_handler_t::replace));
 }
 
-inline bool load_result(json* out) {
+inline bool load_result(json_t *out) {
     const std::string body = read_all(result_path());
     if (body.empty()) return false;
     try {
-        *out = json::parse(body);
+        *out = json_t::parse(body);
     } catch (...) {
         return false;
     }
     return out->is_object();
 }
 
-inline bool save_result(const json& c) {
-    return write_atomic(result_path(), c.dump(1, ' ', false, json::error_handler_t::replace));
+inline bool save_result(const json_t &c) {
+    return write_atomic(result_path(), c.dump(1, ' ', false, json_t::error_handler_t::replace));
 }
 
-}  // namespace ctx
-}  // namespace gg
+} // namespace ctx
+} // namespace gg

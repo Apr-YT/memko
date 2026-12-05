@@ -1,5 +1,5 @@
 // fake_agentd.h — 本机假 agentd（127.0.0.1 随机端口），供 PC 侧测试驱动真实
-// Session / AgentClient，无需设备、无需 adb。
+// session_t / agent_client_t，无需设备、无需 adb。
 //
 // 两处用途：
 //   test_tool_payloads.cpp  截下真正发出去的帧，断言参数映射
@@ -80,7 +80,7 @@ class FakeAgentd {
 public:
     struct Req {
         uint16_t cmd = 0;
-        gg::json params;
+        gg::json_t params;
     };
 
     bool start() {
@@ -179,10 +179,10 @@ private:
                 Req r;
                 r.cmd = cmd;
                 try {
-                    gg::json p = gg::json::parse(payload);
+                    gg::json_t p = gg::json_t::parse(payload);
                     r.params = p.contains(GG_J_REQ) ? p[GG_J_REQ] : p;
                 } catch (...) {
-                    r.params = gg::json::object();
+                    r.params = gg::json_t::object();
                 }
                 seen_.push_back(r);
             }

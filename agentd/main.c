@@ -12,14 +12,14 @@
 #include "search.h"
 #include "ko_version.h"
 #include "watch.h"
-#include "shell_util.h"   // 安全 shell 纯逻辑 helper（与单元测试共享单一事实源）
-#include "agentd_internal.h"  // 拆分过渡层：引擎单例/帧API 跨文件共享声明
+#include "shell_util.h"      // 安全 shell 纯逻辑 helper（与单元测试共享单一事实源）
+#include "agentd_internal.h" // 拆分过渡层：引擎单例/帧API 跨文件共享声明
 
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
-#include <netinet/tcp.h>   /* TCP_NODELAY（NDK 的 arpa/inet.h 不带） */
+#include <netinet/tcp.h> /* TCP_NODELAY（NDK 的 arpa/inet.h 不带） */
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -36,14 +36,14 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "third_party/cJSON.h"   /* 编译时 -I<repo根> 提供 */
+#include "third_party/cJSON.h" /* 编译时 -I<repo根> 提供 */
 
 /* ---------------- 会话状态 ---------------- */
 
 /* gg_engine_t 定义与 g_eng/g_watch 声明已上移 agentd_internal.h（拆分过渡层），
  * main.c 保留唯一定义所有权。 */
 gg_engine_t g_eng;
-gg_watch_t  g_watch;   /* 硬件断点监视（CE 式"什么访问了这个地址"） */
+gg_watch_t g_watch; /* 硬件断点监视（CE 式"什么访问了这个地址"） */
 
 /* 硬件断点：默认由运行时探测把关，不无条件关闭。
  *
@@ -52,7 +52,7 @@ gg_watch_t  g_watch;   /* 硬件断点监视（CE 式"什么访问了这个地�
  * 上下文睡眠 → scheduling while atomic）。实测一调就整机重启。
  * 现在由 scripts/build_ko.sh all 自编译并修好四条缺陷，部署脚本会自动覆盖 prebuilt。
  * 探测见 g_hwbp_probe。 */
-int g_hwbp_allowed = 0;   /* --hwbp：跳过探测强制启用（自担风险） */
+int g_hwbp_allowed = 0; /* --hwbp：跳过探测强制启用（自担风险） */
 
 /* --watch-ptrace：硬件断点改走 ptrace 路径（默认关）。
  *
@@ -119,8 +119,7 @@ int parse_force(const cJSON *p) {
     if (!j) return 0;
     if (cJSON_IsBool(j)) return cJSON_IsTrue(j) ? 1 : 0;
     if (cJSON_IsNumber(j)) return j->valueint ? 1 : 0;
-    if (cJSON_IsString(j) && j->valuestring)
-        return strtol(j->valuestring, NULL, 10) ? 1 : 0;
+    if (cJSON_IsString(j) && j->valuestring) return strtol(j->valuestring, NULL, 10) ? 1 : 0;
     return 0;
 }
 
@@ -129,7 +128,7 @@ int read_full(int fd, void *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         ssize_t n = recv(fd, (char *)buf + off, len - off, 0);
-        if (n < 0 && errno == EINTR) continue;   /* 信号打断: 重试（对齐 X1, agentd 端补齐） */
+        if (n < 0 && errno == EINTR) continue; /* 信号打断: 重试（对齐 X1, agentd 端补齐） */
         if (n <= 0) return -1;
         off += (size_t)n;
     }
@@ -140,10 +139,10 @@ int send_full(int fd, const void *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
         ssize_t n = send(fd, (const char *)buf + off, len - off, 0);
-        if (n < 0 && errno == EINTR) continue;   /* 信号打断: 重试 */
+        if (n < 0 && errno == EINTR) continue; /* 信号打断: 重试 */
         if (n <= 0) {
-            log_msg("send failed fd=%d off=%zu len=%zu err=%d %s", fd, off, len,
-                    errno, strerror(errno));
+            log_msg("send failed fd=%d off=%zu len=%zu err=%d %s", fd, off, len, errno,
+                    strerror(errno));
             return -1;
         }
         off += (size_t)n;
@@ -205,7 +204,7 @@ int j_addr_u64(cJSON *node, uint64_t *out) {
     if (cJSON_IsString(node)) return parse_u64_strict(node->valuestring, out);
     if (cJSON_IsNumber(node)) {
         double dv = node->valuedouble;
-        if (!(dv >= 0) || dv >= 18446744073709551616.0) return 0;   /* 2^64 */
+        if (!(dv >= 0) || dv >= 18446744073709551616.0) return 0; /* 2^64 */
         if (out) *out = (uint64_t)dv;
         return 1;
     }
@@ -225,12 +224,16 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
         cJSON *pj = cJSON_GetObjectItem(root, GG_J_REQ);
         if (pj) p = pj;
     }
-    if (!p) { send_err(fd, h->cmd, seq, GGERR_BAD_REQUEST, "payload must be {\"p\":{...}}"); if (root) cJSON_Delete(root); return; }
+    if (!p) {
+        send_err(fd, h->cmd, seq, GGERR_BAD_REQUEST, "payload must be {\"p\":{...}}");
+        if (root) cJSON_Delete(root);
+        return;
+    }
 
     /* 握手门：未认证的连接只放行 AUTH 与 PING（PING 无副作用，用于探活与部署自检）。
      * 位置在 payload 解析之后、safe_mode 之前 —— AUTH 需要读 {"p":{"key":...}}，
      * 且认证失败时不该暴露 safe_mode / 驱动状态等引擎信息。
-     * 这一层堵的是「本地任意 App 连上回环端口即获得 root 能力」的面。 */
+     * 这一层堵的是「本地任意 app_t 连上回环端口即获得 root 能力」的面。 */
     if (h->cmd == GGCMD_AUTH) {
         h_auth(fd, seq, p, authed);
         cJSON_Delete(root);
@@ -264,8 +267,10 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
                 if (dv >= 0 && dv < 18446744073709551616.0) {
                     char hexbuf[32];
                     snprintf(hexbuf, sizeof(hexbuf), "0x%llx", (unsigned long long)dv);
-                    ok = cJSON_ReplaceItemInObjectCaseSensitive(
-                             p, addr_keys[i], cJSON_CreateString(hexbuf)) ? 1 : 0;
+                    ok = cJSON_ReplaceItemInObjectCaseSensitive(p, addr_keys[i],
+                                                                cJSON_CreateString(hexbuf))
+                             ? 1
+                             : 0;
                 }
             }
             if (!ok) {
@@ -283,19 +288,19 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
      * (unfreeze/pause/resume/load_gg/watch 原 handler 未查 safe_mode)。
      * 位于锁与事件之外, 拦截时直接返回, 不泄漏引擎状态。 */
     static const uint16_t g_destructive_cmds[] = {
-        GGCMD_WRITE, GGCMD_SET_RESULTS, GGCMD_FREEZE, GGCMD_UNFREEZE,
-        GGCMD_SHELL, GGCMD_PAUSE, GGCMD_RESUME, GGCMD_WATCH,
+        GGCMD_WRITE, GGCMD_SET_RESULTS, GGCMD_FREEZE, GGCMD_UNFREEZE, GGCMD_SHELL, GGCMD_PAUSE,
+        GGCMD_RESUME, GGCMD_WATCH,
         /* 虚拟触摸会操作系统 UI（可替用户点掉授权弹窗、走完应用内确认），
          * 属「改变外部状态」而非只读。旧清单只按「写内存类」列举，漏了这两个，
          * 于是 --safe 自称只读却仍能注入输入。 */
-        GGCMD_GHOST_TAP, GGCMD_GHOST_SWIPE
-    };
+        GGCMD_GHOST_TAP, GGCMD_GHOST_SWIPE};
     if (g_eng.safe_mode) {
         for (size_t i = 0; i < sizeof(g_destructive_cmds) / sizeof(g_destructive_cmds[0]); i++) {
             if (h->cmd != g_destructive_cmds[i]) continue;
             /* WATCH 的 poll 是只读查询(取断点命中), 不在 safe_mode 限制内 */
             if (h->cmd == GGCMD_WATCH) {
-                const char *op = cJSON_GetObjectItem(p, "op") ? cJSON_GetObjectItem(p, "op")->valuestring : "";
+                const char *op =
+                    cJSON_GetObjectItem(p, "op") ? cJSON_GetObjectItem(p, "op")->valuestring : "";
                 if (op && strcmp(op, "poll") == 0) break;
             }
             send_err(fd, h->cmd, seq, GGERR_SAFE_MODE, "safe mode: denied");
@@ -309,60 +314,134 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
      * （此前全部阻塞在搜索后面，表现为"假死"）。写操作与其余命令仍走 g_eng.mtx 全串行。
      * stat_* 为 _Atomic，整型状态用 __atomic_load，last_error 快照容忍撕裂。 */
     switch (h->cmd) {
-    case GGCMD_PING:           h_ping(fd, seq, p); goto fast_done;
+    case GGCMD_PING:
+        h_ping(fd, seq, p);
+        goto fast_done;
     case GGCMD_KERNEL_STATUS: {
         /* op=reconnect 要拆/重建驱动 fd 与共享环，必须走锁内路径与搜索/读写互斥；
          * 其余（含无 op）仍是无锁只读快照，保持探活不被长搜索挡住。 */
         const cJSON *opj = cJSON_GetObjectItem(p, "op");
         if (opj && cJSON_IsString(opj) && opj->valuestring &&
-            strcmp(opj->valuestring, "reconnect") == 0) break;
+            strcmp(opj->valuestring, "reconnect") == 0)
+            break;
         h_kernel_status(fd, seq, p);
         goto fast_done;
     }
-    case GGCMD_LIST_PROCESSES: h_list_processes(fd, seq, p); goto fast_done;
-    case GGCMD_DEVICE_INFO:    h_device_info(fd, seq, p); goto fast_done;
-    default: break;
+    case GGCMD_LIST_PROCESSES:
+        h_list_processes(fd, seq, p);
+        goto fast_done;
+    case GGCMD_DEVICE_INFO:
+        h_device_info(fd, seq, p);
+        goto fast_done;
+    default:
+        break;
     }
 
-    pthread_mutex_lock(&g_eng.mtx);   /* 串行化全部引擎操作（含静态搜索缓冲） */
+    pthread_mutex_lock(&g_eng.mtx); /* 串行化全部引擎操作（含静态搜索缓冲） */
     /* 会话自愈：目标已退出 / pid 被复用就在这里清掉会话。放锁内是因为要改 session_*
      * 并停 freeze 线程；放分发前是为了让所有依赖会话的 handler 都受保护。
      * 清掉后 handler 自己回 GG_NO_SESSION，与"从未 attach"同一条路径。 */
     session_guard();
     switch (h->cmd) {
-    case GGCMD_PING:               h_ping(fd, seq, p); break;
-    case GGCMD_SELF_TEST:          h_self_test(fd, seq, p); break;
-    case GGCMD_LIST_PROCESSES:     h_list_processes(fd, seq, p); break;
-    case GGCMD_ATTACH:             h_attach(fd, seq, p); break;
-    case GGCMD_DETACH:             h_detach(fd, seq, p); break;
-    case GGCMD_TARGET_INFO:        h_target_info(fd, seq, p); break;
-    case GGCMD_MODULE_LIST:        h_module_list(fd, seq, p); break;
-    case GGCMD_SEARCH:             h_search(fd, seq, p); break;
-    case GGCMD_SEARCH_UNKNOWN_INIT:h_unknown_init(fd, seq, p); break;
-    case GGCMD_SEARCH_REFINE:      h_refine(fd, seq, p); break;
-    case GGCMD_SEARCH_RANGE:       h_search_range(fd, seq, p); break;
-    case GGCMD_RESULT_COUNT:       h_result_count(fd, seq, p); break;
-    case GGCMD_GET_RESULTS:        h_get_results(fd, seq, p); break;
-    case GGCMD_CLEAR_RESULTS:      h_clear_results(fd, seq, p); break;
-    case GGCMD_READ:               h_read(fd, seq, p); break;
-    case GGCMD_READ_BYTES:         h_read_bytes(fd, h->cmd, seq, p); break;
-    case GGCMD_HEX_DUMP:           h_read_bytes(fd, h->cmd, seq, p); break;  /* 同 READ_BYTES，仅 cmd 回填不同 */
-    case GGCMD_WRITE:              h_write(fd, seq, p); break;
-    case GGCMD_SET_RESULTS:        h_set_results(fd, seq, p); break;
-    case GGCMD_FREEZE:             h_freeze(fd, seq, p); break;
-    case GGCMD_UNFREEZE:           h_unfreeze(fd, seq, p); break;
-    case GGCMD_FREEZE_RESULTS:     h_freeze_results(fd, seq, p); break;
-    case GGCMD_FREEZE_SAVE:       h_freeze_save(fd, seq, p); break;
-    case GGCMD_FREEZE_LOAD:       h_freeze_load(fd, seq, p); break;
-    case GGCMD_FILTER_RESULTS:     h_filter_results(fd, seq, p); break;
-    case GGCMD_SCREENSHOT_ROI:     h_screenshot_roi(fd, seq, p); break;
-    case GGCMD_MODULE_BASE:        h_module_base(fd, seq, p); break;
-    case GGCMD_CALC_OFFSET:        h_calc_offset(fd, seq, p); break;
-    case GGCMD_POINTER_SCAN:       h_pointer_scan(fd, seq, p); break;
-    case GGCMD_POINTER_PATH:       h_pointer_path(fd, seq, p); break;
-    case GGCMD_PAUSE:              h_pause_resume(fd, seq, p, 1); break;
-    case GGCMD_RESUME:             h_pause_resume(fd, seq, p, 0); break;
-    case GGCMD_KERNEL_STATUS:      h_kernel_status(fd, seq, p); break;
+    case GGCMD_PING:
+        h_ping(fd, seq, p);
+        break;
+    case GGCMD_SELF_TEST:
+        h_self_test(fd, seq, p);
+        break;
+    case GGCMD_LIST_PROCESSES:
+        h_list_processes(fd, seq, p);
+        break;
+    case GGCMD_ATTACH:
+        h_attach(fd, seq, p);
+        break;
+    case GGCMD_DETACH:
+        h_detach(fd, seq, p);
+        break;
+    case GGCMD_TARGET_INFO:
+        h_target_info(fd, seq, p);
+        break;
+    case GGCMD_MODULE_LIST:
+        h_module_list(fd, seq, p);
+        break;
+    case GGCMD_SEARCH:
+        h_search(fd, seq, p);
+        break;
+    case GGCMD_SEARCH_UNKNOWN_INIT:
+        h_unknown_init(fd, seq, p);
+        break;
+    case GGCMD_SEARCH_REFINE:
+        h_refine(fd, seq, p);
+        break;
+    case GGCMD_SEARCH_RANGE:
+        h_search_range(fd, seq, p);
+        break;
+    case GGCMD_RESULT_COUNT:
+        h_result_count(fd, seq, p);
+        break;
+    case GGCMD_GET_RESULTS:
+        h_get_results(fd, seq, p);
+        break;
+    case GGCMD_CLEAR_RESULTS:
+        h_clear_results(fd, seq, p);
+        break;
+    case GGCMD_READ:
+        h_read(fd, seq, p);
+        break;
+    case GGCMD_READ_BYTES:
+        h_read_bytes(fd, h->cmd, seq, p);
+        break;
+    case GGCMD_HEX_DUMP:
+        h_read_bytes(fd, h->cmd, seq, p);
+        break; /* 同 READ_BYTES，仅 cmd 回填不同 */
+    case GGCMD_WRITE:
+        h_write(fd, seq, p);
+        break;
+    case GGCMD_SET_RESULTS:
+        h_set_results(fd, seq, p);
+        break;
+    case GGCMD_FREEZE:
+        h_freeze(fd, seq, p);
+        break;
+    case GGCMD_UNFREEZE:
+        h_unfreeze(fd, seq, p);
+        break;
+    case GGCMD_FREEZE_RESULTS:
+        h_freeze_results(fd, seq, p);
+        break;
+    case GGCMD_FREEZE_SAVE:
+        h_freeze_save(fd, seq, p);
+        break;
+    case GGCMD_FREEZE_LOAD:
+        h_freeze_load(fd, seq, p);
+        break;
+    case GGCMD_FILTER_RESULTS:
+        h_filter_results(fd, seq, p);
+        break;
+    case GGCMD_SCREENSHOT_ROI:
+        h_screenshot_roi(fd, seq, p);
+        break;
+    case GGCMD_MODULE_BASE:
+        h_module_base(fd, seq, p);
+        break;
+    case GGCMD_CALC_OFFSET:
+        h_calc_offset(fd, seq, p);
+        break;
+    case GGCMD_POINTER_SCAN:
+        h_pointer_scan(fd, seq, p);
+        break;
+    case GGCMD_POINTER_PATH:
+        h_pointer_path(fd, seq, p);
+        break;
+    case GGCMD_PAUSE:
+        h_pause_resume(fd, seq, p, 1);
+        break;
+    case GGCMD_RESUME:
+        h_pause_resume(fd, seq, p, 0);
+        break;
+    case GGCMD_KERNEL_STATUS:
+        h_kernel_status(fd, seq, p);
+        break;
     /* 命令码 28/29 保留占位：GG 核心注入链路（lib5_stub + libKernelGg.so）
      * 已于 2026-10-21 整条删除 —— 该方案实测从未成功，且会改写用户的 lib5.so。
      * 保留枚举值只为不改变后续命令码（wire ABI），旧客户端调用得到明确错误。 */
@@ -371,33 +450,71 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
         send_err(fd, h->cmd, seq, GGERR_BAD_REQUEST,
                  "command removed: GG core injection (lib5_stub/libKernelGg) was deleted");
         break;
-    case GGCMD_SHELL:              h_shell(fd, seq, p); break;
-    case GGCMD_DEVICE_INFO:        h_device_info(fd, seq, p); break;
-    case GGCMD_MODULE_UNHIDE:      h_module_unhide(fd, seq, p); break;
-    case GGCMD_WATCH:              h_watch(fd, seq, p); break;
-    case GGCMD_DISASSEMBLE:        h_disassemble(fd, seq, p); break;
-    case GGCMD_AOB_RESOLVE:        h_aob_resolve(fd, seq, p); break;
-    case GGCMD_VIEW_MEMORY:        h_view_memory(fd, seq, p); break;
-    case GGCMD_RESOLVE_SYMBOL:     h_resolve_symbol(fd, seq, p); break;
-    case GGCMD_POINTER_CHAIN:      h_pointer_chain(fd, seq, p); break;
+    case GGCMD_SHELL:
+        h_shell(fd, seq, p);
+        break;
+    case GGCMD_DEVICE_INFO:
+        h_device_info(fd, seq, p);
+        break;
+    case GGCMD_MODULE_UNHIDE:
+        h_module_unhide(fd, seq, p);
+        break;
+    case GGCMD_WATCH:
+        h_watch(fd, seq, p);
+        break;
+    case GGCMD_DISASSEMBLE:
+        h_disassemble(fd, seq, p);
+        break;
+    case GGCMD_AOB_RESOLVE:
+        h_aob_resolve(fd, seq, p);
+        break;
+    case GGCMD_VIEW_MEMORY:
+        h_view_memory(fd, seq, p);
+        break;
+    case GGCMD_RESOLVE_SYMBOL:
+        h_resolve_symbol(fd, seq, p);
+        break;
+    case GGCMD_POINTER_CHAIN:
+        h_pointer_chain(fd, seq, p);
+        break;
     case GGCMD_SUBSCRIBE_EVENTS:
     case GGCMD_UNSUBSCRIBE_EVENTS:
     case GGCMD_RELAY_EVENT:
         send_err(fd, h->cmd, seq, GGERR_BAD_REQUEST,
                  "command removed: events subsystem was deleted in AI-first mode");
         break;
-    case GGCMD_GHOST_TAP:          h_ghost_tap(fd, seq, p); break;
-    case GGCMD_GHOST_SWIPE:        h_ghost_swipe(fd, seq, p); break;
-    case GGCMD_RESULTS_SAVE:       h_results_save(fd, seq, p); break;
-    case GGCMD_RESULTS_LOAD:       h_results_load(fd, seq, p); break;
-    case GGCMD_RESULTS_REFRESH:    h_results_refresh(fd, seq, p); break;
-    case GGCMD_REGION_DUMP:        h_region_dump(fd, seq, p); break;
-    case GGCMD_REGION_RESTORE:     h_region_restore(fd, seq, p); break;
-    case GGCMD_DUMP_LIST:          h_dump_list(fd, seq, p); break;
-    case GGCMD_REGION_DIFF:        h_region_diff(fd, seq, p); break;
+    case GGCMD_GHOST_TAP:
+        h_ghost_tap(fd, seq, p);
+        break;
+    case GGCMD_GHOST_SWIPE:
+        h_ghost_swipe(fd, seq, p);
+        break;
+    case GGCMD_RESULTS_SAVE:
+        h_results_save(fd, seq, p);
+        break;
+    case GGCMD_RESULTS_LOAD:
+        h_results_load(fd, seq, p);
+        break;
+    case GGCMD_RESULTS_REFRESH:
+        h_results_refresh(fd, seq, p);
+        break;
+    case GGCMD_REGION_DUMP:
+        h_region_dump(fd, seq, p);
+        break;
+    case GGCMD_REGION_RESTORE:
+        h_region_restore(fd, seq, p);
+        break;
+    case GGCMD_DUMP_LIST:
+        h_dump_list(fd, seq, p);
+        break;
+    case GGCMD_REGION_DIFF:
+        h_region_diff(fd, seq, p);
+        break;
     /* AUTH 已在 dispatch 的握手门里提前处理并 return；这里保留 case 只为
      * 消除 -Wswitch 告警并让命令表保持完整。 */
-    case GGCMD_AUTH:               h_auth(fd, seq, p, authed); break;
+    case GGCMD_AUTH:
+        h_auth(fd, seq, p, authed);
+        break;
     default:
         send_err(fd, h->cmd, seq, GGERR_BAD_REQUEST, "unknown command");
         break;
@@ -423,16 +540,16 @@ fast_done:
 
 /* AUTH 成功后把本连接的读超时放宽到正常值。由 h_auth 调用。 */
 void conn_arm_idle_timeout(int fd) {
-    struct timeval tv = { .tv_sec = GG_CONN_IDLE_TIMEOUT_SEC, .tv_usec = 0 };
+    struct timeval tv = {.tv_sec = GG_CONN_IDLE_TIMEOUT_SEC, .tv_usec = 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 }
 
 static void *conn_thread(void *arg) {
     int fd = (int)(intptr_t)arg;
-    int authed = 0;   /* 本连接是否已通过 GGCMD_AUTH；未认证只放行 PING/AUTH */
-    struct timeval tv = { .tv_sec = GG_CONN_PREAUTH_TIMEOUT_SEC, .tv_usec = 0 };
+    int authed = 0; /* 本连接是否已通过 GGCMD_AUTH；未认证只放行 PING/AUTH */
+    struct timeval tv = {.tv_sec = GG_CONN_PREAUTH_TIMEOUT_SEC, .tv_usec = 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    tv.tv_sec = 5;   /* 发送超时收紧: 事件广播 best-effort, 慢客户端最多拖 5s */
+    tv.tv_sec = 5; /* 发送超时收紧: 事件广播 best-effort, 慢客户端最多拖 5s */
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     /* Nagle 必须关：wire 是请求-响应小帧协议，一个响应只有几十字节时，若前一个
      * 小包还没被确认，内核会把后续小包压到对端 delayed ACK（40ms）。实测单点
@@ -440,7 +557,7 @@ static void *conn_thread(void *arg) {
      * 与 send_hdr_payload 的"合并 header+payload"是一套组合拳，缺一个仍会退化。 */
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    clients_register(fd);   /* 事件广播注册表（默认未订阅） */
+    clients_register(fd); /* 事件广播注册表（默认未订阅） */
 
     for (;;) {
         gg_wire_header_t h;
@@ -450,21 +567,20 @@ static void *conn_thread(void *arg) {
          * 隐藏性自检因此误报"日志里没有 channel OK"；顺带省掉每请求一次
          * flash 写）。协议异常的诊断信息在下面各分支里保留。 */
         if (h.magic != GGWM_MAGIC || h.ver != GGWM_VERSION) {
-            log_msg("conn: bad header magic=%08x ver=%u (expect %08x/%u), drop",
-                    (unsigned)h.magic, (unsigned)h.ver,
-                    (unsigned)GGWM_MAGIC, (unsigned)GGWM_VERSION);
+            log_msg("conn: bad header magic=%08x ver=%u (expect %08x/%u), drop", (unsigned)h.magic,
+                    (unsigned)h.ver, (unsigned)GGWM_MAGIC, (unsigned)GGWM_VERSION);
             break;
         }
-        if (h.payload_len > GGWM_MAX_PAYLOAD) {   /* 单帧负载上限 1MiB（见 wire_protocol.h） */
-            log_msg("conn: payload_len %u exceeds max %u, drop",
-                    (unsigned)h.payload_len, (unsigned)GGWM_MAX_PAYLOAD);
+        if (h.payload_len > GGWM_MAX_PAYLOAD) { /* 单帧负载上限 1MiB（见 wire_protocol.h） */
+            log_msg("conn: payload_len %u exceeds max %u, drop", (unsigned)h.payload_len,
+                    (unsigned)GGWM_MAX_PAYLOAD);
             break;
         }
         char *payload = malloc(h.payload_len + 1);
         if (!payload) break;
         if (h.payload_len && read_full(fd, payload, h.payload_len) < 0) {
-            log_msg("conn: payload read failed (len=%u err=%d %s)",
-                    (unsigned)h.payload_len, errno, strerror(errno));
+            log_msg("conn: payload read failed (len=%u err=%d %s)", (unsigned)h.payload_len, errno,
+                    strerror(errno));
             free(payload);
             break;
         }
@@ -517,7 +633,8 @@ static void resolve_deploy_root(void) {
 }
 
 static void print_usage(const char *argv0) {
-    fprintf(stderr,
+    fprintf(
+        stderr,
         "设备端内核守护（KO 驱动方案）\n"
         "用法: %s [--port 34127]\n"
         "           [--driver rwproc]             # 驱动后端\n"
@@ -525,10 +642,13 @@ static void print_usage(const char *argv0) {
         "           [--nk-mem <key>]          # 内存模块 proc 节点 auth key\n"
         "           [--nk-brk <key>]       # 断点模块 proc 节点 auth key\n"
         "           [--wire-key <hex>]            # wire 握手密钥（PC 端须配置同一值）\n"
-        "           [--wire-key-file <path>]      # 从文件读握手密钥（推荐：0600 权限，仅 root 可读）\n"
+        "           [--wire-key-file <path>]      # 从文件读握手密钥（推荐：0600 权限，仅 root "
+        "可读）\n"
         "           [--hwbp]                      # 启用硬件断点（需设备端 brk_driver 已加载）\n"
-        "           [--watch-ptrace]              # 硬件断点改走 ptrace 路径（诊断用；线程多时易 ENOSPC）\n"
-        "           [--ring]                      # 内存命令走 mmap 控制环（去掉数据面 ioctl；未真机验证）\n"
+        "           [--watch-ptrace]              # 硬件断点改走 ptrace 路径（诊断用；线程多时易 "
+        "ENOSPC）\n"
+        "           [--ring]                      # 内存命令走 mmap 控制环（去掉数据面 "
+        "ioctl；未真机验证）\n"
         "           [--log /path/log] [--safe] [--shell]\n",
         argv0);
 }
@@ -543,8 +663,7 @@ static void hide_process(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (argv[i]) memset(argv[i], 0, strlen(argv[i]));
     }
-    for (int i = 0; environ && environ[i]; i++)
-        memset(environ[i], 0, strlen(environ[i]));
+    for (int i = 0; environ && environ[i]; i++) memset(environ[i], 0, strlen(environ[i]));
 }
 
 int main(int argc, char **argv) {
@@ -561,7 +680,7 @@ int main(int argc, char **argv) {
     const char *dtype = dtype_buf;
     const char *rwproc_key = rwproc_key_buf, *rwproc_bp_key = rwproc_bp_key_buf;
     const char *logpath = logpath_buf;
-    int port = 34127;            /* 非常见高位端口，避免 19100 等默认值被扫 */
+    int port = 34127; /* 非常见高位端口，避免 19100 等默认值被扫 */
     snprintf(dtype_buf, sizeof(dtype_buf), "%s", "hook");
     rwproc_key_buf[0] = rwproc_bp_key_buf[0] = logpath_buf[0] = 0;
     wire_key_buf[0] = wire_key_file_buf[0] = 0;
@@ -586,8 +705,7 @@ int main(int argc, char **argv) {
                 return 2;
             }
             port = (int)pv;
-        }
-        else if (strcmp(argv[i], "--driver") == 0 && i + 1 < argc)
+        } else if (strcmp(argv[i], "--driver") == 0 && i + 1 < argc)
             snprintf(dtype_buf, sizeof(dtype_buf), "%s", argv[++i]);
         else if (strcmp(argv[i], "--nk-mem") == 0 && i + 1 < argc)
             snprintf(rwproc_key_buf, sizeof(rwproc_key_buf), "%s", argv[++i]);
@@ -599,11 +717,16 @@ int main(int argc, char **argv) {
             snprintf(wire_key_file_buf, sizeof(wire_key_file_buf), "%s", argv[++i]);
         else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc)
             snprintf(logpath_buf, sizeof(logpath_buf), "%s", argv[++i]);
-        else if (strcmp(argv[i], "--safe") == 0) g_eng.safe_mode = 1;
-        else if (strcmp(argv[i], "--shell") == 0) g_eng.shell_enabled = 1;
-        else if (strcmp(argv[i], "--hwbp") == 0) g_hwbp_allowed = 1;
-        else if (strcmp(argv[i], "--watch-ptrace") == 0) g_force_ptrace_watch = 1;
-        else if (strcmp(argv[i], "--ring") == 0) g_ring_enabled = 1;
+        else if (strcmp(argv[i], "--safe") == 0)
+            g_eng.safe_mode = 1;
+        else if (strcmp(argv[i], "--shell") == 0)
+            g_eng.shell_enabled = 1;
+        else if (strcmp(argv[i], "--hwbp") == 0)
+            g_hwbp_allowed = 1;
+        else if (strcmp(argv[i], "--watch-ptrace") == 0)
+            g_force_ptrace_watch = 1;
+        else if (strcmp(argv[i], "--ring") == 0)
+            g_ring_enabled = 1;
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
@@ -615,7 +738,7 @@ int main(int argc, char **argv) {
     }
 
     /* ---- 握手密钥装载：--wire-key 优先，其次 --wire-key-file，都没有则无鉴权 ----
-     * agentd 以 root 运行且监听回环，设备上任何有 INTERNET 权限的 App 都能连上来调
+     * agentd 以 root 运行且监听回环，设备上任何有 INTERNET 权限的 app_t 都能连上来调
      * SHELL / WRITE。密钥文件应放 0600 且仅 root 可读的目录。
      * 必须在 hide_process() 之前完成：argv 稍后会被清零。 */
     if (wire_key_buf[0]) {
@@ -625,16 +748,14 @@ int main(int argc, char **argv) {
             /* 明确指定了文件却读不出内容，属配置错误：直接失败，不要悄悄
              * 退化成"临时 key"（那样客户端用的是另一份 key，报的是鉴权失败，
              * 真正的原因在启动参数里）。 */
-            fprintf(stderr, "[FATAL] --wire-key-file 无法读取或内容为空: %s\n",
-                    wire_key_file_buf);
+            fprintf(stderr, "[FATAL] --wire-key-file 无法读取或内容为空: %s\n", wire_key_file_buf);
             return 1;
         }
     } else {
         /* 没指定密钥：生成/复用临时 key，而不是放行所有本地连接。 */
         if (load_or_create_ephemeral_key(g_wire_key, sizeof(g_wire_key)) != 0) {
-            fprintf(stderr,
-                    "[FATAL] 未指定 --wire-key/--wire-key-file，且无法生成临时密钥"
-                    "（/dev/urandom 不可读），拒绝启动。\n");
+            fprintf(stderr, "[FATAL] 未指定 --wire-key/--wire-key-file，且无法生成临时密钥"
+                            "（/dev/urandom 不可读），拒绝启动。\n");
             return 1;
         }
         g_wire_key_ephemeral = 1;
@@ -646,8 +767,8 @@ int main(int argc, char **argv) {
                 gg_ephemeral_key_path(), g_wire_key);
         log_msg("wire auth: EPHEMERAL key in use (no --wire-key given)");
     }
-    fprintf(stderr, "wire auth: ENABLED (key %zu chars%s)\n",
-            strlen(g_wire_key), g_wire_key_ephemeral ? ", ephemeral" : "");
+    fprintf(stderr, "wire auth: ENABLED (key %zu chars%s)\n", strlen(g_wire_key),
+            g_wire_key_ephemeral ? ", ephemeral" : "");
 
     /* 进程伪装：清 cmdline 参数与环境（防 ACE 扫 /proc/PID/cmdline）。
      * 只调用一次即可 —— 所有参数值在解析时已 snprintf 到 main() 的 static buffer
@@ -667,8 +788,7 @@ int main(int argc, char **argv) {
             if (!g_eng.logf) close(lfd);
         }
     }
-    log_msg("starting (port=%d driver=%s safe=%d)",
-            port, dtype, g_eng.safe_mode);
+    log_msg("starting (port=%d driver=%s safe=%d)", port, dtype, g_eng.safe_mode);
 
     driver_init_rwproc(&g_eng.drv, rwproc_key, rwproc_bp_key);
     /* 冻结表的锁/线程句柄分配失败在这里必须挡住：freeze_add/freeze_count 不做
@@ -690,15 +810,17 @@ int main(int argc, char **argv) {
     }
 
     int st = driver_self_test(&g_eng.drv);
-    log_msg("driver self-test: %s (%s)",
-            st > 0 ? "channel OK" : "UNAVAILABLE",
+    log_msg("driver self-test: %s (%s)", st > 0 ? "channel OK" : "UNAVAILABLE",
             driver_state_str(g_eng.drv.state));
     if (st < 0) {
         log_msg("WARNING: rwproc channel unavailable; attach/search will fail");
     }
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sfd < 0) { perror("socket"); return 1; }
+    if (sfd < 0) {
+        perror("socket");
+        return 1;
+    }
     /* 关键: 客户端断开后写响应会触发 SIGPIPE, 默认行为是杀死整个进程。
      * 服务端必须忽略 SIGPIPE, 让 send/recv 返回 EPIPE 错误即可。 */
     signal(SIGPIPE, SIG_IGN);
@@ -709,8 +831,14 @@ int main(int argc, char **argv) {
     sa.sin_family = AF_INET;
     sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     sa.sin_port = htons((uint16_t)port);
-    if (bind(sfd, (struct sockaddr *)&sa, sizeof(sa)) < 0) { perror("bind"); return 1; }
-    if (listen(sfd, 8) < 0) { perror("listen"); return 1; }
+    if (bind(sfd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        perror("bind");
+        return 1;
+    }
+    if (listen(sfd, 8) < 0) {
+        perror("listen");
+        return 1;
+    }
     log_msg("listening on 127.0.0.1:%d", port);
 
     /* 进程伪装在上面已经做过一次（参数与驱动初始化之后、listen 之前）；

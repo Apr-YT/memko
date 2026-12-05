@@ -27,14 +27,16 @@ void h_disassemble(int fd, uint32_t seq, cJSON *p) {
         send_err(fd, GGCMD_DISASSEMBLE, seq, GGERR_NO_SESSION, "no session");
         return;
     }
-    const char *as = cJSON_GetObjectItem(p, "addr") ?
-        cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-    if (!as) { send_err(fd, GGCMD_DISASSEMBLE, seq, GGERR_BAD_REQUEST, "addr required"); return; }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (!as) {
+        send_err(fd, GGCMD_DISASSEMBLE, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
     uint64_t addr = strtoull(as, NULL, 0);
-    int length = cJSON_GetObjectItem(p, "length") ?
-        cJSON_GetObjectItem(p, "length")->valueint : 64;
+    int length = cJSON_GetObjectItem(p, "length") ? cJSON_GetObjectItem(p, "length")->valueint : 64;
     if (length <= 0) length = 64;
-    if (length > 4096) length = 4096;   /* 上限 4KB */
+    if (length > 4096) length = 4096; /* 上限 4KB */
 
     /* ARM64 指令必须 4 字节对齐。给个非对齐地址，Capstone 会从错误边界解码，
      * 吐出一两条"看着像指令"的垃圾然后停住 —— 这比直接报错更误导：调用方
@@ -46,7 +48,10 @@ void h_disassemble(int fd, uint32_t seq, cJSON *p) {
     }
 
     uint8_t *buf = malloc((size_t)length);
-    if (!buf) { send_err(fd, GGCMD_DISASSEMBLE, seq, GGERR_INTERNAL, "oom"); return; }
+    if (!buf) {
+        send_err(fd, GGCMD_DISASSEMBLE, seq, GGERR_INTERNAL, "oom");
+        return;
+    }
     ssize_t got = driver_read(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)length);
     if (got <= 0) {
         free(buf);
@@ -58,8 +63,7 @@ void h_disassemble(int fd, uint32_t seq, cJSON *p) {
     char ops[GG_DISASM_MAX_INSNS][128];
     char bytes[GG_DISASM_MAX_INSNS][32];
     char comment[GG_DISASM_MAX_INSNS][64];
-    int n = disasm_a64(buf, (size_t)got, addr, mnem, ops, bytes, comment,
-                       GG_DISASM_MAX_INSNS);
+    int n = disasm_a64(buf, (size_t)got, addr, mnem, ops, bytes, comment, GG_DISASM_MAX_INSNS);
     free(buf);
     if (n < 0) {
         send_err(fd, GGCMD_DISASSEMBLE, seq, GGERR_INTERNAL, "capstone init failed");
@@ -106,8 +110,8 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
             int probe = rwproc_hwbp_probe(&g_eng.drv);
             g_hwbp_probe_rc = probe;
             g_hwbp_probe = (probe == 6) ? 1 : 0;
-            log_msg("hwbp probe: GET_NUM_BRPS=%d (expect 6) -> %s",
-                    probe, g_hwbp_probe ? "usable" : "refused");
+            log_msg("hwbp probe: GET_NUM_BRPS=%d (expect 6) -> %s", probe,
+                    g_hwbp_probe ? "usable" : "refused");
         }
         if (!g_hwbp_allowed && !g_hwbp_probe) {
             cJSON_Delete(r);
@@ -134,14 +138,17 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
             send_err(fd, GGCMD_WATCH, seq, GGERR_NO_SESSION, "no session");
             return;
         }
-        const char *as = cJSON_GetObjectItem(p, "addr") ?
-            cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-        if (!as) { cJSON_Delete(r); send_err(fd, GGCMD_WATCH, seq, GGERR_BAD_REQUEST, "addr required"); return; }
+        const char *as =
+            cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+        if (!as) {
+            cJSON_Delete(r);
+            send_err(fd, GGCMD_WATCH, seq, GGERR_BAD_REQUEST, "addr required");
+            return;
+        }
         uint64_t addr = strtoull(as, NULL, 0);
-        int btype = cJSON_GetObjectItem(p, "type") ?
-            cJSON_GetObjectItem(p, "type")->valueint : HW_BP_TYPE_W;
-        int blen = cJSON_GetObjectItem(p, "len") ?
-            cJSON_GetObjectItem(p, "len")->valueint : 4;
+        int btype = cJSON_GetObjectItem(p, "type") ? cJSON_GetObjectItem(p, "type")->valueint
+                                                   : HW_BP_TYPE_W;
+        int blen = cJSON_GetObjectItem(p, "len") ? cJSON_GetObjectItem(p, "len")->valueint : 4;
         /* 不再在这里 watch_stop：watch_start 内部按槽位管理，同址覆盖、
          * 异址并存。旧的「每次 set 先清掉旧的」让用户无法同时监视多个
          * 地址，而且旧句柄没被 UNINST，等于泄漏内核槽位。 */
@@ -171,8 +178,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
             int rc = watch_stop_addr(&g_watch, addr);
             cJSON_AddBoolToObject(r, "active", g_watch.active ? 1 : 0);
             cJSON_AddNumberToObject(r, "cleared", rc == 0 ? 1 : 0);
-            if (rc != 0)
-                cJSON_AddStringToObject(r, "info", "no such breakpoint address");
+            if (rc != 0) cJSON_AddStringToObject(r, "info", "no such breakpoint address");
         } else {
             watch_stop(&g_watch);
             cJSON_AddBoolToObject(r, "active", 0);
@@ -198,8 +204,7 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
         if (hits) {
             n = watch_poll(&g_watch, &g_eng.drv, hits, POLL_CAP);
         } else {
-            send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED,
-                     "out of memory allocating hit buffer");
+            send_err(fd, GGCMD_WATCH, seq, GGERR_DEGRADED, "out of memory allocating hit buffer");
             cJSON_Delete(r);
             return;
         }
@@ -220,14 +225,18 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
             send_err(fd, GGCMD_WATCH, seq, GGERR_NO_SESSION, "no session");
             return;
         }
-        uint64_t pc = cJSON_GetObjectItem(p, "pc") ?
-            strtoull(cJSON_GetObjectItem(p, "pc")->valuestring, NULL, 0) : 0;
-        uint64_t fp = cJSON_GetObjectItem(p, "fp") ?
-            strtoull(cJSON_GetObjectItem(p, "fp")->valuestring, NULL, 0) : 0;
-        uint64_t sp = cJSON_GetObjectItem(p, "sp") ?
-            strtoull(cJSON_GetObjectItem(p, "sp")->valuestring, NULL, 0) : 0;
-        uint64_t lr = cJSON_GetObjectItem(p, "lr") ?
-            strtoull(cJSON_GetObjectItem(p, "lr")->valuestring, NULL, 0) : 0;
+        uint64_t pc = cJSON_GetObjectItem(p, "pc")
+                          ? strtoull(cJSON_GetObjectItem(p, "pc")->valuestring, NULL, 0)
+                          : 0;
+        uint64_t fp = cJSON_GetObjectItem(p, "fp")
+                          ? strtoull(cJSON_GetObjectItem(p, "fp")->valuestring, NULL, 0)
+                          : 0;
+        uint64_t sp = cJSON_GetObjectItem(p, "sp")
+                          ? strtoull(cJSON_GetObjectItem(p, "sp")->valuestring, NULL, 0)
+                          : 0;
+        uint64_t lr = cJSON_GetObjectItem(p, "lr")
+                          ? strtoull(cJSON_GetObjectItem(p, "lr")->valuestring, NULL, 0)
+                          : 0;
         gg_watch_hit_t hit;
         watch_inject(&g_watch, &g_eng.drv, g_eng.session_pid, pc, fp, sp, lr, 0, &hit);
         cJSON_AddNumberToObject(r, "hits", 1);
@@ -242,9 +251,16 @@ void h_watch(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_module_base(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *name = cJSON_GetObjectItem(p, "name") ? cJSON_GetObjectItem(p, "name")->valuestring : NULL;
-    if (!name) { send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_BAD_REQUEST, "name required"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *name =
+        cJSON_GetObjectItem(p, "name") ? cJSON_GetObjectItem(p, "name")->valuestring : NULL;
+    if (!name) {
+        send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_BAD_REQUEST, "name required");
+        return;
+    }
     size_t nm = 0;
     gg_module_t *mods = process_modules(g_eng.session_pid, &nm);
     cJSON *r = cJSON_CreateObject();
@@ -261,17 +277,24 @@ void h_module_base(int fd, uint32_t seq, cJSON *p) {
         }
     }
     free(mods);
-    if (!found) { send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_NOT_FOUND, "module not found"); return; }
+    if (!found) {
+        send_err(fd, GGCMD_MODULE_BASE, seq, GGERR_NOT_FOUND, "module not found");
+        return;
+    }
     send_ok(fd, GGCMD_MODULE_BASE, seq, r);
     cJSON_Delete(r);
 }
 
 void h_calc_offset(int fd, uint32_t seq, cJSON *p) {
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-    if (!as) { send_err(fd, GGCMD_CALC_OFFSET, seq, GGERR_BAD_REQUEST, "addr required"); return; }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (!as) {
+        send_err(fd, GGCMD_CALC_OFFSET, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
     uint64_t addr = strtoull(as, NULL, 0);
-    const char *modname = cJSON_GetObjectItem(p, "module") ?
-        cJSON_GetObjectItem(p, "module")->valuestring : NULL;
+    const char *modname =
+        cJSON_GetObjectItem(p, "module") ? cJSON_GetObjectItem(p, "module")->valuestring : NULL;
     if (modname && g_eng.session_pid > 0) {
         size_t nm = 0;
         gg_module_t *mods = process_modules(g_eng.session_pid, &nm);
@@ -303,9 +326,13 @@ void h_calc_offset(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_POINTER_SCAN, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_POINTER_SCAN, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     int type = parse_vt(p, VT_QWORD);
-    size_t cap = cJSON_GetObjectItem(p, "cap") ? (size_t)cJSON_GetObjectItem(p, "cap")->valuedouble : 5000;
+    size_t cap =
+        cJSON_GetObjectItem(p, "cap") ? (size_t)cJSON_GetObjectItem(p, "cap")->valuedouble : 5000;
     /* cap 直接来自客户端，必须钳制：否则 cap=1e9 会 malloc 数十 GB，
      * 而 malloc 失败后原代码仍把 NULL 交给 pointer_scan 和下面的解引用。 */
     if (cap == 0) cap = 5000;
@@ -325,12 +352,17 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
     int aligned = 1;
     cJSON *ja = cJSON_GetObjectItem(p, "aligned");
     if (ja) {
-        if (cJSON_IsBool(ja)) aligned = cJSON_IsTrue(ja) ? 1 : 0;
-        else if (cJSON_IsNumber(ja)) aligned = ja->valueint ? 1 : 0;
+        if (cJSON_IsBool(ja))
+            aligned = cJSON_IsTrue(ja) ? 1 : 0;
+        else if (cJSON_IsNumber(ja))
+            aligned = ja->valueint ? 1 : 0;
     }
 
     gg_pointer_hit_t *hits = malloc(cap * sizeof(gg_pointer_hit_t));
-    if (!hits) { send_err(fd, GGCMD_POINTER_SCAN, seq, GGERR_INTERNAL, "oom"); return; }
+    if (!hits) {
+        send_err(fd, GGCMD_POINTER_SCAN, seq, GGERR_INTERNAL, "oom");
+        return;
+    }
 
     /* addr：单目标模式。不传则扫"当前结果集的每个地址"（旧行为）。
      *
@@ -357,9 +389,8 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
                  "no targets: result set is empty and addr not given");
         return;
     }
-    size_t n = pointer_scan(&g_eng.drv, g_eng.session_pid,
-                            tg, nt, type,
-                            lookback, aligned, hits, cap);
+    size_t n =
+        pointer_scan(&g_eng.drv, g_eng.session_pid, tg, nt, type, lookback, aligned, hits, cap);
     cJSON *r = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(r, "hits");
     for (size_t i = 0; i < n; i++) {
@@ -384,7 +415,10 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
  * 锚点取"路径非空的映射段"：.so / dex / apk 的地址同版本下每次启动都一样；匿名段、
  * [heap]、[stack] 不稳定，不能当链终点。 */
 void h_pointer_path(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
 
     uint64_t target = 0;
     cJSON *ja = cJSON_GetObjectItem(p, "addr");
@@ -411,8 +445,10 @@ void h_pointer_path(int fd, uint32_t seq, cJSON *p) {
     uint64_t lookback = 0x1000;
     cJSON *jl = cJSON_GetObjectItem(p, "lookback");
     if (cJSON_IsNumber(jl)) {
-        if (jl->valuedouble <= 0) lookback = 0;
-        else lookback = (uint64_t)jl->valuedouble;
+        if (jl->valuedouble <= 0)
+            lookback = 0;
+        else
+            lookback = (uint64_t)jl->valuedouble;
         if (lookback > 0x10000) lookback = 0x10000;
     }
 
@@ -427,28 +463,41 @@ void h_pointer_path(int fd, uint32_t seq, cJSON *p) {
 
     size_t nmaps = 0;
     gg_map_region_t *maps = process_maps(g_eng.session_pid, &nmaps);
-    if (!maps) { send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_INTERNAL, "maps unavailable"); return; }
+    if (!maps) {
+        send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_INTERNAL, "maps unavailable");
+        return;
+    }
 
     gg_map_region_t *anchors = malloc((nmaps ? nmaps : 1) * sizeof(*anchors));
-    if (!anchors) { free(maps); send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_INTERNAL, "oom"); return; }
+    if (!anchors) {
+        free(maps);
+        send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_INTERNAL, "oom");
+        return;
+    }
     size_t na = 0;
     for (size_t i = 0; i < nmaps; i++) {
-        if (!maps[i].path[0]) continue;                       /* 匿名段不是锚点 */
+        if (!maps[i].path[0]) continue; /* 匿名段不是锚点 */
         if (modfilt && !strstr(maps[i].path, modfilt)) continue;
         anchors[na++] = maps[i];
     }
     if (na == 0) {
-        free(anchors); free(maps);
+        free(anchors);
+        free(maps);
         send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_BAD_REQUEST,
                  modfilt ? "module not found in maps (check the name)" : "no file-backed mappings");
         return;
     }
 
     gg_pointer_chain_t *chains = malloc(cap * sizeof(*chains));
-    if (!chains) { free(anchors); free(maps); send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_INTERNAL, "oom"); return; }
+    if (!chains) {
+        free(anchors);
+        free(maps);
+        send_err(fd, GGCMD_POINTER_PATH, seq, GGERR_INTERNAL, "oom");
+        return;
+    }
 
-    size_t n = pointer_chain_scan(&g_eng.drv, g_eng.session_pid, target, type,
-                                  depth, lookback, anchors, na, chains, cap);
+    size_t n = pointer_chain_scan(&g_eng.drv, g_eng.session_pid, target, type, depth, lookback,
+                                  anchors, na, chains, cap);
     free(anchors);
 
     cJSON *r = cJSON_CreateObject();
@@ -508,8 +557,8 @@ void h_pointer_path(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddStringToObject(r, "lookback", b);
     cJSON_AddNumberToObject(r, "anchors", (double)na);
     if (n == cap)
-        cJSON_AddStringToObject(r, "warning",
-            "结果被 cap 截断：链可能更多。缩小 module 范围或降低 lookback 再看");
+        cJSON_AddStringToObject(
+            r, "warning", "结果被 cap 截断：链可能更多。缩小 module 范围或降低 lookback 再看");
 
     free(chains);
     free(maps);
@@ -518,7 +567,7 @@ void h_pointer_path(int fd, uint32_t seq, cJSON *p) {
 }
 
 /* watch_hit_json: 把一次硬件断点命中转成 JSON
- * 之前同时被 event_watch_hit（事件广播）和 h_watch poll 调用；
+ * 之前同时被 EVENT_WATCH_HIT（事件广播）和 h_watch poll 调用；
  * 事件系统删除后只剩 poll 一条消费路径，移到 watch 域更合理。 */
 cJSON *watch_hit_json(const gg_watch_hit_t *h) {
     cJSON *o = cJSON_CreateObject();
@@ -536,9 +585,13 @@ cJSON *watch_hit_json(const gg_watch_hit_t *h) {
         cJSON_AddStringToObject(o, "bp_addr", tmp);
     }
     char rx[5][32];
-    for (int k = 0; k < 5; k++) snprintf(rx[k], sizeof(rx[k]), "0x%llx",
-        (unsigned long long)(k == 0 ? h->r0 : k == 1 ? h->r1 :
-         k == 2 ? h->r2 : k == 3 ? h->r3 : h->r4));
+    for (int k = 0; k < 5; k++)
+        snprintf(rx[k], sizeof(rx[k]), "0x%llx",
+                 (unsigned long long)(k == 0   ? h->r0
+                                      : k == 1 ? h->r1
+                                      : k == 2 ? h->r2
+                                      : k == 3 ? h->r3
+                                               : h->r4));
     cJSON_AddStringToObject(o, "r0", rx[0]);
     cJSON_AddStringToObject(o, "r1", rx[1]);
     cJSON_AddStringToObject(o, "r2", rx[2]);
@@ -598,18 +651,24 @@ static int split_operands(const char *ops, char parts[][48], int max) {
     if (!ops || max <= 0) return 0;
     memset(parts[0], 0, 48);
     for (const char *s = ops; *s && n < max; s++) {
-        if (*s == '[') depth++;
-        else if (*s == ']') depth--;
+        if (*s == '[')
+            depth++;
+        else if (*s == ']')
+            depth--;
         if (*s == ',' && depth == 0) {
             parts[n][len] = 0;
-            n++; len = 0;
+            n++;
+            len = 0;
             if (n < max) memset(parts[n], 0, 48);
             while (s[1] == ' ') s++;
             continue;
         }
         if (*s != ' ' && len < 47) parts[n][len++] = *s;
     }
-    if (len && n < max) { parts[n][len] = 0; n++; }
+    if (len && n < max) {
+        parts[n][len] = 0;
+        n++;
+    }
     return n;
 }
 
@@ -648,9 +707,12 @@ void h_aob_resolve(int fd, uint32_t seq, cJSON *p) {
         send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_NO_SESSION, "no session");
         return;
     }
-    const char *ps = cJSON_GetObjectItem(p, "pattern") ?
-        cJSON_GetObjectItem(p, "pattern")->valuestring : NULL;
-    if (!ps) { send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_BAD_REQUEST, "pattern required"); return; }
+    const char *ps =
+        cJSON_GetObjectItem(p, "pattern") ? cJSON_GetObjectItem(p, "pattern")->valuestring : NULL;
+    if (!ps) {
+        send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_BAD_REQUEST, "pattern required");
+        return;
+    }
 
     int back = cJSON_GetObjectItem(p, "back") ? cJSON_GetObjectItem(p, "back")->valueint : 32;
     int max_hits = cJSON_GetObjectItem(p, "count") ? cJSON_GetObjectItem(p, "count")->valueint : 8;
@@ -664,15 +726,23 @@ void h_aob_resolve(int fd, uint32_t seq, cJSON *p) {
 
     uint8_t pat[256], mask[256];
     int plen = parse_hex_pattern_masked(ps, pat, mask, sizeof(pat));
-    if (plen <= 0) { send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_BAD_REQUEST, "bad pattern"); return; }
+    if (plen <= 0) {
+        send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_BAD_REQUEST, "bad pattern");
+        return;
+    }
 
     gg_results_t *r = &g_eng.results;
-    int64_t found = search_aob(&g_eng.drv, g_eng.session_pid, r, pat, mask, (size_t)plen, REGION_WRITABLE, NULL);
-    if (found < 0) { send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_INTERNAL, "aob search failed"); return; }
+    int64_t found = search_aob(&g_eng.drv, g_eng.session_pid, r, pat, mask, (size_t)plen,
+                               REGION_WRITABLE, NULL);
+    if (found < 0) {
+        send_err(fd, GGCMD_AOB_RESOLVE, seq, GGERR_INTERNAL, "aob search failed");
+        return;
+    }
     /* 签名通常在代码段（r-x），可写区扫不到 —— 这时必须扫 REGION_ALL。
      * 注意不能用 REGION_ANONYMOUS：那只是匿名映射（堆/栈），不含 .so 的代码段。 */
     if (found == 0) {
-        found = search_aob(&g_eng.drv, g_eng.session_pid, r, pat, mask, (size_t)plen, REGION_ALL, NULL);
+        found =
+            search_aob(&g_eng.drv, g_eng.session_pid, r, pat, mask, (size_t)plen, REGION_ALL, NULL);
         if (found < 0) found = 0;
     }
 
@@ -684,12 +754,15 @@ void h_aob_resolve(int fd, uint32_t seq, cJSON *p) {
     for (size_t h = 0; h < take; h++) {
         uint64_t hit = r->addrs[h];
         uint64_t start = (hit >= (uint64_t)back) ? hit - (uint64_t)back : hit;
-        start &= ~(uint64_t)3;                  /* adrp 必须落在 4 字节边界 */
+        start &= ~(uint64_t)3; /* adrp 必须落在 4 字节边界 */
         size_t want = (size_t)back + 64;
         uint8_t *code = malloc(want);
         if (!code) continue;
         ssize_t got = driver_read(&g_eng.drv, g_eng.session_pid, start, code, want);
-        if (got <= 0) { free(code); continue; }
+        if (got <= 0) {
+            free(code);
+            continue;
+        }
 
         char mnem[64][64], ops[64][128], byt[64][32], cmt[64][64];
         int n = disasm_a64(code, (size_t)got, start, mnem, ops, byt, cmt, 64);

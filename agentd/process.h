@@ -10,14 +10,14 @@
 extern "C" {
 #endif
 
-#define GG_PROC_NAME_MAX  256
-#define GG_MOD_NAME_MAX   256
+#define GG_PROC_NAME_MAX 256
+#define GG_MOD_NAME_MAX 256
 
 typedef struct gg_proc_entry {
     pid_t pid;
-    char  name[GG_PROC_NAME_MAX];   /* cmdline 拼接（截断） */
-    char  comm[64];
-    int   uid;
+    char name[GG_PROC_NAME_MAX]; /* cmdline 拼接（截断） */
+    char comm[64];
+    int uid;
 } gg_proc_entry_t;
 
 /* 返回 malloc 数组 + 计数；调用方 free()。 */
@@ -25,8 +25,8 @@ gg_proc_entry_t *process_list(size_t *out_count, const char *filter);
 
 typedef struct gg_map_region {
     uint64_t start, end;
-    char     perms[5];        /* rwxp */
-    char     path[GG_MOD_NAME_MAX];  /* 匿名为 "" */
+    char perms[5];              /* rwxp */
+    char path[GG_MOD_NAME_MAX]; /* 匿名为 "" */
 } gg_map_region_t;
 
 /* 解析 /proc/<pid>/maps，返回 malloc 数组 + 计数（会话级缓存副本，TTL 5s）。
@@ -50,7 +50,7 @@ int region_matches(const gg_map_region_t *r, int region_type);
 
 /* 模块列表（路径+基址+大小），返回 malloc 数组 + 计数。 */
 typedef struct gg_module {
-    char     path[GG_MOD_NAME_MAX];
+    char path[GG_MOD_NAME_MAX];
     uint64_t base;
     uint64_t size;
 } gg_module_t;
@@ -58,8 +58,7 @@ gg_module_t *process_modules(pid_t pid, size_t *out_count);
 
 /* 地址归属解析：找包含 addr 的映射段，返回其文件路径/模块基址/段内偏移。
  * 命中匿名区域返回 -1（path 置空）。成功返回 0。 */
-int process_resolve_addr(pid_t pid, uint64_t addr,
-                         char *path, size_t pathsz, uint64_t *module_base,
+int process_resolve_addr(pid_t pid, uint64_t addr, char *path, size_t pathsz, uint64_t *module_base,
                          uint64_t *offset);
 
 int process_exists(pid_t pid);
@@ -70,8 +69,8 @@ int process_exists(pid_t pid);
  * 新进程可能拿到同一个号，只比对 pid 会认错人（写到无关进程内存里，
  * 而且没有任何报错）。 */
 uint64_t process_starttime(pid_t pid);
-int process_is_64bit(pid_t pid);   /* 1=64 位, 0=32 位, -1=未知 */
-int process_uid(pid_t pid);        /* -1=未知 */
+int process_is_64bit(pid_t pid); /* 1=64 位, 0=32 位, -1=未知 */
+int process_uid(pid_t pid);      /* -1=未知 */
 
 #ifdef __cplusplus
 }

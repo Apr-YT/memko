@@ -110,8 +110,8 @@ RE_TYPEDEF_SIMPLE = re.compile(
 # 前面是 `)` 时仍算强转：`(unsigned long long)(uint64_t)x` 是两处。
 RE_C_CAST = re.compile(
     r"(?<![A-Za-z0-9_])\((?:unsigned[ \t]+|signed[ \t]+)?"
-    r"(?:char|short|int|long|float|double|size_t|void|"
-    r"[uUiI]\w*_t)(?:[ \t]*\*+)?\)[ \t]*(?![ \t]*[)\d\-\+])"
+    r"(?:long[ \t]+long|long[ \t]+double|char|short|int|long|float|double|size_t|void|"
+    r"[uUiI]\w*_t)(?:[ \t]*\*+)?\)[ \t]*(?![ \t]*\))"
 )
 
 RE_ENUM = re.compile(r"enum[ \t]+(?:\w+[ \t\n]*)\{(.*?)\}", re.S)
@@ -563,9 +563,19 @@ def print_results(results):
     print("合计 %d 处" % total)
 
 
+def normalize_key(key):
+    """键里的说明文本可能含空白，例如 c_cast 的 `(float *)`。clang-format 会把它
+    改成 `(float*)`，同一次违规换个空格就被当成"新增"。把说明部分的空白去掉，
+    让键只依赖语义，不受格式化影响。旧基线读入时也走这里。"""
+    head, sep, msg = key.partition("|")
+    if not sep:
+        return re.sub(r"\s+", "", key)
+    return "%s|%s" % (head, re.sub(r"\s+", "", msg))
+
+
 def item_key(item):
     """违规的稳定标识：文件 + 说明。不含行号——行号随编辑漂移，会导致假新增。"""
-    return "%s|%s" % (item[0], item[2])
+    return normalize_key("%s|%s" % (item[0], item[2]))
 
 
 def key_counts(items):
@@ -606,9 +616,16 @@ def load_baseline():
     out = {}
     for rule, val in items.items():
         if isinstance(val, dict):
-            out[rule] = {k: int(n) for k, n in val.items()}
+            pairs = ((k, int(n)) for k, n in val.items())
         elif isinstance(val, list):
-            out[rule] = {k: 1 for k in val}
+            pairs = ((k, 1) for k in val)
+        else:
+            continue
+        merged = {}
+        for k, n in pairs:
+            nk = normalize_key(k)
+            merged[nk] = merged.get(nk, 0) + n
+        out[rule] = merged
     return out
 
 

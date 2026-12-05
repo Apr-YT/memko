@@ -565,12 +565,12 @@ int main(void) {
         results_init(&r, 0);
         search_exact(NULL, 0, &r, VT_DWORD, 0xCAFEBABEu, 0, NULL);
         r.exact_vals[0] = 0x12345678ull;   /* 模拟"最近一轮值"≠搜索值 */
-        char *json = results_serialize(&r, VT_DWORD);
-        check(json != NULL, "14) serialize 非空");
+        char *json_t = results_serialize(&r, VT_DWORD);
+        check(json_t != NULL, "14) serialize 非空");
         /* round-trip 到新结果集 */
         gg_results_t r2; memset(&r2, 0, sizeof(r2));
-        int64_t n = results_deserialize(&r2, json);
-        free(json);
+        int64_t n = results_deserialize(&r2, json_t);
+        free(json_t);
         check(n == 1 && r2.count == 1, "14) deserialize 恢复 1 条");
         check(r2.addrs[0] == a, "14) 地址一致");
         check(r2.exact_vt == VT_DWORD && r2.exact_vals_valid == 1,

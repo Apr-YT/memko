@@ -10,14 +10,14 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（27,518 行，不含测试与第三方）
+## 2. 进程边界与代码量（28,829 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,154 |
-| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,538 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 11,010 |
-| 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 255 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,309 |
+| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,748 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 11,957 |
+| 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 254 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,561 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
@@ -46,46 +46,46 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（13 文件 / 4,154 行）
+### PC 侧 `server/`（13 文件 / 4,309 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `session.cpp` | 1483 | 全部工具 handler（表驱动 `kTools[]`）+ 参数规范化 + `save_to` 落盘收敛 |
-| `device/agent_client.cpp` | 763 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
-| `mcp/schema.cpp` | 664 | 工具 schema，与 handler 的单一对齐点 |
-| `main.cpp` | 235 | 入口、配置校验、stdio/HTTP 双传输 |
-| `annotations.cpp` | 182 | 标注库（纯本地，不经设备） |
-| `shared_ctx.h` | 177 | UI ↔ AI 共享上下文的文件通道（header-only） |
-| `mcp/protocol.cpp` | 157 | JSON-RPC 分层、错误码、batch |
-| `net_guard.h` | 133 | 监听地址白名单（header-only，可单测） |
+| `session.cpp` | 1530 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
+| `device/agent_client.cpp` | 809 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
+| `mcp/schema.cpp` | 690 | 工具 schema，与 handler 的单一对齐点 |
+| `main.cpp` | 256 | 入口、配置校验、stdio/HTTP 双传输 |
+| `annotations.cpp` | 181 | 标注库（纯本地，不经设备） |
+| `shared_ctx.h` | 174 | UI ↔ AI 共享上下文的文件通道（header-only） |
+| `mcp/protocol.cpp` | 173 | JSON-RPC 分层、错误码、batch |
+| `net_guard.h` | 136 | 监听地址白名单（header-only，可单测） |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 11,010 行）
+### 设备侧 `agentd/`（32 文件 / 11,957 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `search.c` | 2014 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
-| `driver.c` | 1087 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
-| `cmd_analyze.c` | 766 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
-| `main.c` | 749 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
-| `cmd_search.c` | 696 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
-| `cmd_mem.c` | 575 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
-| `watch.c` | 558 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
-| `dump.c` | 443 | 区域快照纯函数层：32B 头、流式 FNV、分块循环、diff 状态机 |
-| `process.c` | 427 | 进程枚举、maps 解析与 4 槽缓存、`process_starttime()` |
-| `cmd_view.c` | 313 | 结构化查看内存 / 符号解析 / 指针链 |
-| `cmd_proc.c` | 304 | 会话域（attach/detach/session_guard） |
-| `freeze.c` | 301 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
-| `elfsym.c` | 249 | ELF `.dynsym`/`.symtab` 最近符号（有界读取） |
-| `wire_io.c` | 231 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
-| `screen.c` | 230 | screencap raw → ROI 灰度降采样（不做 OCR） |
-| `wire_auth.c` | 141 | 常量时间比较、临时密钥落盘、AUTH |
-| `cmd_shell.c` | 167 | 白名单 argv 直执行（fork+execvp，双超时） |
-| `cmd_status.c` | 154 | kernel_status / device_info / module_unhide / 快速通道 |
-| `ko_version.c` | 111 | 版本族匹配、KO 文件名版本提取 |
-| `disasm.c` | 85 | Capstone ARM64 封装 + 注释启发式 |
-| `cmd_touch.c` | 68 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
-| 头文件 11 个 | 1,341 | `search.h` 291 / `agentd_internal.h` 243 / `driver.h` 235 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
+| `search.c` | 2236 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
+| `driver.c` | 1102 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
+| `cmd_analyze.c` | 839 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
+| `main.c` | 877 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
+| `cmd_search.c` | 839 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
+| `cmd_mem.c` | 715 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
+| `watch.c` | 576 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
+| `dump.c` | 476 | 区域快照纯函数层：32B 头、流式 FNV、分块循环、diff 状态机 |
+| `process.c` | 484 | 进程枚举、maps 解析与 4 槽缓存、`process_starttime()` |
+| `cmd_view.c` | 356 | 结构化查看内存 / 符号解析 / 指针链 |
+| `cmd_proc.c` | 309 | 会话域（attach/detach/session_guard） |
+| `freeze.c` | 323 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
+| `elfsym.c` | 260 | ELF `.dynsym`/`.symtab` 最近符号（有界读取） |
+| `wire_io.c` | 246 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
+| `screen.c` | 237 | screencap raw → ROI 灰度降采样（不做 OCR） |
+| `wire_auth.c` | 146 | 常量时间比较、临时密钥落盘、AUTH |
+| `cmd_shell.c` | 195 | 白名单 argv 直执行（fork+execvp，双超时） |
+| `cmd_status.c` | 156 | kernel_status / device_info / module_unhide / 快速通道 |
+| `ko_version.c` | 115 | 版本族匹配、KO 文件名版本提取 |
+| `disasm.c` | 87 | Capstone ARM64 封装 + 注释启发式 |
+| `cmd_touch.c` | 65 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
+| 头文件 11 个 | 1,318 | `search.h` 291 / `agentd_internal.h` 243 / `driver.h` 235 / `dump.h` 147 / `watch.h` 146 / 其余 6 个 |
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
@@ -257,7 +257,7 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 | 单帧 1MiB / 重组 8MiB | 硬上限，`get_results` 10000 条约 510–740KB |
 | wire 负载混淆 | 滚动 XOR，seed 固定 `0xA5`，是混淆不是加密 |
 | 读路径 `force` | `is_force_read`（`rw_driver.c:116`，参数 `param3==1`）永久禁用，本机内核 panic。**与 insmod `force=1`（`:592` 强占锁，在用）同名不同物**，别混 |
-| 冻结容量 | 256 槽 / 100ms 全量重写，与搜索共用 `rwproc_mtx` |
+| 冻结容量 | 256 槽 / 100ms 全量重写，与搜索共用 `g_rwproc_mtx` |
 | 多客户端共享结果集 | `g_eng` 单例，PC 端会话锁串行化整次调用 |
 | KO 源码双份 | `ko/` 快照 + `build/rwProcMem33/` 工作副本，护栏比对 |
 | pagemap 驻留筛选 | 只真机生效，Windows 单测走 fallback 分支 |

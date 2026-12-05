@@ -33,8 +33,7 @@ pthread_mutex_t g_send_mtx = PTHREAD_MUTEX_INITIALIZER;
  *
  * 拷贝代价：plen 最大 1MiB，多一次 memcpy 是 µs 级，远小于省下的 40ms。
  * 栈缓冲覆盖常见小响应，避免每次 malloc/free。 */
-static int send_hdr_payload(int fd, const gg_wire_header_t *h,
-                            const void *payload, size_t plen) {
+static int send_hdr_payload(int fd, const gg_wire_header_t *h, const void *payload, size_t plen) {
     size_t total = sizeof(*h) + plen;
     unsigned char stackbuf[2048];
     unsigned char *buf = stackbuf;
@@ -52,13 +51,12 @@ static int send_hdr_payload(int fd, const gg_wire_header_t *h,
     return rc;
 }
 
-int send_frame(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
-                      char *payload, size_t plen) {
+int send_frame(int fd, uint16_t cmd, uint32_t seq, uint32_t flags, char *payload, size_t plen) {
     /* 与接收侧同一个上限：超限帧发出去只会被 PC 端判为非法帧并断开连接，
      * 不如在这里明确失败（也避免 plen 被截断成 uint32）。 */
     if (plen > GGWM_MAX_PAYLOAD) {
-        log_msg("send_frame: payload %zu exceeds GGWM_MAX_PAYLOAD %u",
-                plen, (unsigned)GGWM_MAX_PAYLOAD);
+        log_msg("send_frame: payload %zu exceeds GGWM_MAX_PAYLOAD %u", plen,
+                (unsigned)GGWM_MAX_PAYLOAD);
         return -1;
     }
     gg_wire_header_t h;
@@ -92,8 +90,8 @@ int send_frame(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
 /* 分片发送：切成 ≤ GGWM_MAX_PAYLOAD 的块，除最后一块外都带 GGWF_MORE。
  * XOR 必须逐片独立（接收端按帧解密，整体加密后再切会让第二片起的偏移全错），
  * 整组在同一次 g_send_mtx 持有期间发完。 */
-int send_frame_fragmented(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
-                                 const char *payload, size_t plen) {
+int send_frame_fragmented(int fd, uint16_t cmd, uint32_t seq, uint32_t flags, const char *payload,
+                          size_t plen) {
     int rc = 0;
     pthread_mutex_lock(&g_send_mtx);
     size_t off = 0;
@@ -102,7 +100,10 @@ int send_frame_fragmented(int fd, uint16_t cmd, uint32_t seq, uint32_t flags,
         if (chunk > (size_t)GGWM_MAX_PAYLOAD) chunk = (size_t)GGWM_MAX_PAYLOAD;
         int more = (off + chunk < plen);
         char *enc = malloc(chunk);
-        if (!enc) { rc = -1; break; }
+        if (!enc) {
+            rc = -1;
+            break;
+        }
         memcpy(enc, payload + off, chunk);
         gg_xor_payload((unsigned char *)enc, chunk);
 
@@ -138,8 +139,7 @@ void send_ok(int fd, uint16_t cmd, uint32_t seq, cJSON *res) {
     if (!gg_payload_fits(len) && client_supports_frag(fd)) {
         /* 客户端声明过能重组（AUTH 带 "frag":1）→ 分片发完整结果。
          * 旧客户端没声明，下面仍走 GGERR_CAP —— 不能让它们收到看不懂的帧。 */
-        log_msg("send_ok: %zu bytes > %u, sending fragmented", len,
-                (unsigned)GGWM_MAX_PAYLOAD);
+        log_msg("send_ok: %zu bytes > %u, sending fragmented", len, (unsigned)GGWM_MAX_PAYLOAD);
         send_frame_fragmented(fd, cmd, seq, GGWF_RESP, s, len);
         free(s);
         return;
@@ -148,8 +148,8 @@ void send_ok(int fd, uint16_t cmd, uint32_t seq, cJSON *res) {
         /* 超限帧 send_frame 会直接拒发，客户端只能等连接层 300s 超时，从外部看不出
          * 是"结果太大"。改成明确的错误帧：实际大小、上限、怎么调一起告诉调用方。
          * 当前所有 handler 输出都远低于上限，这是给"将来加大 limit / 字段变长"留的兜底。 */
-        log_msg("send_ok: response %zu bytes exceeds GGWM_MAX_PAYLOAD %u (cmd=%u)",
-                len, (unsigned)GGWM_MAX_PAYLOAD, (unsigned)cmd);
+        log_msg("send_ok: response %zu bytes exceeds GGWM_MAX_PAYLOAD %u (cmd=%u)", len,
+                (unsigned)GGWM_MAX_PAYLOAD, (unsigned)cmd);
         char msg[192];
         snprintf(msg, sizeof(msg),
                  "response too large: %zu bytes exceeds the %u-byte frame limit; "
@@ -173,8 +173,8 @@ void send_err(int fd, uint16_t cmd, uint32_t seq, int code, const char *msg) {
     if (!s) {
         /* 连错误帧都序列化不出来：发一个静态最小负载。send_frame 不改写调用者
          * 缓冲，所以这里可以安全传字符串字面量。 */
-        static const char kFallback[] = "{\"e\":{\"code\":12,\"message\":\"serialization failed\"}}";
-        send_frame(fd, cmd, seq, GGWF_RESP | GGWF_ERR, (char *)kFallback, sizeof(kFallback) - 1);
+        static const char FALLBACK[] = "{\"e\":{\"code\":12,\"message\":\"serialization failed\"}}";
+        send_frame(fd, cmd, seq, GGWF_RESP | GGWF_ERR, (char *)FALLBACK, sizeof(FALLBACK) - 1);
         cJSON_Delete(root);
         return;
     }
@@ -189,7 +189,7 @@ void send_err(int fd, uint16_t cmd, uint32_t seq, int code, const char *msg) {
 
 typedef struct gg_client {
     int fd;
-    int frag_ok;                 /* AUTH 时声明能重组分片响应（"frag":1） */
+    int frag_ok; /* AUTH 时声明能重组分片响应（"frag":1） */
     struct gg_client *next;
 } gg_client_t;
 
@@ -199,7 +199,12 @@ static pthread_mutex_t g_clients_mtx = PTHREAD_MUTEX_INITIALIZER;
 void clients_register(int fd) {
     pthread_mutex_lock(&g_clients_mtx);
     gg_client_t *c = malloc(sizeof(*c));
-    if (c) { c->fd = fd; c->frag_ok = 0; c->next = g_clients; g_clients = c; }
+    if (c) {
+        c->fd = fd;
+        c->frag_ok = 0;
+        c->next = g_clients;
+        g_clients = c;
+    }
     pthread_mutex_unlock(&g_clients_mtx);
 }
 
@@ -208,7 +213,11 @@ void clients_unregister(int fd) {
     gg_client_t **pp = &g_clients;
     while (*pp) {
         gg_client_t *c = *pp;
-        if (c->fd == fd) { *pp = c->next; free(c); break; }
+        if (c->fd == fd) {
+            *pp = c->next;
+            free(c);
+            break;
+        }
         pp = &c->next;
     }
     pthread_mutex_unlock(&g_clients_mtx);
@@ -217,7 +226,10 @@ void clients_unregister(int fd) {
 void clients_set_frag(int fd, int on) {
     pthread_mutex_lock(&g_clients_mtx);
     for (gg_client_t *c = g_clients; c; c = c->next)
-        if (c->fd == fd) { c->frag_ok = on ? 1 : 0; break; }
+        if (c->fd == fd) {
+            c->frag_ok = on ? 1 : 0;
+            break;
+        }
     pthread_mutex_unlock(&g_clients_mtx);
 }
 
@@ -225,7 +237,10 @@ int client_supports_frag(int fd) {
     int ok = 0;
     pthread_mutex_lock(&g_clients_mtx);
     for (gg_client_t *c = g_clients; c; c = c->next)
-        if (c->fd == fd) { ok = c->frag_ok; break; }
+        if (c->fd == fd) {
+            ok = c->frag_ok;
+            break;
+        }
     pthread_mutex_unlock(&g_clients_mtx);
     return ok;
 }

@@ -2,7 +2,7 @@
 """check_rwproc_locking.py — rwproc 共享缓冲的临界区护栏
 
 背景（2026-10-21 审查 F-01）：
-    agentd/driver.c 的 rwproc_buf 是**进程级共享**静态缓冲。三处并发使用它：
+    agentd/driver.c 的 g_rwproc_buf 是**进程级共享**静态缓冲。三处并发使用它：
       1) 搜索 worker 线程池（search.c 多线程并行 driver_read）
       2) 冻结线程（freeze.c 独立线程调 driver_write）
       3) 主线程 handler（在 g_eng.mtx 内）
@@ -11,11 +11,11 @@
     搜索命中值对不上。这类错误不崩溃、不报错，只是数据是错的。
 
 本护栏断言（不满足即失败）：
-    A. rwproc_buf 的真实代码引用全部位于 rwproc_call_ex 函数体内
+    A. g_rwproc_buf 的真实代码引用全部位于 rwproc_call_ex 函数体内
        （块注释里提到名字不算引用）。
     B. 这些引用都落在「唯一的 lock 行」与「最后一处 unlock 行」之间。
     C. 函数内只允许一处 lock（单入口），unlock 至少一处。
-    D. rwproc_mtx 必须以 PTHREAD_MUTEX_INITIALIZER 静态初始化。
+    D. g_rwproc_mtx 必须以 PTHREAD_MUTEX_INITIALIZER 静态初始化。
 
 注意：护栏不能替代真机验证锁的正确性（例如某条错误路径漏了 unlock），
 它只负责把「结果拷贝被挪到锁外」这类回退钉死。
@@ -28,9 +28,9 @@ import re
 import sys
 
 FUNC = "rwproc_call_ex"
-BUF = "rwproc_buf"
-LOCK = "pthread_mutex_lock(&rwproc_mtx)"
-UNLOCK = "pthread_mutex_unlock(&rwproc_mtx)"
+BUF = "g_rwproc_buf"
+LOCK = "pthread_mutex_lock(&g_rwproc_mtx)"
+UNLOCK = "pthread_mutex_unlock(&g_rwproc_mtx)"
 
 
 def code_only(line, in_block_comment):
@@ -157,9 +157,9 @@ def main():
 
     # D. 静态初始化
     if not re.search(
-        r"static\s+pthread_mutex_t\s+rwproc_mtx\s*=\s*PTHREAD_MUTEX_INITIALIZER", "\n".join(lines)
+        r"static\s+pthread_mutex_t\s+g_rwproc_mtx\s*=\s*PTHREAD_MUTEX_INITIALIZER", "\n".join(lines)
     ):
-        fails.append("rwproc_mtx must be a static pthread_mutex_t with PTHREAD_MUTEX_INITIALIZER")
+        fails.append("g_rwproc_mtx must be a static pthread_mutex_t with PTHREAD_MUTEX_INITIALIZER")
 
     if fails:
         print("[FAIL] rwproc locking guardrail violations:")

@@ -6,18 +6,18 @@
  */
 #include "search.h"
 #include "process.h"
-#include "third_party/cJSON.h"   /* results_deserialize 的 JSON 解析 */
+#include "third_party/cJSON.h" /* results_deserialize 的 JSON 解析 */
 
 #include <math.h>
-#include <errno.h>       /* pthread_create 失败码（EAGAIN）要落进诊断日志 */
+#include <errno.h> /* pthread_create 失败码（EAGAIN）要落进诊断日志 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <pthread.h>
-#include <unistd.h>      /* close()：pagemap fd 的回收在两个平台都要用 */
+#include <unistd.h> /* close()：pagemap fd 的回收在两个平台都要用 */
 #if defined(__linux__)
-#include <fcntl.h>       /* O_CLOEXEC 只在 Linux 上有 */
+#include <fcntl.h> /* O_CLOEXEC 只在 Linux 上有 */
 #endif
 
 /* 并行搜索: region 分片, 每 worker 扫一段 region 子集 + 本地结果缓冲。
@@ -39,14 +39,14 @@ typedef struct {
     const gg_map_region_t *regs;
     size_t rbegin, rend;
     int vtype;
-    int mode;              /* 0=exact 1=range 2=aob */
+    int mode;                         /* 0=exact 1=range 2=aob */
     uint8_t pat[GG_AOB_PAT_MAX];      /* exact: 编码 pattern; aob: 原始 pattern */
     uint8_t pat_mask[GG_AOB_PAT_MAX]; /* aob: 逐位掩码，1=比较该 bit；全 0xFF 表示无通配 */
-    int     pat_has_wild;  /* aob: 1=含通配，走逐字节比较 */
-    size_t pat_len;        /* aob 用 */
-    uint64_t ilo, ihi;     /* range 整数边界 */
-    double dlo, dhi;       /* range 浮点边界 */
-    int aligned;           /* range: 1=只扫自然对齐位置（默认），0=逐字节 */
+    int pat_has_wild;                 /* aob: 1=含通配，走逐字节比较 */
+    size_t pat_len;                   /* aob 用 */
+    uint64_t ilo, ihi;                /* range 整数边界 */
+    double dlo, dhi;                  /* range 浮点边界 */
+    int aligned;                      /* range: 1=只扫自然对齐位置（默认），0=逐字节 */
     uint64_t *hits;
     size_t hits_n, hit_cap;
 } search_worker_t;
@@ -63,7 +63,7 @@ static inline int w_push(search_worker_t *w, uint64_t addr) {
 
 /* 内存页大小（用于搜索时容错跳过不可读页，见下方各 got<=0 分支，C2） */
 #define GG_PAGE_SIZE 4096u
-#define GG_PAGE_MASK  (GG_PAGE_SIZE - 1u)
+#define GG_PAGE_MASK (GG_PAGE_SIZE - 1u)
 
 /* ---- pagemap 驻留筛选 ------------------------------------------------------
  * 病灶：rw-p 堆里大量页"映射了但从未 touch"，驱动读它们失败，而故障推进每次
@@ -139,21 +139,31 @@ static size_t pm_try_skip(int pmfd, uint64_t va, size_t rd, size_t len) {
     return skip > len ? len : skip;
 }
 
-#else  /* !__linux__ —— 主机单测 */
+#else /* !__linux__ —— 主机单测 */
 
 /* 退化成"pagemap 不可用"：pm_open 返回 -1，查询函数返回 0。这条路径在设备上
  * 真实存在，单测跑的就是它 —— 测的是 fallback 分支，不是假实现骗过测试。 */
-static int pm_open(pid_t pid) { (void)pid; return -1; }
+static int pm_open(pid_t pid) {
+    (void)pid;
+    return -1;
+}
 static size_t pm_present_run(int fd, uint64_t va, size_t maxlen) {
-    (void)fd; (void)va; (void)maxlen;
+    (void)fd;
+    (void)va;
+    (void)maxlen;
     return 0;
 }
 static size_t pm_skip_absent(int fd, uint64_t va, size_t len) {
-    (void)fd; (void)va; (void)len;
+    (void)fd;
+    (void)va;
+    (void)len;
     return 0;
 }
 static size_t pm_try_skip(int pmfd, uint64_t va, size_t rd, size_t len) {
-    (void)pmfd; (void)va; (void)rd; (void)len;
+    (void)pmfd;
+    (void)va;
+    (void)rd;
+    (void)len;
     return 0;
 }
 
@@ -167,7 +177,7 @@ static void *search_worker_main(void *arg) {
     if (sz <= 0) return NULL;
     uint8_t *chunk = malloc(GG_SEARCH_CHUNK + 256);
     if (!chunk) return NULL;
-    int pmfd = pm_open(w->pid);   /* <0 = pagemap 不可用，退回逐页探测 */
+    int pmfd = pm_open(w->pid); /* <0 = pagemap 不可用，退回逐页探测 */
     uint64_t found = 0;
     for (size_t k = w->rbegin; k < w->rend; k++) {
         uint64_t addr = w->regs[k].start;
@@ -183,7 +193,7 @@ static void *search_worker_main(void *arg) {
                 size_t run = pm_present_run(pmfd, addr, rd);
                 if (run == 0) {
                     size_t skip = pm_skip_absent(pmfd, addr, len);
-                    if (skip == 0) skip = GG_PAGE_SIZE;   /* pagemap 读失败：保守前进一页 */
+                    if (skip == 0) skip = GG_PAGE_SIZE; /* pagemap 读失败：保守前进一页 */
                     if (skip > len) skip = (size_t)len;
                     carry = 0;
                     addr += skip;
@@ -197,7 +207,8 @@ static void *search_worker_main(void *arg) {
             if (got <= 0) {
                 carry = 0;
                 uint64_t adv = gg_fault_advance(addr, len, rd, &fail_streak);
-                addr += adv; len -= adv;
+                addr += adv;
+                len -= adv;
                 continue;
             }
             fail_streak = 0;
@@ -207,12 +218,16 @@ static void *search_worker_main(void *arg) {
                  * i+sz<=rd，起始于块尾、剩余字节在下一块的匹配会整条漏掉） */
                 size_t total = carry + rd;
                 const uint8_t first = w->pat[0];
-                for (size_t i = 0; i + (size_t)sz <= total; ) {
+                for (size_t i = 0; i + (size_t)sz <= total;) {
                     const uint8_t *hit = memchr(chunk + i, first, total - i - (size_t)sz + 1);
                     if (!hit) break;
                     size_t off = (size_t)(hit - chunk);
                     if (memcmp(hit, w->pat, (size_t)sz) == 0) {
-                        if (w_push(w, addr - carry + off) < 0) { free(chunk); if (pmfd >= 0) close(pmfd); return NULL; }
+                        if (w_push(w, addr - carry + off) < 0) {
+                            free(chunk);
+                            if (pmfd >= 0) close(pmfd);
+                            return NULL;
+                        }
                         found++;
                     }
                     i = off + 1;
@@ -238,12 +253,16 @@ static void *search_worker_main(void *arg) {
                     size_t rem = (size_t)(base & (uint64_t)(sz - 1));
                     i = rem ? (size_t)sz - rem : 0;
                 }
-                if (w->vtype == VT_BYTE || w->vtype == VT_WORD ||
-                    w->vtype == VT_DWORD || w->vtype == VT_QWORD) {
+                if (w->vtype == VT_BYTE || w->vtype == VT_WORD || w->vtype == VT_DWORD ||
+                    w->vtype == VT_QWORD) {
                     for (; i + (size_t)sz <= total; i += step) {
                         uint64_t v = read_bits(chunk + i, w->vtype);
                         if (v >= w->ilo && v <= w->ihi) {
-                            if (w_push(w, addr - carry + i) < 0) { free(chunk); if (pmfd >= 0) close(pmfd); return NULL; }
+                            if (w_push(w, addr - carry + i) < 0) {
+                                free(chunk);
+                                if (pmfd >= 0) close(pmfd);
+                                return NULL;
+                            }
                             found++;
                         }
                     }
@@ -251,7 +270,11 @@ static void *search_worker_main(void *arg) {
                     for (; i + (size_t)sz <= total; i += step) {
                         double v = read_as_double(chunk + i, w->vtype);
                         if (v >= w->dlo && v <= w->dhi) {
-                            if (w_push(w, addr - carry + i) < 0) { free(chunk); if (pmfd >= 0) close(pmfd); return NULL; }
+                            if (w_push(w, addr - carry + i) < 0) {
+                                free(chunk);
+                                if (pmfd >= 0) close(pmfd);
+                                return NULL;
+                            }
                             found++;
                         }
                     }
@@ -266,7 +289,11 @@ static void *search_worker_main(void *arg) {
                 if (!w->pat_has_wild) {
                     for (size_t i = 0; i + w->pat_len <= total; i++) {
                         if (memcmp(chunk + i, w->pat, w->pat_len) == 0) {
-                            if (w_push(w, addr + i - carry) < 0) { free(chunk); if (pmfd >= 0) close(pmfd); return NULL; }
+                            if (w_push(w, addr + i - carry) < 0) {
+                                free(chunk);
+                                if (pmfd >= 0) close(pmfd);
+                                return NULL;
+                            }
                             found++;
                         }
                     }
@@ -278,7 +305,11 @@ static void *search_worker_main(void *arg) {
                             if (m && (chunk[i + j] & m) != w->pat[j]) break;
                         }
                         if (j == w->pat_len) {
-                            if (w_push(w, addr + i - carry) < 0) { free(chunk); if (pmfd >= 0) close(pmfd); return NULL; }
+                            if (w_push(w, addr + i - carry) < 0) {
+                                free(chunk);
+                                if (pmfd >= 0) close(pmfd);
+                                return NULL;
+                            }
                             found++;
                         }
                     }
@@ -303,8 +334,8 @@ static void *search_worker_main(void *arg) {
  * ⚠ 只能 join 创建成功的线程。不看 pthread_create 返回值就无条件 join，
  * 创建失败时槽位是未初始化垃圾值，pthread_join 会当指针解引用（bionic 上
  * SIGSEGV），一次 EAGAIN 能把整个守护进程带崩。 */
-static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t nt,
-                                    gg_results_t *r, int *err, int *worker_fail) {
+static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t nt, gg_results_t *r,
+                                    int *err, int *worker_fail) {
     int started[GG_SEARCH_NTHREADS];
     int nfail = 0;
     int first_errno = 0;
@@ -332,7 +363,10 @@ static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t 
     uint64_t total = 0;
     for (size_t i = 0; i < nt; i++) {
         for (size_t j = 0; j < ws[i].hits_n; j++) {
-            if (results_push(r, ws[i].hits[j]) < 0) { *err = 1; break; }
+            if (results_push(r, ws[i].hits[j]) < 0) {
+                *err = 1;
+                break;
+            }
             total++;
         }
         free(ws[i].hits);
@@ -358,9 +392,9 @@ static void search_split_regions(search_worker_t *ws, size_t nt, size_t nreg) {
  * 真实的性能问题另有根因：region_matches 已排除 PROT_NONE 区域，正常路径由上面
  * 的 pm_* 系列按 present 位批量跳过，**走不到这里**。本函数只是 pagemap 不可用
  * 时的兜底。fail_streak 参数保留以最小化调用处改动。 */
-static inline uint64_t gg_fault_advance(uint64_t addr, uint64_t len, size_t rd,
-                                        int *fail_streak) {
-    (void)len; (void)fail_streak;
+static inline uint64_t gg_fault_advance(uint64_t addr, uint64_t len, size_t rd, int *fail_streak) {
+    (void)len;
+    (void)fail_streak;
     uint64_t adv = GG_PAGE_SIZE - (addr & GG_PAGE_MASK);
     if (adv > rd) adv = rd;
     return adv;
@@ -370,13 +404,20 @@ static inline uint64_t gg_fault_advance(uint64_t addr, uint64_t len, size_t rd,
 
 int vt_size(int vtype) {
     switch (vtype) {
-    case VT_BYTE:   return 1;
-    case VT_WORD:   return 2;
-    case VT_DWORD:  return 4;
-    case VT_QWORD:  return 8;
-    case VT_FLOAT:  return 4;
-    case VT_DOUBLE: return 8;
-    default:        return 0;
+    case VT_BYTE:
+        return 1;
+    case VT_WORD:
+        return 2;
+    case VT_DWORD:
+        return 4;
+    case VT_QWORD:
+        return 8;
+    case VT_FLOAT:
+        return 4;
+    case VT_DOUBLE:
+        return 8;
+    default:
+        return 0;
     }
 }
 
@@ -404,33 +445,68 @@ static void encode_value(int vtype, uint64_t value, uint8_t out[8]) {
 /* 按类型把内存字节读成数值 */
 static double read_as_double(const uint8_t *p, int vtype) {
     switch (vtype) {
-    case VT_BYTE:   return (double)(*p);
-    case VT_WORD:   { uint16_t v; memcpy(&v, p, 2); return (double)v; }
-    case VT_DWORD:  { uint32_t v; memcpy(&v, p, 4); return (double)v; }
-    case VT_QWORD:  { uint64_t v; memcpy(&v, p, 8); return (double)v; }
-    case VT_FLOAT:  { float v; memcpy(&v, p, 4); return (double)v; }
-    case VT_DOUBLE: { double v; memcpy(&v, p, 8); return v; }
-    default:        return 0.0;
+    case VT_BYTE:
+        return (double)(*p);
+    case VT_WORD: {
+        uint16_t v;
+        memcpy(&v, p, 2);
+        return (double)v;
+    }
+    case VT_DWORD: {
+        uint32_t v;
+        memcpy(&v, p, 4);
+        return (double)v;
+    }
+    case VT_QWORD: {
+        uint64_t v;
+        memcpy(&v, p, 8);
+        return (double)v;
+    }
+    case VT_FLOAT: {
+        float v;
+        memcpy(&v, p, 4);
+        return (double)v;
+    }
+    case VT_DOUBLE: {
+        double v;
+        memcpy(&v, p, 8);
+        return v;
+    }
+    default:
+        return 0.0;
     }
 }
 
 uint64_t read_bits(const uint8_t *p, int vtype) {
     uint64_t v = 0;
     switch (vtype) {
-    case VT_BYTE:   v = *p; break;
-    case VT_WORD:   memcpy(&v, p, 2); break;
-    case VT_DWORD:  memcpy(&v, p, 4); break;
-    case VT_QWORD:  memcpy(&v, p, 8); break;
-    case VT_FLOAT:  memcpy(&v, p, 4); break;
-    case VT_DOUBLE: memcpy(&v, p, 8); break;
-    default: break;
+    case VT_BYTE:
+        v = *p;
+        break;
+    case VT_WORD:
+        memcpy(&v, p, 2);
+        break;
+    case VT_DWORD:
+        memcpy(&v, p, 4);
+        break;
+    case VT_QWORD:
+        memcpy(&v, p, 8);
+        break;
+    case VT_FLOAT:
+        memcpy(&v, p, 4);
+        break;
+    case VT_DOUBLE:
+        memcpy(&v, p, 8);
+        break;
+    default:
+        break;
     }
     return v;
 }
 
 /* 位图操作 */
 static inline int bm_get(const uint8_t *bm, uint64_t i) { return (bm[i >> 3] >> (i & 7)) & 1; }
-static inline void bm_clr(uint8_t *bm, uint64_t i)      { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); }
+static inline void bm_clr(uint8_t *bm, uint64_t i) { bm[i >> 3] &= (uint8_t)~(1u << (i & 7)); }
 
 /* 把 [byte_off, byte_off+len) 覆盖的元素从候选里清掉。
  *
@@ -440,8 +516,8 @@ static inline void bm_clr(uint8_t *bm, uint64_t i)      { bm[i >> 3] &= (uint8_t
  *
  * 取舍：宁可漏（暂时读不到的页不参与）也不要假候选。漏掉的页在页驻留后
  * 重新 init 就能拿回来。 */
-static void bm_clear_span(uint8_t *bm, uint64_t elem_base, uint64_t byte_off,
-                          uint64_t elem_total, uint64_t len, int sz) {
+static void bm_clear_span(uint8_t *bm, uint64_t elem_base, uint64_t byte_off, uint64_t elem_total,
+                          uint64_t len, int sz) {
     uint64_t e0 = byte_off / (uint64_t)sz;
     uint64_t e1 = (byte_off + len + (uint64_t)sz - 1) / (uint64_t)sz;
     for (uint64_t e = e0; e < e1; e++) {
@@ -467,7 +543,7 @@ uint64_t results_fuzzy_count(const gg_results_t *r) {
 void results_init(gg_results_t *r, size_t cap) {
     memset(r, 0, sizeof(*r));
     r->cap = cap ? cap : GG_RESULT_CAP_DEFAULT;
-    r->fuzzy_undo_head = -1;   /* memset 后是 0，会被误当成「有一级可回退」 */
+    r->fuzzy_undo_head = -1; /* memset 后是 0，会被误当成「有一级可回退」 */
     r->exact_undo_head = -1;
 }
 
@@ -488,7 +564,7 @@ void results_clear(gg_results_t *r) {
 }
 
 static int results_push(gg_results_t *r, uint64_t addr) {
-    if (r->count >= r->cap) return -1;   /* 截断 */
+    if (r->count >= r->cap) return -1; /* 截断 */
     if (!r->addrs) {
         r->addrs = malloc(r->cap * sizeof(uint64_t));
         if (!r->addrs) return -1;
@@ -503,15 +579,13 @@ size_t regions_filter_module(gg_map_region_t *regs, size_t n, const char *module
     if (!module || !module[0] || !regs) return n;
     size_t k = 0;
     for (size_t i = 0; i < n; i++) {
-        if (regs[i].path[0] && strstr(regs[i].path, module))
-            regs[k++] = regs[i];
+        if (regs[i].path[0] && strstr(regs[i].path, module)) regs[k++] = regs[i];
     }
     return k;
 }
 
-int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                     int vtype, uint64_t value, int region_type,
-                     const char *module) {
+int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, uint64_t value,
+                     int region_type, const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
     /* 任何提前返回都不能把上一轮的 worker_fail 留给调用方（会报假 degraded） */
@@ -536,8 +610,11 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
         pthread_t ths[GG_SEARCH_NTHREADS];
         for (size_t i = 0; i < nt; i++) {
             memset(&ws[i], 0, sizeof(ws[i]));
-            ws[i].d = d; ws[i].pid = pid; ws[i].regs = regs;
-            ws[i].vtype = vtype; ws[i].mode = 0;
+            ws[i].d = d;
+            ws[i].pid = pid;
+            ws[i].regs = regs;
+            ws[i].vtype = vtype;
+            ws[i].mode = 0;
             memcpy(ws[i].pat, pat, sizeof(pat));
             ws[i].hit_cap = keep_cap;
         }
@@ -574,9 +651,8 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
  *   对齐排放，顺带把检查次数压到 2*span/sz+1。
  * - 重复值（"5;5;3::20"）靠位置占用区分槽位，一个位置不许认领两个值。
  * - exact_vals 是 addrs 的并行数组，压缩时必须同步。 */
-int64_t search_group(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                     const uint64_t *vals, size_t nvals, int vtype,
-                     uint64_t span, int region_type, const char *module) {
+int64_t search_group(gg_driver_t *d, pid_t pid, gg_results_t *r, const uint64_t *vals, size_t nvals,
+                     int vtype, uint64_t span, int region_type, const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0 || !vals || nvals < 2 || nvals > GG_GROUP_MAX) return -1;
     if (span < (uint64_t)sz || span > GG_GROUP_SPAN_MAX) return -1;
@@ -591,14 +667,14 @@ int64_t search_group(gg_driver_t *d, pid_t pid, gg_results_t *r,
     /* 窗口 = 锚点前后各 span 字节。2*span+sz <= 8KB+8B，栈外 malloc 一次复用。 */
     size_t win = (size_t)span * 2 + (size_t)sz;
     uint8_t *wbuf = malloc(win);
-    if (!wbuf) return -1;   /* 不能把未验证的锚点当组合命中返回 */
+    if (!wbuf) return -1; /* 不能把未验证的锚点当组合命中返回 */
 
     size_t kept = 0;
     for (size_t i = 0; i < r->count; i++) {
         uint64_t addr = r->addrs[i];
-        if (addr < span) continue;                  /* 窗口起点下溢，跳过 */
+        if (addr < span) continue; /* 窗口起点下溢，跳过 */
         ssize_t got = driver_read(d, pid, addr - span, wbuf, win);
-        if (got < (ssize_t)win) continue;           /* 窗口跨不可读页 */
+        if (got < (ssize_t)win) continue; /* 窗口跨不可读页 */
 
         /* 位置占用表（窗口内偏移）。锚点在偏移 span 处，认领 vals[0]。 */
         size_t used[GG_GROUP_MAX];
@@ -608,13 +684,16 @@ int64_t search_group(gg_driver_t *d, pid_t pid, gg_results_t *r,
         for (size_t j = 1; j < nvals && ok; j++) {
             int found = 0;
             /* 与锚点同对齐：x = span + k*sz, k ∈ [-span/sz, span/sz] */
-            for (int64_t k = -(int64_t)(span / (uint64_t)sz);
-                 k <= (int64_t)(span / (uint64_t)sz); k++) {
+            for (int64_t k = -(int64_t)(span / (uint64_t)sz); k <= (int64_t)(span / (uint64_t)sz);
+                 k++) {
                 int64_t x = (int64_t)span + k * sz;
                 if (x < 0 || x + sz > (int64_t)win) continue;
                 int occupied = 0;
                 for (size_t u = 0; u < nused; u++)
-                    if (used[u] == (size_t)x) { occupied = 1; break; }
+                    if (used[u] == (size_t)x) {
+                        occupied = 1;
+                        break;
+                    }
                 if (occupied) continue;
                 if (!memcmp(wbuf + x, pats[j], (size_t)sz)) {
                     used[nused++] = (size_t)x;
@@ -633,8 +712,7 @@ int64_t search_group(gg_driver_t *d, pid_t pid, gg_results_t *r,
     }
     r->count = kept;
     free(wbuf);
-    log_msg("group: %zu/%lld anchors kept (span=%llu, nvals=%zu)",
-            kept, (long long)total,
+    log_msg("group: %zu/%lld anchors kept (span=%llu, nvals=%zu)", kept, (long long)total,
             (unsigned long long)span, nvals);
     return (int64_t)kept;
 }
@@ -659,7 +737,11 @@ int parse_hex_pattern_masked(const char *s, uint8_t *out, uint8_t *mask, size_t 
         if (s[0] != '?' && h < 0) return -1;
         /* 单字符通配（"?" 后面直接是分隔符/结尾）：当成整字节通配 */
         if (s[0] == '?' && (s[1] == '\0' || s[1] == ' ' || s[1] == '\t' || s[1] == ',')) {
-            out[n] = 0; mask[n] = 0x00; n++; s += 1; continue;
+            out[n] = 0;
+            mask[n] = 0x00;
+            n++;
+            s += 1;
+            continue;
         }
         if (!*s || !s[1]) return -1;
         int l = (s[1] == '?') ? -1 : hexval((unsigned char)s[1]);
@@ -671,9 +753,17 @@ int parse_hex_pattern_masked(const char *s, uint8_t *out, uint8_t *mask, size_t 
          *   8? → pat=0x80 mask=0xF0   （只比高半字节）
          *   ?? → pat=0x00 mask=0x00   （整字节通配） */
         uint8_t p = 0, m = 0;
-        if (h >= 0) { p |= (uint8_t)(h << 4); m |= 0xF0; }
-        if (l >= 0) { p |= (uint8_t)l;        m |= 0x0F; }
-        out[n] = p; mask[n] = m; n++;
+        if (h >= 0) {
+            p |= (uint8_t)(h << 4);
+            m |= 0xF0;
+        }
+        if (l >= 0) {
+            p |= (uint8_t)l;
+            m |= 0x0F;
+        }
+        out[n] = p;
+        mask[n] = m;
+        n++;
         s += 2;
     }
     return (int)n;
@@ -685,7 +775,7 @@ int parse_hex_pattern(const char *s, uint8_t *out, size_t max) {
     int n = parse_hex_pattern_masked(s, out, mask, max);
     if (n <= 0) return n;
     for (int i = 0; i < n; i++)
-        if (mask[i] != 0xFF) return -1;      /* 有通配 → 旧接口不认 */
+        if (mask[i] != 0xFF) return -1; /* 有通配 → 旧接口不认 */
     return n;
 }
 
@@ -698,32 +788,43 @@ int parse_hex_pattern(const char *s, uint8_t *out, size_t max) {
  * utf16=0 原样 UTF-8；utf16=1 UTF-16LE（>0xFFFF 走代理对）。append_nul=1 附加
  * 终止符 —— 不带会命中长字符串中间的子串（"Gold" 命中 "GoldenSword"）。
  * 返回字节数；非法 UTF-8 / 超 max 返回 -1。 */
-int gg_str_to_pattern(const char *s, int utf16, int append_nul,
-                      uint8_t *out, size_t max) {
+int gg_str_to_pattern(const char *s, int utf16, int append_nul, uint8_t *out, size_t max) {
     if (!s || !out) return -1;
     size_t n = 0;
     /* 单字节写入 helper：统一检查上限 */
-#define PUT(b) do { if (n >= max) return -1; out[n++] = (uint8_t)(b); } while (0)
+#define PUT(b)                                                                                     \
+    do {                                                                                           \
+        if (n >= max) return -1;                                                                   \
+        out[n++] = (uint8_t)(b);                                                                   \
+    } while (0)
 
     while (*s) {
         unsigned char c = (unsigned char)*s;
-        uint32_t cp;                     /* 解码出的码点 */
-        int extra;                       /* 后续字节数 */
-        if (c < 0x80)              { cp = c;          extra = 0; }
-        else if ((c & 0xE0) == 0xC0) { cp = c & 0x1F;  extra = 1; }
-        else if ((c & 0xF0) == 0xE0) { cp = c & 0x0F;  extra = 2; }
-        else if ((c & 0xF8) == 0xF0) { cp = c & 0x07;  extra = 3; }
-        else return -1;                  /* 孤立的续字节 / 非法首字节 */
-        if (extra == 0 && c >= 0x80) return -1;   /* 冗余编码（ASCII 用了多字节） */
+        uint32_t cp; /* 解码出的码点 */
+        int extra;   /* 后续字节数 */
+        if (c < 0x80) {
+            cp = c;
+            extra = 0;
+        } else if ((c & 0xE0) == 0xC0) {
+            cp = c & 0x1F;
+            extra = 1;
+        } else if ((c & 0xF0) == 0xE0) {
+            cp = c & 0x0F;
+            extra = 2;
+        } else if ((c & 0xF8) == 0xF0) {
+            cp = c & 0x07;
+            extra = 3;
+        } else
+            return -1;                          /* 孤立的续字节 / 非法首字节 */
+        if (extra == 0 && c >= 0x80) return -1; /* 冗余编码（ASCII 用了多字节） */
         for (int i = 0; i < extra; i++) {
             unsigned char cc = (unsigned char)s[1 + i];
-            if ((cc & 0xC0) != 0x80) return -1;   /* 续字节格式错 */
+            if ((cc & 0xC0) != 0x80) return -1; /* 续字节格式错 */
             cp = (cp << 6) | (cc & 0x3F);
         }
         /* 过长编码（如 0xC0 0x80 表示 U+0000）与超界码点 */
         if (cp > 0x10FFFF) return -1;
-        if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) ||
-            (extra == 3 && cp < 0x10000))
+        if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) || (extra == 3 && cp < 0x10000))
             return -1;
         /* UTF-16 保留区（代理对范围）在 UTF-8 里合法编码也不该出现 */
         if (cp >= 0xD800 && cp <= 0xDFFF) return -1;
@@ -733,20 +834,23 @@ int gg_str_to_pattern(const char *s, int utf16, int append_nul,
             for (int i = 0; i <= extra; i++) PUT((unsigned char)s[i]);
         } else {
             if (cp < 0x10000) {
-                PUT(cp & 0xFF); PUT((cp >> 8) & 0xFF);          /* LE 低字节在前 */
+                PUT(cp & 0xFF);
+                PUT((cp >> 8) & 0xFF); /* LE 低字节在前 */
             } else {
                 cp -= 0x10000;
-                uint32_t hi = 0xD800 + (cp >> 10);              /* 高代理 */
-                uint32_t lo = 0xDC00 + (cp & 0x3FF);            /* 低代理 */
-                PUT(hi & 0xFF); PUT((hi >> 8) & 0xFF);
-                PUT(lo & 0xFF); PUT((lo >> 8) & 0xFF);
+                uint32_t hi = 0xD800 + (cp >> 10);   /* 高代理 */
+                uint32_t lo = 0xDC00 + (cp & 0x3FF); /* 低代理 */
+                PUT(hi & 0xFF);
+                PUT((hi >> 8) & 0xFF);
+                PUT(lo & 0xFF);
+                PUT((lo >> 8) & 0xFF);
             }
         }
         s += 1 + extra;
     }
     if (append_nul) {
         PUT(0);
-        if (utf16) PUT(0);             /* UTF-16 终止符是 2 字节 */
+        if (utf16) PUT(0); /* UTF-16 终止符是 2 字节 */
     }
 #undef PUT
     return (int)n;
@@ -754,14 +858,17 @@ int gg_str_to_pattern(const char *s, int utf16, int append_nul,
 
 /* AoB 搜索: 在区域内滑动匹配 pat[plen] 字节序列, 命中记录起始地址。
  * 结果条目值类型记 VT_BYTE。 */
-int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                   const uint8_t *pat, const uint8_t *mask,
-                   size_t plen, int region_type, const char *module) {
+int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r, const uint8_t *pat,
+                   const uint8_t *mask, size_t plen, int region_type, const char *module) {
     if (!pat || plen == 0 || plen > GG_AOB_PAT_MAX) return -1;
-    r->worker_fail = 0;   /* 同 search_exact：提前返回不留旧值 */
+    r->worker_fail = 0; /* 同 search_exact：提前返回不留旧值 */
     int has_wild = 0;
     if (mask) {
-        for (size_t i = 0; i < plen; i++) if (mask[i] != 0xFF) { has_wild = 1; break; }
+        for (size_t i = 0; i < plen; i++)
+            if (mask[i] != 0xFF) {
+                has_wild = 1;
+                break;
+            }
     }
 
     size_t nreg = 0;
@@ -780,11 +887,16 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r,
         pthread_t ths[GG_SEARCH_NTHREADS];
         for (size_t i = 0; i < nt; i++) {
             memset(&ws[i], 0, sizeof(ws[i]));
-            ws[i].d = d; ws[i].pid = pid; ws[i].regs = regs;
-            ws[i].vtype = VT_BYTE; ws[i].mode = 2;
+            ws[i].d = d;
+            ws[i].pid = pid;
+            ws[i].regs = regs;
+            ws[i].vtype = VT_BYTE;
+            ws[i].mode = 2;
             memcpy(ws[i].pat, pat, plen);
-            if (mask) memcpy(ws[i].pat_mask, mask, plen);
-            else memset(ws[i].pat_mask, 0xFF, plen);
+            if (mask)
+                memcpy(ws[i].pat_mask, mask, plen);
+            else
+                memset(ws[i].pat_mask, 0xFF, plen);
             ws[i].pat_has_wild = has_wild;
             ws[i].pat_len = plen;
             ws[i].hit_cap = keep_cap;
@@ -811,9 +923,8 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r,
 /* 区间搜索：min <= value <= max。
  * 精度：整数类型（BYTE/WORD/DWORD/QWORD）走 u64 整数比较——read_as_double
  * 对 >2^53 的 u64 会丢精度（大数值区间搜索出错误结果）。float/double 走 double。 */
-int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                     int vtype, double vmin, double vmax, int region_type, int aligned,
-                     const char *module) {
+int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, double vmin,
+                     double vmax, int region_type, int aligned, const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
     /* 任何提前返回都不能把上一轮的 worker_fail 留给调用方（会报假 degraded） */
@@ -826,7 +937,8 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
     uint64_t ilo = 0, ihi = 0;
     if (!is_float) {
         if (vmax < 0) {
-            ilo = 1; ihi = 0;                       /* 空区间：必然 0 命中 */
+            ilo = 1;
+            ihi = 0; /* 空区间：必然 0 命中 */
         } else {
             /* 先把上下界与 2^64 比大小再转换。2^64 是 double 能表示的、最小的
              * "转 uint64 即溢出"的值。不能写成与 18446744073709551615.0 比 ——
@@ -853,11 +965,16 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
         pthread_t ths[GG_SEARCH_NTHREADS];
         for (size_t i = 0; i < nt; i++) {
             memset(&ws[i], 0, sizeof(ws[i]));
-            ws[i].d = d; ws[i].pid = pid; ws[i].regs = regs;
-            ws[i].vtype = vtype; ws[i].mode = 1;
+            ws[i].d = d;
+            ws[i].pid = pid;
+            ws[i].regs = regs;
+            ws[i].vtype = vtype;
+            ws[i].mode = 1;
             ws[i].aligned = aligned;
-            ws[i].ilo = ilo; ws[i].ihi = ihi;
-            ws[i].dlo = vmin; ws[i].dhi = vmax;
+            ws[i].ilo = ilo;
+            ws[i].ihi = ihi;
+            ws[i].dlo = vmin;
+            ws[i].dhi = vmax;
             ws[i].hit_cap = keep_cap;
         }
         search_split_regions(ws, nt, nreg);
@@ -878,8 +995,8 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r,
 
 /* ---------- 模糊搜索 ---------- */
 
-int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                            int vtype, int region_type, const char *module) {
+int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, int region_type,
+                            const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
 
@@ -887,7 +1004,7 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r,
     gg_map_region_t *regs = process_search_regions(pid, &nreg, region_type);
     if (module && module[0]) nreg = regions_filter_module(regs, nreg, module);
     if (!regs) return -1;
-    int pmfd = pm_open(pid);   /* <0 = pagemap 不可用，退回逐页探测 */
+    int pmfd = pm_open(pid); /* <0 = pagemap 不可用，退回逐页探测 */
 
     size_t keep_cap = r->cap ? r->cap : GG_RESULT_CAP_DEFAULT;
     results_clear(r);
@@ -929,11 +1046,14 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r,
     r->fuzzy_skipped_from = skipped_from;
     if (skipped_bytes) {
         log_msg("unknown_init: 快照上限 %llu 字节，另有 %llu 字节（起 0x%llx）未纳入模糊搜索",
-                (unsigned long long)GG_FUZZY_MAX_BYTES,
-                (unsigned long long)skipped_bytes,
+                (unsigned long long)GG_FUZZY_MAX_BYTES, (unsigned long long)skipped_bytes,
                 (unsigned long long)skipped_from);
     }
-    if (n_used == 0 || total == 0) { free(regs); if (pmfd >= 0) close(pmfd); return -1; }
+    if (n_used == 0 || total == 0) {
+        free(regs);
+        if (pmfd >= 0) close(pmfd);
+        return -1;
+    }
 
     uint64_t elem_total = total / (uint64_t)sz;
     r->fuzzy_vt = vtype;
@@ -1014,7 +1134,10 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r,
     r->fuzzy_region_count = (size_t)n_used;
     /* 重新初始化 = 换了元素规模：旧的 undo 副本一律作废，否则 undo 会把
      * 上一轮搜索的位图盖到这一轮的 bitmap 上（长度可能还不一样）。 */
-    for (int i = 0; i < GG_FUZZY_UNDO_DEPTH; i++) { free(r->fuzzy_undo[i]); r->fuzzy_undo[i] = NULL; }
+    for (int i = 0; i < GG_FUZZY_UNDO_DEPTH; i++) {
+        free(r->fuzzy_undo[i]);
+        r->fuzzy_undo[i] = NULL;
+    }
     r->fuzzy_undo_bytes = 0;
     r->fuzzy_undo_head = -1;
     r->fuzzy_undo_count = 0;
@@ -1037,7 +1160,10 @@ static void fuzzy_undo_push(gg_results_t *r) {
     size_t bytes = (size_t)((r->fuzzy_elem_count + 7) / 8);
     if (!bytes || !r->fuzzy_bitmap) return;
     if (r->fuzzy_undo_bytes != bytes) {
-        for (int i = 0; i < GG_FUZZY_UNDO_DEPTH; i++) { free(r->fuzzy_undo[i]); r->fuzzy_undo[i] = NULL; }
+        for (int i = 0; i < GG_FUZZY_UNDO_DEPTH; i++) {
+            free(r->fuzzy_undo[i]);
+            r->fuzzy_undo[i] = NULL;
+        }
         r->fuzzy_undo_bytes = bytes;
         r->fuzzy_undo_head = -1;
         r->fuzzy_undo_count = 0;
@@ -1062,8 +1188,8 @@ int64_t search_refine_undo(gg_results_t *r) {
     r->fuzzy_undo_head = (r->fuzzy_undo_head - 1 + GG_FUZZY_UNDO_DEPTH) % GG_FUZZY_UNDO_DEPTH;
     r->fuzzy_undo_count--;
     int64_t remain = (int64_t)bm_count(r->fuzzy_bitmap, r->fuzzy_elem_count);
-    log_msg("fuzzy undo: restored %lld candidates (%d step(s) left)",
-            (long long)remain, r->fuzzy_undo_count);
+    log_msg("fuzzy undo: restored %lld candidates (%d step(s) left)", (long long)remain,
+            r->fuzzy_undo_count);
     return remain;
 }
 
@@ -1087,7 +1213,7 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
     int sz = vt_size(r->fuzzy_vt);
     if (sz <= 0) return -1;
     /* 读缓冲用堆分配而不是 static：static 的正确性依赖"所有 handler 都在
-     * g_eng.mtx 内"这个隐式前提，护栏只覆盖 driver.c 的 rwproc_buf，覆盖不到这里。
+     * g_eng.mtx 内"这个隐式前提，护栏只覆盖 driver.c 的 g_rwproc_buf，覆盖不到这里。
      * 有人把 handler 挪出锁，表现不是报错而是读到别的地址的数据。 */
     uint8_t *chunk = malloc(GG_SEARCH_CHUNK);
     if (!chunk) return -1;
@@ -1095,20 +1221,20 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
      * 只能重新 init（把整个可写区重读一遍）。 */
     fuzzy_undo_push(r);
 
-    int pmfd = pm_open(pid);   /* <0 = pagemap 不可用，退回逐页探测 */
+    int pmfd = pm_open(pid); /* <0 = pagemap 不可用，退回逐页探测 */
     uint64_t rf_fails = 0, cmp_n = 0, keep_n = 0;
     for (size_t k = 0; k < r->fuzzy_region_count; k++) {
         fz_region_t *fr = &r->fuzzy_regions[k];
         uint64_t off = 0;
         int fail_streak = 0;
         while (off < fr->len) {
-            size_t rd = (fr->len - off) > GG_SEARCH_CHUNK ? GG_SEARCH_CHUNK : (size_t)(fr->len - off);
+            size_t rd =
+                (fr->len - off) > GG_SEARCH_CHUNK ? GG_SEARCH_CHUNK : (size_t)(fr->len - off);
             size_t skip = pm_try_skip(pmfd, fr->start + off, rd, (size_t)(fr->len - off));
             ssize_t got;
             if (skip) {
                 memset(r->fuzzy_snapshot + fr->snap_off + off, 0, skip);
-                bm_clear_span(r->fuzzy_bitmap, fr->elem_begin, off,
-                              r->fuzzy_elem_count, skip, sz);
+                bm_clear_span(r->fuzzy_bitmap, fr->elem_begin, off, r->fuzzy_elem_count, skip, sz);
                 rf_fails++;
                 off += skip;
                 continue;
@@ -1121,8 +1247,7 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
                 memset(r->fuzzy_snapshot + fr->snap_off + off, 0, adv);
                 /* 读不到的段落必须从候选里清掉：否则这些元素每轮都失败、
                  * 每轮都保留，remaining 会卡住不动（真机实测卡在 5300 万）。 */
-                bm_clear_span(r->fuzzy_bitmap, fr->elem_begin, off,
-                              r->fuzzy_elem_count, adv, sz);
+                bm_clear_span(r->fuzzy_bitmap, fr->elem_begin, off, r->fuzzy_elem_count, adv, sz);
                 if (rf_fails < 3)
                     log_msg("fuzzy refine: read fail at 0x%llx len=%zu off=%llu got=%zd",
                             (unsigned long long)abs, rd, (unsigned long long)off, got);
@@ -1143,13 +1268,25 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
                 double b = read_as_double(cur, r->fuzzy_vt);
                 int keep = 0;
                 switch (op) {
-                case REFINE_INCREASED: keep = (b > a); break;
-                case REFINE_DECREASED: keep = (b < a); break;
-                case REFINE_UNCHANGED: keep = (b == a); break;
-                case REFINE_CHANGED:   keep = (b != a); break;
+                case REFINE_INCREASED:
+                    keep = (b > a);
+                    break;
+                case REFINE_DECREASED:
+                    keep = (b < a);
+                    break;
+                case REFINE_UNCHANGED:
+                    keep = (b == a);
+                    break;
+                case REFINE_CHANGED:
+                    keep = (b != a);
+                    break;
                 case REFINE_INCREASED_BY:
-                case REFINE_DECREASED_BY: keep = refine_match_by(op, a, b, by); break;
-                default: keep = 0; break;
+                case REFINE_DECREASED_BY:
+                    keep = refine_match_by(op, a, b, by);
+                    break;
+                default:
+                    keep = 0;
+                    break;
                 }
                 if (keep) keep_n++;
                 if (!keep) bm_clr(r->fuzzy_bitmap, gi);
@@ -1164,9 +1301,9 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
     free(chunk);
     int64_t remain = (int64_t)bm_count(r->fuzzy_bitmap, r->fuzzy_elem_count);
     if (rf_fails || cmp_n)
-        log_msg("fuzzy refine: op=%d fails=%llu compared=%llu kept=%llu remaining=%lld",
-                op, (unsigned long long)rf_fails, (unsigned long long)cmp_n,
-                (unsigned long long)keep_n, (long long)remain);
+        log_msg("fuzzy refine: op=%d fails=%llu compared=%llu kept=%llu remaining=%lld", op,
+                (unsigned long long)rf_fails, (unsigned long long)cmp_n, (unsigned long long)keep_n,
+                (long long)remain);
     return remain;
 }
 
@@ -1180,10 +1317,16 @@ static void exact_undo_push(gg_results_t *r) {
     gg_exact_undo_t *u = &r->exact_undo[next];
     uint64_t *a = malloc(bytes);
     uint64_t *v = malloc(bytes);
-    if (!a || !v) { free(a); free(v); return; }
+    if (!a || !v) {
+        free(a);
+        free(v);
+        return;
+    }
     memcpy(a, r->addrs, bytes);
-    if (r->exact_vals) memcpy(v, r->exact_vals, bytes);
-    else memset(v, 0, bytes);
+    if (r->exact_vals)
+        memcpy(v, r->exact_vals, bytes);
+    else
+        memset(v, 0, bytes);
     free(u->addrs);
     free(u->vals);
     u->addrs = a;
@@ -1197,7 +1340,7 @@ int64_t search_refine_undo_exact(gg_results_t *r) {
     if (!r->addrs || r->exact_undo_depth <= 0 || r->exact_undo_head < 0) return -1;
     gg_exact_undo_t *u = &r->exact_undo[r->exact_undo_head];
     if (!u->addrs || u->count == 0) return -1;
-    if (u->count > r->cap) return -1;   /* 容量不该变，防越界写 */
+    if (u->count > r->cap) return -1; /* 容量不该变，防越界写 */
     size_t bytes = u->count * sizeof(uint64_t);
     if (!r->exact_vals) {
         r->exact_vals = malloc((size_t)r->cap * sizeof(uint64_t));
@@ -1208,8 +1351,7 @@ int64_t search_refine_undo_exact(gg_results_t *r) {
     r->count = u->count;
     r->exact_undo_head = (r->exact_undo_head - 1 + GG_FUZZY_UNDO_DEPTH) % GG_FUZZY_UNDO_DEPTH;
     r->exact_undo_depth--;
-    log_msg("exact undo: restored %zu candidates (%d step(s) left)",
-            r->count, r->exact_undo_depth);
+    log_msg("exact undo: restored %zu candidates (%d step(s) left)", r->count, r->exact_undo_depth);
     return (int64_t)r->count;
 }
 
@@ -1221,29 +1363,33 @@ int64_t search_refine_undo_exact(gg_results_t *r) {
  *
  * 同时补上缺口：区间/AoB/模糊物化的结果集没有基线，此前靠"第一次 refine 只建
  * 基线不筛选"这个隐式行为 —— refresh 把它变成显式操作。 */
-int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                        size_t *out_dropped) {
+int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r, size_t *out_dropped) {
     if (out_dropped) *out_dropped = 0;
     if (!r->addrs || r->count == 0) return 0;
     if (r->fuzzy_active) results_materialize(r);
     if (r->exact_vt <= 0) {
         /* 模糊物化后 exact_vt 未定：借 fuzzy_vt 建基线，refine 链路接上 */
-        if (r->fuzzy_vt > 0 && r->fuzzy_vt <= VT_DOUBLE) r->exact_vt = r->fuzzy_vt;
-        else return -1;
+        if (r->fuzzy_vt > 0 && r->fuzzy_vt <= VT_DOUBLE)
+            r->exact_vt = r->fuzzy_vt;
+        else
+            return -1;
     }
     if (r->exact_vt > VT_DOUBLE) return -1;
     int sz = vt_size(r->exact_vt);
     if (sz <= 0) return -1;
 
     int have_baseline = (r->exact_vals_valid && r->exact_vals);
-    uint64_t *vals = r->exact_vals;      /* 有基线：原地更新（n <= i 恒成立） */
+    uint64_t *vals = r->exact_vals; /* 有基线：原地更新（n <= i 恒成立） */
     if (!have_baseline) {
         vals = malloc(r->count * sizeof(uint64_t));
         if (!vals) return -1;
     }
 
     uint8_t *buf = malloc(GG_SEARCH_CHUNK);
-    if (!buf) { if (!have_baseline) free(vals); return -1; }
+    if (!buf) {
+        if (!have_baseline) free(vals);
+        return -1;
+    }
 
     /* 刷新前的快照进 undo 栈：刷错基线可回退。无基线路径不压栈 —— 压了会恢复出
      * "全零基线+valid"，后续 refine 拿 0 比较产生噪声。 */
@@ -1251,8 +1397,8 @@ int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r,
 
     int64_t changed = 0;
     size_t dropped = 0;
-    size_t n = 0;    /* 原地压缩：只剔除读不到的候选（与 refine 同语义） */
-    for (size_t i = 0; i < r->count; ) {
+    size_t n = 0; /* 原地压缩：只剔除读不到的候选（与 refine 同语义） */
+    for (size_t i = 0; i < r->count;) {
         size_t seg_n = 0;
         uint64_t cur = r->addrs[i];
         while (i + seg_n < r->count && r->addrs[i + seg_n] == cur &&
@@ -1294,8 +1440,8 @@ int64_t results_refresh(gg_driver_t *d, pid_t pid, gg_results_t *r,
     r->exact_vals_valid = 1;
     if (out_dropped) *out_dropped = dropped;
     free(buf);
-    log_msg("refresh: %zu candidates, %lld changed, %zu dropped",
-            r->count, (long long)changed, dropped);
+    log_msg("refresh: %zu candidates, %lld changed, %zu dropped", r->count, (long long)changed,
+            dropped);
     return changed;
 }
 
@@ -1316,9 +1462,13 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
     if (!r->exact_vals_valid) {
         uint64_t *vals = malloc(r->count * sizeof(uint64_t));
         uint8_t *buf = malloc(GG_SEARCH_CHUNK);
-        if (!vals || !buf) { free(vals); free(buf); return -1; }
+        if (!vals || !buf) {
+            free(vals);
+            free(buf);
+            return -1;
+        }
         size_t n = 0;
-        for (size_t i = 0; i < r->count; ) {
+        for (size_t i = 0; i < r->count;) {
             size_t seg_n = 0;
             uint64_t cur = r->addrs[i];
             while (i + seg_n < r->count && r->addrs[i + seg_n] == cur &&
@@ -1366,7 +1516,7 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
     size_t n = 0;
     uint8_t *bigbuf = malloc(GG_SEARCH_CHUNK);
     if (!bigbuf) return -1;
-    for (size_t i = 0; i < r->count; ) {
+    for (size_t i = 0; i < r->count;) {
         size_t seg_n = 0;
         uint64_t cur = r->addrs[i];
         while (i + seg_n < r->count && r->addrs[i + seg_n] == cur &&
@@ -1382,13 +1532,25 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
                 double prev = read_as_double((const uint8_t *)&r->exact_vals[i + j], r->exact_vt);
                 int keep = 0;
                 switch (op) {
-                case REFINE_INCREASED: keep = (curv > prev); break;
-                case REFINE_DECREASED: keep = (curv < prev); break;
-                case REFINE_UNCHANGED: keep = (curv == prev); break;
-                case REFINE_CHANGED:   keep = (curv != prev); break;
+                case REFINE_INCREASED:
+                    keep = (curv > prev);
+                    break;
+                case REFINE_DECREASED:
+                    keep = (curv < prev);
+                    break;
+                case REFINE_UNCHANGED:
+                    keep = (curv == prev);
+                    break;
+                case REFINE_CHANGED:
+                    keep = (curv != prev);
+                    break;
                 case REFINE_INCREASED_BY:
-                case REFINE_DECREASED_BY: keep = refine_match_by(op, prev, curv, by); break;
-                default: keep = 0; break;
+                case REFINE_DECREASED_BY:
+                    keep = refine_match_by(op, prev, curv, by);
+                    break;
+                default:
+                    keep = 0;
+                    break;
                 }
                 if (keep) {
                     dst[n] = addr;
@@ -1406,13 +1568,25 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
                 double prev = read_as_double((const uint8_t *)&r->exact_vals[i + j], r->exact_vt);
                 int keep = 0;
                 switch (op) {
-                case REFINE_INCREASED: keep = (curv > prev); break;
-                case REFINE_DECREASED: keep = (curv < prev); break;
-                case REFINE_UNCHANGED: keep = (curv == prev); break;
-                case REFINE_CHANGED:   keep = (curv != prev); break;
+                case REFINE_INCREASED:
+                    keep = (curv > prev);
+                    break;
+                case REFINE_DECREASED:
+                    keep = (curv < prev);
+                    break;
+                case REFINE_UNCHANGED:
+                    keep = (curv == prev);
+                    break;
+                case REFINE_CHANGED:
+                    keep = (curv != prev);
+                    break;
                 case REFINE_INCREASED_BY:
-                case REFINE_DECREASED_BY: keep = refine_match_by(op, prev, curv, by); break;
-                default: keep = 0; break;
+                case REFINE_DECREASED_BY:
+                    keep = refine_match_by(op, prev, curv, by);
+                    break;
+                default:
+                    keep = 0;
+                    break;
                 }
                 if (keep) {
                     dst[n] = addr;
@@ -1439,9 +1613,8 @@ int64_t search_refine_exact_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int o
  *     这个开关是给「不限区间、只要非 NaN」用的。
  *   - 读不到的条目直接剔除：无法判定就留着，会污染后续 set/freeze。
  *   - 压缩必须同步 exact_vals，否则 undo 恢复后 refine 拿错快照。 */
-int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                            int has_min, double vmin, int has_max, double vmax,
-                            int exclude_nan, int nonzero) {
+int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r, int has_min, double vmin,
+                            int has_max, double vmax, int exclude_nan, int nonzero) {
     if (!r->addrs || r->count == 0) return 0;
     /* 模糊结果集物化后 exact_vt 仍为 0，类型落在 fuzzy_vt 上 */
     int vt = r->exact_vt > 0 ? r->exact_vt : r->fuzzy_vt;
@@ -1465,7 +1638,7 @@ int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
     size_t n = 0;
     uint8_t *bigbuf = malloc(GG_SEARCH_CHUNK);
     if (!bigbuf) return -1;
-    for (size_t i = 0; i < r->count; ) {
+    for (size_t i = 0; i < r->count;) {
         size_t seg_n = 0;
         uint64_t cur = r->addrs[i];
         while (i + seg_n < r->count && r->addrs[i + seg_n] == cur &&
@@ -1480,8 +1653,7 @@ int64_t search_filter_exact(gg_driver_t *d, pid_t pid, gg_results_t *r,
             uint8_t one[8];
             if (j >= have_n) {
                 /* 段读覆盖不到（短读/空洞）：单地址重试一次，仍失败就剔除 */
-                if (driver_read(d, pid, r->addrs[i + j], one, (size_t)sz) != (ssize_t)sz)
-                    continue;
+                if (driver_read(d, pid, r->addrs[i + j], one, (size_t)sz) != (ssize_t)sz) continue;
                 pb = one;
             }
             if (is_float) {
@@ -1526,8 +1698,8 @@ static int hist_cmp_desc(const void *a, const void *b) {
     return x->hits < y->hits ? 1 : -1;
 }
 
-size_t results_value_histogram(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                               gg_hist_bin_t *out, size_t max_bins, int *unique_exact) {
+size_t results_value_histogram(gg_driver_t *d, pid_t pid, gg_results_t *r, gg_hist_bin_t *out,
+                               size_t max_bins, int *unique_exact) {
     if (unique_exact) *unique_exact = 1;
     if (!r->addrs || r->count == 0 || !out || max_bins == 0) return 0;
     int vt = r->exact_vt > 0 ? r->exact_vt : r->fuzzy_vt;
@@ -1540,9 +1712,12 @@ size_t results_value_histogram(gg_driver_t *d, pid_t pid, gg_results_t *r,
     if (!bins) return (size_t)-1;
     size_t used = 0;
     uint8_t *bigbuf = malloc(GG_SEARCH_CHUNK);
-    if (!bigbuf) { free(bins); return (size_t)-1; }
+    if (!bigbuf) {
+        free(bins);
+        return (size_t)-1;
+    }
 
-    for (size_t i = 0; i < r->count; ) {
+    for (size_t i = 0; i < r->count;) {
         size_t seg_n = 0;
         uint64_t cur = r->addrs[i];
         while (i + seg_n < r->count && r->addrs[i + seg_n] == cur &&
@@ -1557,14 +1732,16 @@ size_t results_value_histogram(gg_driver_t *d, pid_t pid, gg_results_t *r,
             uint8_t one[8];
             if (j >= have_n) {
                 /* 读不到的值不计入分布：用 0 顶替会让"0 出现了两万次"这种假结论进 AI 上下文 */
-                if (driver_read(d, pid, r->addrs[i + j], one, (size_t)sz) != (ssize_t)sz)
-                    continue;
+                if (driver_read(d, pid, r->addrs[i + j], one, (size_t)sz) != (ssize_t)sz) continue;
                 pb = one;
             }
             uint64_t raw = read_bits(pb, vt);
             size_t k = 0;
             while (k < used && bins[k].raw != raw) k++;
-            if (k < used) { bins[k].hits++; continue; }
+            if (k < used) {
+                bins[k].hits++;
+                continue;
+            }
             if (used < bucket_cap) {
                 bins[used].raw = raw;
                 bins[used].hits = 1;
@@ -1572,7 +1749,8 @@ size_t results_value_histogram(gg_driver_t *d, pid_t pid, gg_results_t *r,
                 continue;
             }
             size_t victim = 0;
-            for (size_t m = 1; m < used; m++) if (bins[m].hits < bins[victim].hits) victim = m;
+            for (size_t m = 1; m < used; m++)
+                if (bins[m].hits < bins[victim].hits) victim = m;
             bins[victim].raw = raw;
             bins[victim].hits = 1;
             if (unique_exact) *unique_exact = 0;
@@ -1606,9 +1784,12 @@ size_t results_materialize(gg_results_t *r) {
         }
     }
     /* 物化后释放模糊状态 */
-    free(r->fuzzy_bitmap); r->fuzzy_bitmap = NULL;
-    free(r->fuzzy_snapshot); r->fuzzy_snapshot = NULL;
-    free(r->fuzzy_regions); r->fuzzy_regions = NULL;
+    free(r->fuzzy_bitmap);
+    r->fuzzy_bitmap = NULL;
+    free(r->fuzzy_snapshot);
+    r->fuzzy_snapshot = NULL;
+    free(r->fuzzy_regions);
+    r->fuzzy_regions = NULL;
     r->fuzzy_active = 0;
     r->fuzzy_region_count = 0;
     return n;
@@ -1629,20 +1810,20 @@ size_t results_materialize(gg_results_t *r) {
  * 地址数组直接 snprintf 拼接（hex 定长，无转义问题）。 */
 char *results_serialize(const gg_results_t *r, int vtype) {
     if (!r || r->count == 0 || !r->addrs) return NULL;
-    if (r->fuzzy_active) return NULL;          /* 调用方须先物化 */
-    size_t cap = 64 + r->count * 24;           /* "0x%llx",  足够 */
+    if (r->fuzzy_active) return NULL; /* 调用方须先物化 */
+    size_t cap = 64 + r->count * 24;  /* "0x%llx",  足够 */
     char *s = malloc(cap);
     if (!s) return NULL;
     int off = snprintf(s, cap, "{\"vtype\":%d,\"count\":%zu,\"addrs\":[", vtype, r->count);
     for (size_t i = 0; i < r->count && off > 0 && (size_t)off < cap - 24; i++) {
-        off += snprintf(s + off, cap - (size_t)off, "%s\"0x%llx\"",
-                        i ? "," : "", (unsigned long long)r->addrs[i]);
+        off += snprintf(s + off, cap - (size_t)off, "%s\"0x%llx\"", i ? "," : "",
+                        (unsigned long long)r->addrs[i]);
     }
     off += snprintf(s + off, cap - (size_t)off, "],\"vals\":[");
     for (size_t i = 0; i < r->count && off > 0 && (size_t)off < cap - 24; i++) {
         uint64_t v = r->exact_vals ? r->exact_vals[i] : 0;
-        off += snprintf(s + off, cap - (size_t)off, "%s\"0x%llx\"",
-                        i ? "," : "", (unsigned long long)v);
+        off += snprintf(s + off, cap - (size_t)off, "%s\"0x%llx\"", i ? "," : "",
+                        (unsigned long long)v);
     }
     snprintf(s + off, cap - (size_t)off, "]}");
     return s;
@@ -1654,23 +1835,34 @@ int64_t results_deserialize(gg_results_t *r, const char *json_text) {
     cJSON *j = cJSON_Parse(json_text);
     if (!j) return -1;
     cJSON *jvt = cJSON_GetObjectItem(j, "vtype");
-    cJSON *ja  = cJSON_GetObjectItem(j, "addrs");
-    cJSON *jv  = cJSON_GetObjectItem(j, "vals");
+    cJSON *ja = cJSON_GetObjectItem(j, "addrs");
+    cJSON *jv = cJSON_GetObjectItem(j, "vals");
     if (!cJSON_IsNumber(jvt) || !cJSON_IsArray(ja) || !cJSON_IsArray(jv)) {
-        cJSON_Delete(j); return -1;
+        cJSON_Delete(j);
+        return -1;
     }
     int vt = (int)jvt->valuedouble;
-    if (vt < VT_BYTE || vt > VT_DOUBLE) { cJSON_Delete(j); return -1; }
+    if (vt < VT_BYTE || vt > VT_DOUBLE) {
+        cJSON_Delete(j);
+        return -1;
+    }
     size_t n = cJSON_GetArraySize(ja);
     size_t nv = cJSON_GetArraySize(jv);
-    if (n == 0 || nv != n) { cJSON_Delete(j); return -1; }
+    if (n == 0 || nv != n) {
+        cJSON_Delete(j);
+        return -1;
+    }
 
     results_clear(r);
     results_init(r, n < GG_RESULT_CAP_DEFAULT ? n : GG_RESULT_CAP_DEFAULT);
-    if (r->cap < n) r->cap = n;    /* init 只给默认 cap，这里补到 n（push 会用满） */
+    if (r->cap < n) r->cap = n; /* init 只给默认 cap，这里补到 n（push 会用满） */
     r->addrs = malloc(n * sizeof(uint64_t));
     r->exact_vals = malloc(n * sizeof(uint64_t));
-    if (!r->addrs || !r->exact_vals) { results_clear(r); cJSON_Delete(j); return -1; }
+    if (!r->addrs || !r->exact_vals) {
+        results_clear(r);
+        cJSON_Delete(j);
+        return -1;
+    }
     size_t k = 0;
     cJSON *a = NULL;
     cJSON_ArrayForEach(a, ja) {
@@ -1680,14 +1872,26 @@ int64_t results_deserialize(gg_results_t *r, const char *json_text) {
         if (!end || *end) continue;
         r->addrs[k++] = addr;
     }
-    if (k != n) { results_clear(r); cJSON_Delete(j); return -1; }
+    if (k != n) {
+        results_clear(r);
+        cJSON_Delete(j);
+        return -1;
+    }
     k = 0;
     cJSON *v = NULL;
     cJSON_ArrayForEach(v, jv) {
-        if (!cJSON_IsString(v)) { results_clear(r); cJSON_Delete(j); return -1; }
+        if (!cJSON_IsString(v)) {
+            results_clear(r);
+            cJSON_Delete(j);
+            return -1;
+        }
         char *end = NULL;
         uint64_t val = strtoull(v->valuestring, &end, 16);
-        if (!end || *end) { results_clear(r); cJSON_Delete(j); return -1; }
+        if (!end || *end) {
+            results_clear(r);
+            cJSON_Delete(j);
+            return -1;
+        }
         r->exact_vals[k++] = val;
     }
     r->count = n;
@@ -1706,8 +1910,8 @@ int gg_safe_result_name(const char *name) {
     if (n == 0 || n > 64) return 0;
     for (size_t i = 0; i < n; i++) {
         char c = name[i];
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+              c == '.' || c == '_' || c == '-'))
             return 0;
         /* 连续 '.' 的第一段是 ".."：开头检查（防 "../x"），中段也防（多余但廉价） */
         if (c == '.' && i + 1 < n && name[i + 1] == '.') return 0;
@@ -1722,9 +1926,9 @@ int gg_safe_result_name(const char *name) {
  * 结果集剩余和段长上限，不看调用方 limit —— 搜索结果天然大量连续地址，bulk 段会
  * 一次写 65536 个 u64 进只有 limit*8 字节的缓冲，单次 get_results(limit=100)
  * 即堆溢出。 */
-static size_t bulk_read_segment(gg_driver_t *d, pid_t pid, const uint64_t *addrs,
-                                size_t n, size_t idx, int vtype,
-                                uint8_t *bigbuf, uint64_t *vals, size_t max_n) {
+static size_t bulk_read_segment(gg_driver_t *d, pid_t pid, const uint64_t *addrs, size_t n,
+                                size_t idx, int vtype, uint8_t *bigbuf, uint64_t *vals,
+                                size_t max_n) {
     int sz = vt_size(vtype);
     size_t seg_n = 0;
     uint64_t cur = addrs[idx];
@@ -1734,10 +1938,10 @@ static size_t bulk_read_segment(gg_driver_t *d, pid_t pid, const uint64_t *addrs
         cur += (uint64_t)sz;
     }
     if (seg_n == 0) return 0;
-    if (driver_read(d, pid, addrs[idx], bigbuf, seg_n * (size_t)sz) != (ssize_t)(seg_n * (size_t)sz))
-        return 0;   /* 段读失败（页保护等）→ 调用方逐项回退 */
-    for (size_t j = 0; j < seg_n; j++)
-        vals[j] = read_bits(bigbuf + j * (size_t)sz, vtype);
+    if (driver_read(d, pid, addrs[idx], bigbuf, seg_n * (size_t)sz) !=
+        (ssize_t)(seg_n * (size_t)sz))
+        return 0; /* 段读失败（页保护等）→ 调用方逐项回退 */
+    for (size_t j = 0; j < seg_n; j++) vals[j] = read_bits(bigbuf + j * (size_t)sz, vtype);
     return seg_n;
 }
 
@@ -1750,8 +1954,7 @@ size_t results_batch_range(size_t total, uint64_t offset, size_t limit, size_t *
     return n;
 }
 
-int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                     size_t offset, size_t limit,
+int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r, size_t offset, size_t limit,
                      uint64_t *out_addrs, uint64_t *out_values, int vtype, size_t *out_count) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
@@ -1759,22 +1962,23 @@ int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r,
     size_t n = 0;
     uint8_t *bigbuf = malloc(GG_SEARCH_CHUNK);
     if (!bigbuf) return -1;
-    for (size_t i = offset; i < r->count && n < limit; ) {
+    for (size_t i = offset; i < r->count && n < limit;) {
         /* 本次最多还能写多少个元素：必须传给 bulk_read_segment，
          * 否则连续段的批量写会越过 out_addrs/out_values 的 limit 容量。 */
-        size_t seg = bulk_read_segment(d, pid, r->addrs, r->count, i, vtype,
-                                       bigbuf, out_values + n, limit - n);
+        size_t seg = bulk_read_segment(d, pid, r->addrs, r->count, i, vtype, bigbuf, out_values + n,
+                                       limit - n);
         if (seg > 0) {
-            for (size_t j = 0; j < seg; j++)
-                out_addrs[n + j] = r->addrs[i + j];
+            for (size_t j = 0; j < seg; j++) out_addrs[n + j] = r->addrs[i + j];
             n += seg;
             i += seg;
         } else {
             /* 段读失败：单地址回退（保持原有容错语义） */
             uint8_t buf[8] = {0};
             ssize_t got = driver_read(d, pid, r->addrs[i], buf, (size_t)sz);
-            if (got >= (ssize_t)sz) out_values[n] = read_bits(buf, vtype);
-            else out_values[n] = 0;
+            if (got >= (ssize_t)sz)
+                out_values[n] = read_bits(buf, vtype);
+            else
+                out_values[n] = 0;
             out_addrs[n] = r->addrs[i];
             n++;
             i++;
@@ -1785,8 +1989,8 @@ int results_get_page(gg_driver_t *d, pid_t pid, gg_results_t *r,
     return 0;
 }
 
-size_t results_set_values(gg_driver_t *d, pid_t pid, gg_results_t *r,
-                          const uint64_t *addrs, size_t n, int vtype, uint64_t value) {
+size_t results_set_values(gg_driver_t *d, pid_t pid, gg_results_t *r, const uint64_t *addrs,
+                          size_t n, int vtype, uint64_t value) {
     int sz = vt_size(vtype);
     if (sz <= 0) return 0;
     uint8_t buf[8];
@@ -1809,23 +2013,31 @@ static int cmp_u64(const void *a, const void *b) {
 /* 在已排序的目标数组里找"与 v 相差不超过 lookback"的目标。
  * 命中时返回 1 并把最接近的目标写到 *out_t（用于回报 target 字段）。
  * 二分找第一个 >= v 的位置，只需检查它和它的前一个。 */
-static int find_near_target(const uint64_t *sorted, size_t uniq, uint64_t v,
-                            uint64_t lookback, uint64_t *out_t) {
+static int find_near_target(const uint64_t *sorted, size_t uniq, uint64_t v, uint64_t lookback,
+                            uint64_t *out_t) {
     size_t lo = 0, hi = uniq;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (sorted[mid] < v) lo = mid + 1; else hi = mid;
+        if (sorted[mid] < v)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
     /* sorted[lo] >= v（若存在），差值不会下溢 */
-    if (lo < uniq && sorted[lo] - v <= lookback) { *out_t = sorted[lo]; return 1; }
+    if (lo < uniq && sorted[lo] - v <= lookback) {
+        *out_t = sorted[lo];
+        return 1;
+    }
     /* sorted[lo-1] < v（若存在），差值同样不下溢 */
-    if (lo > 0 && v - sorted[lo - 1] <= lookback) { *out_t = sorted[lo - 1]; return 1; }
+    if (lo > 0 && v - sorted[lo - 1] <= lookback) {
+        *out_t = sorted[lo - 1];
+        return 1;
+    }
     return 0;
 }
 
-size_t pointer_scan(gg_driver_t *d, pid_t pid, const uint64_t *targets, size_t ntargets,
-                    int vtype, uint64_t lookback, int aligned,
-                    gg_pointer_hit_t *out, size_t cap) {
+size_t pointer_scan(gg_driver_t *d, pid_t pid, const uint64_t *targets, size_t ntargets, int vtype,
+                    uint64_t lookback, int aligned, gg_pointer_hit_t *out, size_t cap) {
     int psz = vt_size(vtype);
     if ((vtype != VT_DWORD && vtype != VT_QWORD) || psz <= 0) return 0;
     if (ntargets == 0 || cap == 0) return 0;
@@ -1846,7 +2058,11 @@ size_t pointer_scan(gg_driver_t *d, pid_t pid, const uint64_t *targets, size_t n
     size_t hits = 0;
     /* 同 search_refine：不用 static（隐式依赖全局锁），见那里的说明。 */
     uint8_t *chunk = malloc(GG_SEARCH_CHUNK);
-    if (!chunk) { free(sorted); free(regs); return 0; }
+    if (!chunk) {
+        free(sorted);
+        free(regs);
+        return 0;
+    }
 
     /* pagemap 跳过 absent 页。可写区里绝大多数是 malloc 保留但从未触碰的页，逐块
      * driver_read 会一路失败再靠故障推进一页页挪 —— 实测 90% 的时间花在读不存在的
@@ -1861,12 +2077,17 @@ size_t pointer_scan(gg_driver_t *d, pid_t pid, const uint64_t *targets, size_t n
         while (len > 0 && hits < cap) {
             size_t rd = len > GG_SEARCH_CHUNK ? GG_SEARCH_CHUNK : (size_t)len;
             size_t skip = pm_try_skip(pmfd, addr, rd, (size_t)len);
-            if (skip) { addr += skip; len -= skip; continue; }
+            if (skip) {
+                addr += skip;
+                len -= skip;
+                continue;
+            }
             ssize_t got = driver_read(d, pid, addr, chunk, rd);
             if (got <= 0) {
                 /* 指针扫描同样做容错推进(见 search_exact 注释: C2 逐页 + X4 大步) */
                 uint64_t adv = gg_fault_advance(addr, len, rd, &fail_streak);
-                addr += adv; len -= adv;
+                addr += adv;
+                len -= adv;
                 continue;
             }
             fail_streak = 0;
@@ -1916,10 +2137,10 @@ size_t pointer_scan(gg_driver_t *d, pid_t pid, const uint64_t *targets, size_t n
 #define GG_CHAIN_LEVEL_CAP 2000
 
 typedef struct {
-    gg_pointer_hit_t *hits;      /* 已按 container 升序（bsearch 反查用） */
-    uint64_t         *containers;/* 去重后的 container 列表（下一级的目标集） */
-    size_t            n;         /* hits 条数（bsearch 的长度，不能用去重后的数） */
-    size_t            n_cont;
+    gg_pointer_hit_t *hits; /* 已按 container 升序（bsearch 反查用） */
+    uint64_t *containers;   /* 去重后的 container 列表（下一级的目标集） */
+    size_t n;               /* hits 条数（bsearch 的长度，不能用去重后的数） */
+    size_t n_cont;
 } chain_level_t;
 
 static int cmp_hit_container(const void *a, const void *b) {
@@ -1934,9 +2155,8 @@ static int in_anchors(uint64_t a, const gg_map_region_t *an, size_t n) {
     return 0;
 }
 
-size_t pointer_chain_scan(gg_driver_t *d, pid_t pid, uint64_t target,
-                          int vtype, int max_depth, uint64_t lookback,
-                          const gg_map_region_t *anchors, size_t nanchors,
+size_t pointer_chain_scan(gg_driver_t *d, pid_t pid, uint64_t target, int vtype, int max_depth,
+                          uint64_t lookback, const gg_map_region_t *anchors, size_t nanchors,
                           gg_pointer_chain_t *out, size_t cap) {
     if (vtype != VT_DWORD && vtype != VT_QWORD) return 0;
     if (target == 0 || cap == 0) return 0;
@@ -1946,16 +2166,18 @@ size_t pointer_chain_scan(gg_driver_t *d, pid_t pid, uint64_t target,
     chain_level_t lv[GG_CHAIN_MAX_DEPTH];
     memset(lv, 0, sizeof(lv));
     size_t nchain = 0;
-    uint64_t solo = target;      /* 第 1 级只有单目标 */
+    uint64_t solo = target; /* 第 1 级只有单目标 */
 
     for (int L = 0; L < max_depth && nchain < cap; L++) {
         gg_pointer_hit_t *hits = malloc(GG_CHAIN_LEVEL_CAP * sizeof(*hits));
         if (!hits) break;
         const uint64_t *tg = (L == 0) ? &solo : lv[L - 1].containers;
         size_t nt = (L == 0) ? 1 : lv[L - 1].n_cont;
-        size_t n = pointer_scan(d, pid, tg, nt, vtype, lookback, 1,
-                                hits, GG_CHAIN_LEVEL_CAP);
-        if (n == 0) { free(hits); break; }
+        size_t n = pointer_scan(d, pid, tg, nt, vtype, lookback, 1, hits, GG_CHAIN_LEVEL_CAP);
+        if (n == 0) {
+            free(hits);
+            break;
+        }
         lv[L].hits = hits;
         lv[L].n = n;
         qsort(hits, n, sizeof(*hits), cmp_hit_container);
@@ -1973,12 +2195,11 @@ size_t pointer_chain_scan(gg_driver_t *d, pid_t pid, uint64_t target,
 
         /* 落在锚点段内的命中 = 一条完整链的浅端。沿 target 反查回原始目标 */
         for (size_t i = 0; i < n && nchain < cap; i++) {
-            if (nanchors > 0 && !in_anchors(hits[i].container, anchors, nanchors))
-                continue;
+            if (nanchors > 0 && !in_anchors(hits[i].container, anchors, nanchors)) continue;
             gg_pointer_chain_t ch;
             memset(&ch, 0, sizeof(ch));
             ch.depth = (size_t)L + 1;
-            ch.nodes[0].addr  = hits[i].container;
+            ch.nodes[0].addr = hits[i].container;
             ch.nodes[0].value = hits[i].value;
 
             /* 从浅往深走：本级 hit 的 target 指向上一级的 container */
@@ -1988,20 +2209,21 @@ size_t pointer_chain_scan(gg_driver_t *d, pid_t pid, uint64_t target,
                 gg_pointer_hit_t key;
                 memset(&key, 0, sizeof(key));
                 key.container = want;
-                gg_pointer_hit_t *f = bsearch(&key, lv[k].hits, lv[k].n,
-                                              sizeof(*f), cmp_hit_container);
-                if (!f) { ok = 0; break; }       /* 断链：该级被 cap 截断了 */
+                gg_pointer_hit_t *f =
+                    bsearch(&key, lv[k].hits, lv[k].n, sizeof(*f), cmp_hit_container);
+                if (!f) {
+                    ok = 0;
+                    break;
+                } /* 断链：该级被 cap 截断了 */
                 size_t pos = (size_t)(L - k);
-                ch.nodes[pos].addr  = f->container;
+                ch.nodes[pos].addr = f->container;
                 ch.nodes[pos].value = f->value;
-                ch.nodes[pos - 1].offset =
-                    (int64_t)(ch.nodes[pos].addr - ch.nodes[pos - 1].value);
+                ch.nodes[pos - 1].offset = (int64_t)(ch.nodes[pos].addr - ch.nodes[pos - 1].value);
                 want = f->target;
             }
             if (!ok) continue;
             /* 最深层：它读到的值（或区间命中的 target）离目标多远 */
-            ch.nodes[ch.depth - 1].offset =
-                (int64_t)(target - ch.nodes[ch.depth - 1].value);
+            ch.nodes[ch.depth - 1].offset = (int64_t)(target - ch.nodes[ch.depth - 1].value);
             out[nchain++] = ch;
         }
     }

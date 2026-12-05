@@ -14,16 +14,16 @@
 #define ELF_MAG2 'L'
 #define ELF_MAG3 'F'
 
-#define EI_CLASS   4
-#define EI_DATA    5
+#define EI_CLASS 4
+#define EI_DATA 5
 #define ELFCLASS64 2
 #define ELFDATA2LSB 1
 #define ELFDATA2MSB 2
 
-#define SHT_SYMTAB  2
-#define SHT_DYNSYM  11
+#define SHT_SYMTAB 2
+#define SHT_DYNSYM 11
 
-#define SHN_UNDEF   0
+#define SHN_UNDEF 0
 
 /* 字符串表上限（32MiB）。合法的 .dynstr/.strtab 通常几 KB 到几 MB；
  * 这个值只用于挡住「被解析文件谎报 sh_size 让 root 进程大块分配」，
@@ -31,26 +31,26 @@
 #define ELFSYM_MAX_STRTAB (32u * 1024u * 1024u)
 
 /* ELF64 头关键偏移（本文件按偏移读，避免依赖系统 elf.h） */
-#define EH_E_SH_OFF   40   /* e_shoff  u64 */
-#define EH_E_SHENTSZ  58   /* e_shentsize u16 */
-#define EH_E_SHNUM    60   /* e_shnum  u16 */
+#define EH_E_SH_OFF 40  /* e_shoff  u64 */
+#define EH_E_SHENTSZ 58 /* e_shentsize u16 */
+#define EH_E_SHNUM 60   /* e_shnum  u16 */
 
 /* ELF64 节头关键偏移 */
-#define SH_SH_TYPE   4    /* sh_type  u32 */
-#define SH_SH_OFFSET 24   /* sh_offset u64 */
-#define SH_SH_SIZE   32   /* sh_size  u64 */
-#define SH_SH_LINK   40   /* sh_link  u32 */
+#define SH_SH_TYPE 4    /* sh_type  u32 */
+#define SH_SH_OFFSET 24 /* sh_offset u64 */
+#define SH_SH_SIZE 32   /* sh_size  u64 */
+#define SH_SH_LINK 40   /* sh_link  u32 */
 
 /* ELF64 符号项关键偏移（sizeof 24） */
-#define SYM_ST_NAME  0    /* u32 */
-#define SYM_ST_INFO  4    /* u8 */
-#define SYM_ST_VALUE 8    /* u64 */
-#define SYM_ST_SIZE  16   /* u64 */
+#define SYM_ST_NAME 0  /* u32 */
+#define SYM_ST_INFO 4  /* u8 */
+#define SYM_ST_VALUE 8 /* u64 */
+#define SYM_ST_SIZE 16 /* u64 */
 #define SYM_ENT_SIZE 24
 
 typedef struct elf_rd {
     FILE *f;
-    int   be;   /* 大端 */
+    int be; /* 大端 */
 } elf_rd_t;
 
 static uint16_t rd_u16(elf_rd_t *r, const uint8_t *p) {
@@ -59,10 +59,10 @@ static uint16_t rd_u16(elf_rd_t *r, const uint8_t *p) {
 }
 
 static uint32_t rd_u32(elf_rd_t *r, const uint8_t *p) {
-    if (r->be) return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
-                      ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    if (r->be)
+        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) |
+               (uint32_t)p[3];
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 static uint64_t rd_u64(elf_rd_t *r, const uint8_t *p) {
@@ -90,10 +90,8 @@ static size_t bounded_strlen(const char *s, size_t max) {
 }
 
 /* 逐符号扫描，返回最近命中数（0/1）；-1 读取失败 */
-static int scan_table(elf_rd_t *r, uint64_t sym_off, uint64_t sym_size,
-                      uint64_t str_off, uint64_t str_size,
-                      uint64_t offset,
-                      char *name_out, size_t name_sz,
+static int scan_table(elf_rd_t *r, uint64_t sym_off, uint64_t sym_size, uint64_t str_off,
+                      uint64_t str_size, uint64_t offset, char *name_out, size_t name_sz,
                       uint64_t *value_out, uint64_t *delta_out, int *kind_out) {
     uint8_t ent[SYM_ENT_SIZE];
     uint8_t *strtab = NULL;
@@ -123,7 +121,7 @@ static int scan_table(elf_rd_t *r, uint64_t sym_off, uint64_t sym_size,
             return -1;
         }
         uint32_t st_name = rd_u32(r, ent + SYM_ST_NAME);
-        uint8_t  st_info = ent[SYM_ST_INFO];
+        uint8_t st_info = ent[SYM_ST_INFO];
         uint64_t st_value = rd_u64(r, ent + SYM_ST_VALUE);
         uint16_t st_shndx = rd_u16(r, ent + 6);
         int st_kind = st_info & 0x0f;
@@ -136,12 +134,12 @@ static int scan_table(elf_rd_t *r, uint64_t sym_off, uint64_t sym_size,
             nm = (const char *)strtab + st_name;
             nm_avail = (size_t)(str_size - st_name);
         }
-        if (!nm || !nm[0] || nm[0] == '$') continue;   /* 空名 / ARM 映射符号($a/$d/$x) 跳过 */
+        if (!nm || !nm[0] || nm[0] == '$') continue; /* 空名 / ARM 映射符号($a/$d/$x) 跳过 */
         size_t nm_len = bounded_strlen(nm, nm_avail);
         if (nm_len == 0) continue;
 
         if (st_value == 0 || st_value > offset) continue;
-        if (st_shndx == SHN_UNDEF) continue;           /* 未定义（导入）符号跳过 */
+        if (st_shndx == SHN_UNDEF) continue; /* 未定义（导入）符号跳过 */
         /* 取"不大于 offset 且 st_value 最大"的符号 = 最近在前符号（含精确覆盖） */
         if (st_value > best_val) {
             best_val = st_value;
@@ -166,9 +164,8 @@ static int scan_table(elf_rd_t *r, uint64_t sym_off, uint64_t sym_size,
     return rc;
 }
 
-int elfsym_nearest(const char *path, uint64_t offset,
-                   char *name, size_t name_sz,
-                   uint64_t *value, uint64_t *delta, int *kind) {
+int elfsym_nearest(const char *path, uint64_t offset, char *name, size_t name_sz, uint64_t *value,
+                   uint64_t *delta, int *kind) {
     if (!path || !*path || !name || name_sz == 0) return -1;
     name[0] = 0;
 
@@ -179,12 +176,12 @@ int elfsym_nearest(const char *path, uint64_t offset,
     r.be = 0;
 
     uint8_t eh[64];
-    if (read_at(&r, 0, eh, sizeof(eh)) != 0 ||
-        eh[0] != ELF_MAG0 || eh[1] != ELF_MAG1 || eh[2] != ELF_MAG2 || eh[3] != ELF_MAG3) {
+    if (read_at(&r, 0, eh, sizeof(eh)) != 0 || eh[0] != ELF_MAG0 || eh[1] != ELF_MAG1 ||
+        eh[2] != ELF_MAG2 || eh[3] != ELF_MAG3) {
         fclose(f);
         return -1;
     }
-    if (eh[EI_CLASS] != ELFCLASS64) {   /* 仅支持 64 位 ELF */
+    if (eh[EI_CLASS] != ELFCLASS64) { /* 仅支持 64 位 ELF */
         fclose(f);
         return -1;
     }
@@ -193,7 +190,10 @@ int elfsym_nearest(const char *path, uint64_t offset,
     uint64_t sh_off = rd_u64(&r, eh + EH_E_SH_OFF);
     uint16_t sh_entsz = rd_u16(&r, eh + EH_E_SHENTSZ);
     uint16_t sh_num = rd_u16(&r, eh + EH_E_SHNUM);
-    if (sh_entsz < 64 || sh_num == 0) { fclose(f); return 0; }
+    if (sh_entsz < 64 || sh_num == 0) {
+        fclose(f);
+        return 0;
+    }
 
     uint8_t sh[64];
     /* 第一遍：收集 DYNSYM 与 SYMTAB；第二遍用 DYNSYM（无则 SYMTAB） */
@@ -208,7 +208,9 @@ int elfsym_nearest(const char *path, uint64_t offset,
         if (type == SHT_DYNSYM && ds_off == 0) {
             ds_off = rd_u64(&r, sh + SH_SH_OFFSET);
             ds_size = rd_u64(&r, sh + SH_SH_SIZE);
-            ds_link = rd_u32(&r, sh + SH_SH_LINK);   /* sh_link 是 Elf64_Word(u32), 用 u16 读会在大端文件上读成 0 */
+            ds_link = rd_u32(
+                &r,
+                sh + SH_SH_LINK); /* sh_link 是 Elf64_Word(u32), 用 u16 读会在大端文件上读成 0 */
         } else if (type == SHT_SYMTAB && st_off == 0) {
             st_off = rd_u64(&r, sh + SH_SH_OFFSET);
             st_size = rd_u64(&r, sh + SH_SH_SIZE);
@@ -218,8 +220,14 @@ int elfsym_nearest(const char *path, uint64_t offset,
 
     /* 取符号表对应字符串表（sh_link 指向的节） */
     uint64_t sym_off = ds_off, sym_size = ds_size, str_off = 0, str_size = 0;
-    if (ds_off == 0 && st_off != 0) { sym_off = st_off; sym_size = st_size; }
-    if (sym_off == 0) { fclose(f); return 0; }   /* 无符号表 */
+    if (ds_off == 0 && st_off != 0) {
+        sym_off = st_off;
+        sym_size = st_size;
+    }
+    if (sym_off == 0) {
+        fclose(f);
+        return 0;
+    } /* 无符号表 */
 
     uint32_t str_link = (sym_off == ds_off) ? ds_link : st_link;
     if (str_link != 0 && str_link < sh_num) {
@@ -229,18 +237,21 @@ int elfsym_nearest(const char *path, uint64_t offset,
             str_size = rd_u64(&r, sh + SH_SH_SIZE);
         }
     }
-    if (str_size == 0) { fclose(f); return 0; }
+    if (str_size == 0) {
+        fclose(f);
+        return 0;
+    }
 
-    int rc = scan_table(&r, sym_off, sym_size, str_off, str_size, offset,
-                        name, name_sz, value, delta, kind);
+    int rc = scan_table(&r, sym_off, sym_size, str_off, str_size, offset, name, name_sz, value,
+                        delta, kind);
     /* .dynsym 命中失败时回退 .symtab（非 stripped 可执行文件常见：dynsym 为空） */
     if (rc != 1 && st_off != 0 && st_off != ds_off) {
         if (st_link != 0 && st_link < sh_num) {
             uint64_t sec_off = sh_off + (uint64_t)st_link * sh_entsz;
             if (read_at(&r, sec_off, sh, 64) == 0) {
-                rc = scan_table(&r, st_off, st_size,
-                                rd_u64(&r, sh + SH_SH_OFFSET), rd_u64(&r, sh + SH_SH_SIZE),
-                                offset, name, name_sz, value, delta, kind);
+                rc = scan_table(&r, st_off, st_size, rd_u64(&r, sh + SH_SH_OFFSET),
+                                rd_u64(&r, sh + SH_SH_SIZE), offset, name, name_sz, value, delta,
+                                kind);
             }
         }
     }

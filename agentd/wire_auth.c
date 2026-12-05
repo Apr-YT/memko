@@ -2,7 +2,7 @@
  *
  * 这是"谁能连上来"的唯一闸门，改之前必读：
  *
- *   1. 没有密钥时不能放行。agentd 监听 127.0.0.1，本机任意 App 都能连，等于把 root 级
+ *   1. 没有密钥时不能放行。agentd 监听 127.0.0.1，本机任意 app_t 都能连，等于把 root 级
  *      命令交给任何拿到回环端口的进程。原实现"未配置即无条件成功"只打一行 WARN ——
  *      客户端看握手是成功的，没人会翻日志。
  *   2. 临时密钥落盘复用（GG_EPHEMERAL_KEY_PATH，0600，与正式 key 分开），否则每次重启
@@ -42,7 +42,7 @@ static int ct_equal(const char *a, const char *b) {
  * 调试直接起不来），也不再退回"谁都能连"。临时密钥落盘复用，见文件头。
  */
 
-int g_wire_key_ephemeral = 0;   /* 1 = 本次用的是自动生成的临时 key */
+int g_wire_key_ephemeral = 0; /* 1 = 本次用的是自动生成的临时 key */
 
 /* 读 nbytes 字节 /dev/urandom 并写成 hex。成功返回 0。
  * 用 O_RDONLY 直接 read 而不是 fopen：这条路径不该因为 stdio 缓冲引入额外状态。 */
@@ -52,7 +52,10 @@ int gen_random_hex(char *out, size_t outsz, size_t nbytes) {
     if (fd < 0) return -1;
     unsigned char rnd[GG_WIRE_KEY_BYTES];
     size_t need = nbytes, got = 0;
-    if (need > sizeof(rnd)) { close(fd); return -1; }
+    if (need > sizeof(rnd)) {
+        close(fd);
+        return -1;
+    }
     while (got < need) {
         ssize_t n = read(fd, rnd + got, need - got);
         if (n <= 0) {
@@ -65,7 +68,7 @@ int gen_random_hex(char *out, size_t outsz, size_t nbytes) {
     close(fd);
     static const char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < nbytes; i++) {
-        out[i * 2]     = hex[rnd[i] >> 4];
+        out[i * 2] = hex[rnd[i] >> 4];
         out[i * 2 + 1] = hex[rnd[i] & 0x0f];
     }
     out[nbytes * 2] = 0;
@@ -98,7 +101,9 @@ int load_or_create_ephemeral_key(char *out, size_t outsz) {
     if (fd >= 0) {
         size_t n = strlen(out);
         ssize_t w = write(fd, out, n);
-        if (w == (ssize_t)n) { (void)write(fd, "\n", 1); }
+        if (w == (ssize_t)n) {
+            (void)write(fd, "\n", 1);
+        }
         close(fd);
         (void)chmod(eph, 0600);
     }

@@ -1,4 +1,4 @@
-// async_runner.h — memko-ui 的单 worker 异步任务队列（纯 STL，不依赖 imgui/Session）
+// async_runner.h — memko-ui 的单 worker 异步任务队列（纯 STL，不依赖 imgui/session_t）
 //
 // 为什么存在（BACKLOG P1-7）：UI 里搜索是同步 call_tool（全量 0.19s、模糊
 // 首帧 0.32s），期间界面卡死。解法是把阻塞调用丢给 worker 线程，UI 线程只做
@@ -6,7 +6,7 @@
 //
 // 并发语义（这就是 BACKLOG 说的"没验证过的语义"，本类 + 单测把它钉死）：
 //   1. 单 worker 线程 → 所有 job 的 run() 严格串行，天然不存在"两个搜索同时
-//      打到 Session"。（Session::call_tool 全程持会话锁，wire 层也有自己的锁，
+//      打到 Session"。（session_t::call_tool 全程持会话锁，wire 层也有自己的锁，
 //      即使 UI 线程同时发快操作，wire 上也是串行的。）
 //   2. apply() 只在 drain_completed() 的调用线程（UI 线程）执行 → g_app 的
 //      一切变更保持单线程语义，worker 永远不许碰 g_app/logf。
@@ -15,7 +15,7 @@
 //   4. FIFO 保序：先点先跑。"搜索中再点搜索"由 UI 层禁用按钮挡住，不靠队列。
 //
 // 用法：
-//   gg::AsyncRunner runner;            // main 启动时构造（worker 随即起跑）
+//   gg::async_runner_t runner;            // main 启动时构造（worker 随即起跑）
 //   runner.post("精确搜索",
 //               []{ /* run: 只能 call_tool + 写自己的 outcome */ },
 //               []{ /* apply: g_app 变更 + logf，UI 线程 */ });
@@ -33,26 +33,26 @@
 
 namespace gg {
 
-class AsyncRunner {
-public:
-    struct Job {
+class async_runner_t {
+  public:
+    struct job_t {
         std::string label;
-        std::function<void()> run;      // worker 线程
-        std::function<void()> apply;    // drain 线程（UI）
+        std::function<void()> run;   // worker 线程
+        std::function<void()> apply; // drain 线程（UI）
     };
 
-    AsyncRunner() : worker_([this] { loop(); }) {}
-    ~AsyncRunner() { shutdown(); }
+    async_runner_t() : worker_([this] { loop(); }) {}
+    ~async_runner_t() { shutdown(); }
 
-    AsyncRunner(const AsyncRunner&) = delete;
-    AsyncRunner& operator=(const AsyncRunner&) = delete;
+    async_runner_t(const async_runner_t &) = delete;
+    async_runner_t &operator=(const async_runner_t &) = delete;
 
     // 投递任务。shutdown 后拒绝（返回 false，job 不执行）。
     bool post(std::string label, std::function<void()> run, std::function<void()> apply) {
         {
             std::lock_guard<std::mutex> lk(mtx_);
             if (stopping_) return false;
-            pending_.push_back(Job{std::move(label), std::move(run), std::move(apply)});
+            pending_.push_back(job_t{std::move(label), std::move(run), std::move(apply)});
         }
         cv_.notify_one();
         return true;
@@ -61,12 +61,12 @@ public:
     // UI 线程每帧调用：执行所有已完成 job 的 apply。
     // 返回执行的个数（测试用）。
     size_t drain_completed() {
-        std::deque<Job> done;
+        std::deque<job_t> done;
         {
             std::lock_guard<std::mutex> lk(mtx_);
             done.swap(completed_);
         }
-        for (auto& j : done)
+        for (auto &j : done)
             if (j.apply) j.apply();
         return done.size();
     }
@@ -103,10 +103,10 @@ public:
         if (worker_.joinable()) worker_.join();
     }
 
-private:
+  private:
     void loop() {
         for (;;) {
-            Job j;
+            job_t j;
             {
                 std::unique_lock<std::mutex> lk(mtx_);
                 cv_.wait(lk, [this] { return stopping_ || !pending_.empty(); });
@@ -131,8 +131,8 @@ private:
 
     mutable std::mutex mtx_;
     std::condition_variable cv_;
-    std::deque<Job> pending_;
-    std::deque<Job> completed_;
+    std::deque<job_t> pending_;
+    std::deque<job_t> completed_;
     bool running_ = false;
     bool stopping_ = false;
     std::string cur_label_;

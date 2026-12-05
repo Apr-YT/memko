@@ -14,9 +14,9 @@ extern "C" {
 #endif
 
 /* 符号种类（ELF STT_*） */
-#define ELFSYM_NOTYPE  0
-#define ELFSYM_OBJECT  1
-#define ELFSYM_FUNC    2
+#define ELFSYM_NOTYPE 0
+#define ELFSYM_OBJECT 1
+#define ELFSYM_FUNC 2
 
 /* 在 ELF64 文件的 .dynsym（优先）/.symtab 中找"不大于 offset 的最近符号"。
  *
@@ -29,9 +29,8 @@ extern "C" {
  *
  * 返回: 1=命中 0=未命中（无符号表或范围内无符号） -1=文件不可读/非 64 位 ELF
  */
-int elfsym_nearest(const char *path, uint64_t offset,
-                   char *name, size_t name_sz,
-                   uint64_t *value, uint64_t *delta, int *kind);
+int elfsym_nearest(const char *path, uint64_t offset, char *name, size_t name_sz, uint64_t *value,
+                   uint64_t *delta, int *kind);
 
 #ifdef __cplusplus
 }

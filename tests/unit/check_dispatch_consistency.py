@@ -69,8 +69,8 @@ def extract_session_dispatch(root: str) -> set:
     # 补全 `gg_a || gg_b` 合并分支的首个名字（NAME_RE 已抓到 gg_a，这里抓 gg_b）
     for mm in re.finditer(r'name\s*==\s*"([^"]+)"\s*\|\|\s*name\s*==\s*"([^"]+)"', body):
         names.add(mm.group(2))
-    # 表驱动（M1）：kTools[] 数组在匿名 namespace（call_tool 外），单独提取数组体
-    km = re.search(r"kTools\[\]\s*=\s*\{(.*?)\n\};", text, re.S)
+    # 表驱动（M1）：TOOLS[] 数组在匿名 namespace（call_tool 外），单独提取数组体
+    km = re.search(r"TOOLS\[\]\s*=\s*\{(.*?)\n\};", text, re.S)
     if km:
         names |= set(TBL_RE.findall(km.group(1)))
     # 过滤掉非工具前缀的（理论不会，保险）

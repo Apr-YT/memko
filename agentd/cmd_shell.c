@@ -42,13 +42,17 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
     int fds[2];
     if (pipe(fds) != 0) return -1;
     pid_t pid = fork();
-    if (pid < 0) { close(fds[0]); close(fds[1]); return -1; }
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return -1;
+    }
     if (pid == 0) {
         dup2(fds[1], STDOUT_FILENO);
         if (fds[1] != STDOUT_FILENO) close(fds[1]);
         close(fds[0]);
         execvp(argv[0], argv);
-        _exit(127);   /* exec 失败 */
+        _exit(127); /* exec 失败 */
     }
     close(fds[1]);
 
@@ -60,14 +64,20 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
      * 不丢弃的话，管道写满会让子进程阻塞在 write 上，正常命令也会被误判超时。 */
     for (;;) {
         uint64_t now = shell_now_ms();
-        if (now >= deadline) { timed_out = 1; break; }
-        struct pollfd pfd = { .fd = fds[0], .events = POLLIN };
+        if (now >= deadline) {
+            timed_out = 1;
+            break;
+        }
+        struct pollfd pfd = {.fd = fds[0], .events = POLLIN};
         int pr = poll(&pfd, 1, (int)(deadline - now));
         if (pr < 0) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pr == 0) { timed_out = 1; break; }
+        if (pr == 0) {
+            timed_out = 1;
+            break;
+        }
 
         char discard[512];
         int room = (got < outsz - 1);
@@ -78,7 +88,7 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
             if (room) got += (size_t)n;
             continue;
         }
-        if (n == 0) break;                 /* EOF：子进程已关闭 stdout */
+        if (n == 0) break; /* EOF：子进程已关闭 stdout */
         if (errno == EINTR) continue;
         break;
     }
@@ -87,7 +97,7 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
 
     if (timed_out) {
         kill(pid, SIGKILL);
-        waitpid(pid, NULL, 0);             /* 已 SIGKILL，立即返回，不会拖住 */
+        waitpid(pid, NULL, 0); /* 已 SIGKILL，立即返回，不会拖住 */
         *rc = -1;
         return 1;
     }
@@ -109,7 +119,7 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
             *rc = -1;
             return 1;
         }
-        struct timespec ts = { 0, (long)SHELL_REAP_TICK_MS * 1000000L };
+        struct timespec ts = {0, (long)SHELL_REAP_TICK_MS * 1000000L};
         nanosleep(&ts, NULL);
     }
     *rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
@@ -117,8 +127,14 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
 }
 
 void h_shell(int fd, uint32_t seq, cJSON *p) {
-    if (!g_eng.shell_enabled) { send_err(fd, GGCMD_SHELL, seq, GGERR_SHELL_DISABLED, "shell disabled by config"); return; }
-    if (g_eng.safe_mode) { send_err(fd, GGCMD_SHELL, seq, GGERR_SAFE_MODE, "safe mode: shell denied"); return; }
+    if (!g_eng.shell_enabled) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_SHELL_DISABLED, "shell disabled by config");
+        return;
+    }
+    if (g_eng.safe_mode) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_SAFE_MODE, "safe mode: shell denied");
+        return;
+    }
     /* watch 活跃时禁止 shell：watch.c 的 watch_loop 用 waitpid(-1, __WALL) 收所有
      * 子进程，会把 shell_execvp fork 出来的子进程退出状态抢走 —— 命令确实执行了，
      * 但下面的 waitpid(pid, ...) 拿到 ECHILD，表现为「执行了却报超时/空输出」。
@@ -129,18 +145,31 @@ void h_shell(int fd, uint32_t seq, cJSON *p) {
                  "gg_watch clear before using shell");
         return;
     }
-    const char *cmd = cJSON_GetObjectItem(p, "cmd") ? cJSON_GetObjectItem(p, "cmd")->valuestring : NULL;
-    if (!cmd || !*cmd) { send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "cmd required"); return; }
+    const char *cmd =
+        cJSON_GetObjectItem(p, "cmd") ? cJSON_GetObjectItem(p, "cmd")->valuestring : NULL;
+    if (!cmd || !*cmd) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "cmd required");
+        return;
+    }
 
     char buf[4096];
-    if (strlen(cmd) >= sizeof(buf)) { send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "cmd too long"); return; }
+    if (strlen(cmd) >= sizeof(buf)) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "cmd too long");
+        return;
+    }
     strncpy(buf, cmd, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = 0;
 
     char *argv[64];
     int argc = shell_split_argv(buf, argv, 64);
-    if (argc <= 0) { send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "empty command"); return; }
-    if (!shell_argv_allowed(argv[0])) { send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "command not in whitelist"); return; }
+    if (argc <= 0) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "empty command");
+        return;
+    }
+    if (!shell_argv_allowed(argv[0])) {
+        send_err(fd, GGCMD_SHELL, seq, GGERR_BAD_REQUEST, "command not in whitelist");
+        return;
+    }
 
     char out[8192];
     int rc = 0;
@@ -154,8 +183,7 @@ void h_shell(int fd, uint32_t seq, cJSON *p) {
          * 否则调用方只看到「超时」，无法区分「完全没输出（卡在系统调用）」
          * 与「输出到一半卡住」——这两种的排查方向完全不同。 */
         char msg[320];
-        snprintf(msg, sizeof(msg),
-                 "shell timed out after %dms, killed (partial output: %.200s)",
+        snprintf(msg, sizeof(msg), "shell timed out after %dms, killed (partial output: %.200s)",
                  SHELL_TIMEOUT_MS, out);
         send_err(fd, GGCMD_SHELL, seq, GGERR_TIMEOUT, msg);
         return;

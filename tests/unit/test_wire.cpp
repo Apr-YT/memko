@@ -31,7 +31,7 @@ static_assert(offsetof(qx_module_base_cpp, name) == 8, "qx mb.name @8");
 static_assert(sizeof(qx_module_base_cpp) == 24, "qx MODULE_BASE sizeof 24");
 
 int main() {
-    using json = nlohmann::json;
+    using json_t = nlohmann::json;
     int fails = 0;
     auto check = [&](bool c, const char* m) {
         if (!c) { std::printf("FAIL: %s\n", m); fails++; }
@@ -57,24 +57,24 @@ int main() {
           GGERR_SAFE_MODE == 13, "error codes");
 
     // JSON 负载约定: 请求 {"p":{...}} / 响应 {"r":{...}} / 错误 {"e":{code,message}}
-    json req;
+    json_t req;
     req[GG_J_REQ]["type"] = VT_DWORD;
     req[GG_J_REQ]["value"] = "100";
     check(req[GG_J_REQ]["type"] == 3 && req[GG_J_REQ]["value"] == "100",
           "request payload convention");
 
-    json resp;
+    json_t resp;
     resp[GG_J_RES]["count"] = 42;
     resp[GG_J_RES]["truncated"] = false;
     check(resp[GG_J_RES]["count"] == 42, "response payload convention");
 
-    json err;
+    json_t err;
     err[GG_J_ERR]["code"] = GGERR_VERSION_MISMATCH;
     err[GG_J_ERR]["message"] = "version family mismatch";
     check(err[GG_J_ERR]["code"] == 5, "error payload convention");
 
     // u64 精度: 用字符串承载, 不丢精度
-    json val;
+    json_t val;
     val["value"] = "18446744073709551615";
     check(val["value"] == "18446744073709551615", "u64 as string no precision loss");
 

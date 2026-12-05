@@ -17,7 +17,7 @@ memko-mcp 工具参数一致性护栏（schema ↔ handler 参数键）
 解析对象：
   server/mcp/schema.cpp   tool("<name>", <desc>, json{...}, json{...})
                           → 每个工具第三个参数的顶层键集合
-  server/session.cpp      kTools[] 表 {<name>, <handler>, <write_op>}
+  server/session.cpp      TOOLS[] 表 {<name>, <handler>, <write_op>}
                           → handler 函数体里 args 参数上的 ["k"] / .contains("k")
                             / .value("k" / .at("k") 键集合
   handler 内如果调用了本文件里的 helper（如 force_guard / put_addr_param），
@@ -218,7 +218,7 @@ KTABLE_RE = re.compile(
     r"\{\s*\"(" + TOOL_PREFIX + r"[A-Za-z0-9_]+)\"\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*,"
 )
 FUNC_DEF_RE = re.compile(
-    r"(?:static\s+)?(?:json|void|bool|int)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{"
+    r"(?:static\s+)?(?:json_t|void|bool|int)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*\{"
 )
 
 # args 上取键的四种写法
@@ -243,7 +243,7 @@ def json_param_names(sig):
     """签名里所有 const json& 形态的参数名（这些参数承载 args）。"""
     names = set()
     for part in split_top(sig):
-        if re.search(r"\bjson\s*&", part):
+        if re.search(r"\bjson_t\s*&", part):
             m = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", part.strip())
             if m:
                 names.add(m.group(1))
@@ -344,7 +344,7 @@ def main(argv):
     for name in sorted(schema):
         fn = table.get(name)
         if fn is None:
-            errs.append("%s: schema 有声明，kTools 表中无此工具" % name)
+            errs.append("%s: schema 有声明，TOOLS 表中无此工具" % name)
             continue
         declared = schema[name]
         read = func_keys.get(fn, set())
@@ -365,7 +365,7 @@ def main(argv):
         print("[err ] " + e)
 
     print(
-        "[tool-params] 工具 %d 个（schema %d / kTools %d），ERR %d / WARN %d"
+        "[tool-params] 工具 %d 个（schema %d / TOOLS %d），ERR %d / WARN %d"
         % (len(set(schema) & set(table)), len(schema), len(table), len(errs), len(warns))
     )
     return 1 if errs else 0

@@ -32,9 +32,8 @@ void gg_dump_header_pack(uint8_t *out, uint64_t orig_addr, uint64_t payload_len,
     /* 偏移 28 reserved 已由 memset 清零 */
 }
 
-int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz,
-                          uint64_t *orig_addr, uint64_t *payload_len,
-                          uint32_t *checksum) {
+int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz, uint64_t *orig_addr,
+                          uint64_t *payload_len, uint32_t *checksum) {
     if (bufsz < GG_DUMP_HEADER_LEN) return -1;
     uint32_t magic, ver;
     memcpy(&magic, buf + 0, 4);
@@ -59,8 +58,8 @@ uint32_t gg_fnv1a32(const uint8_t *data, size_t len, uint32_t seed) {
 
 /* ------------------------------------------------------------------ */
 
-int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t len,
-                           const char *path, char *err, size_t errsz) {
+int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t len, const char *path,
+                           char *err, size_t errsz) {
     if (len < 1 || len > GG_DUMP_MAX_BYTES) {
         set_err(err, errsz, "len must be 1..%u bytes", GG_DUMP_MAX_BYTES);
         return -1;
@@ -68,10 +67,14 @@ int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t le
     /* "w+b"：头部先写占位（checksum 未知），流完数据后 fseek 回填。
      * 不先在内存拼完整镜像 —— 64MB 上限下那要多吃一份内存。 */
     FILE *f = fopen(path, "w+b");
-    if (!f) { set_err(err, errsz, "cannot write file"); return -1; }
+    if (!f) {
+        set_err(err, errsz, "cannot write file");
+        return -1;
+    }
     uint8_t *chunk = malloc(GG_DUMP_CHUNK);
     if (!chunk) {
-        fclose(f); remove(path);
+        fclose(f);
+        remove(path);
         set_err(err, errsz, "out of memory");
         return -1;
     }
@@ -92,10 +95,15 @@ int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t le
                     "dump aborted, incomplete backup removed; "
                     "try a smaller range or an active mapping",
                     (unsigned long long)(addr + done), (long long)got, want);
-            free(chunk); fclose(f); remove(path);
+            free(chunk);
+            fclose(f);
+            remove(path);
             return -1;
         }
-        if (fwrite(chunk, 1, want, f) != want) { io_failed = 1; break; }
+        if (fwrite(chunk, 1, want, f) != want) {
+            io_failed = 1;
+            break;
+        }
         sum = gg_fnv1a32(chunk, want, sum);
         done += want;
     }
@@ -115,32 +123,42 @@ int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t le
     return 0;
 }
 
-int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
-                                uint64_t addr_override,
-                                uint64_t *out_addr, uint64_t *out_len,
-                                char *err, size_t errsz) {
+int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uint64_t addr_override,
+                                uint64_t *out_addr, uint64_t *out_len, char *err, size_t errsz) {
     FILE *f = fopen(path, "rb");
-    if (!f) { set_err(err, errsz, "no such dump"); return -1; }
+    if (!f) {
+        set_err(err, errsz, "no such dump");
+        return -1;
+    }
 
     /* 第一遍：读头部 + 全量 FNV 校验。文件在设备上可能躺了几天，
      * 写回前不校验就是把潜在的坏数据直接灌进目标进程。 */
     uint8_t hdr[GG_DUMP_HEADER_LEN];
     if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
-        fclose(f); set_err(err, errsz, "corrupt dump (short header)"); return -1;
+        fclose(f);
+        set_err(err, errsz, "corrupt dump (short header)");
+        return -1;
     }
     uint64_t orig_addr, len;
     uint32_t want_sum;
     if (gg_dump_header_unpack(hdr, sizeof(hdr), &orig_addr, &len, &want_sum) != 0) {
-        fclose(f); set_err(err, errsz, "corrupt dump (bad header)"); return -1;
+        fclose(f);
+        set_err(err, errsz, "corrupt dump (bad header)");
+        return -1;
     }
     uint8_t *chunk = malloc(GG_DUMP_CHUNK);
-    if (!chunk) { fclose(f); set_err(err, errsz, "out of memory"); return -1; }
+    if (!chunk) {
+        fclose(f);
+        set_err(err, errsz, "out of memory");
+        return -1;
+    }
     uint32_t sum = GG_FNV_OFFSET_BASIS;
     uint64_t checked = 0;
     while (checked < len) {
         size_t want = (len - checked) > GG_DUMP_CHUNK ? GG_DUMP_CHUNK : (size_t)(len - checked);
         if (fread(chunk, 1, want, f) != want) {
-            free(chunk); fclose(f);
+            free(chunk);
+            fclose(f);
             set_err(err, errsz, "corrupt dump (truncated data)");
             return -1;
         }
@@ -148,7 +166,8 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
         checked += want;
     }
     if (sum != want_sum) {
-        free(chunk); fclose(f);
+        free(chunk);
+        fclose(f);
         set_err(err, errsz, "checksum mismatch: dump file corrupted, refusing to write back");
         return -1;
     }
@@ -158,7 +177,8 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
     /* 第二遍：rewind 越过头部，分块写回。短写必须报错并带上进度 ——
      * 此时内存已写了一半，调用方需要知道断点才能决定重试还是放弃。 */
     if (fseek(f, GG_DUMP_HEADER_LEN, SEEK_SET) != 0) {
-        free(chunk); fclose(f);
+        free(chunk);
+        fclose(f);
         set_err(err, errsz, "seek failed");
         return -1;
     }
@@ -166,7 +186,8 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
     while (done < len) {
         size_t want = (len - done) > GG_DUMP_CHUNK ? GG_DUMP_CHUNK : (size_t)(len - done);
         if (fread(chunk, 1, want, f) != want) {
-            free(chunk); fclose(f);
+            free(chunk);
+            fclose(f);
             set_err(err, errsz, "file changed during restore?");
             return -1;
         }
@@ -175,7 +196,8 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
             set_err(err, errsz,
                     "short write at 0x%llx after %llu bytes: memory state is now PARTIAL",
                     (unsigned long long)(addr + done), (unsigned long long)done);
-            free(chunk); fclose(f);
+            free(chunk);
+            fclose(f);
             return -1;
         }
         done += want;
@@ -183,7 +205,7 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path,
     free(chunk);
     fclose(f);
     if (out_addr) *out_addr = addr;
-    if (out_len)  *out_len = len;
+    if (out_len) *out_len = len;
     return 0;
 }
 
@@ -207,8 +229,7 @@ int memko_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap) {
         fclose(f);
         gg_dump_entry_t *e = &out[n];
         /* 头部非法的文件跳过（见 dump.h 注释：坏文件留给 restore 的 FNV 挡） */
-        if (gg_dump_header_unpack(hdr, got, &e->orig_addr, &e->payload_len,
-                                  &e->checksum) != 0)
+        if (gg_dump_header_unpack(hdr, got, &e->orig_addr, &e->payload_len, &e->checksum) != 0)
             continue;
         memcpy(e->name, fn, fl - 4);
         e->name[fl - 4] = '\0';
@@ -221,8 +242,7 @@ int memko_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap) {
 /* ------------------------------------------------------------------ */
 /* 区域差异比较 */
 
-void gg_diff_begin(gg_diff_state_t *st, uint64_t base_addr, size_t gap_merge,
-                   size_t max_regions) {
+void gg_diff_begin(gg_diff_state_t *st, uint64_t base_addr, size_t gap_merge, size_t max_regions) {
     memset(st, 0, sizeof(*st));
     st->base = base_addr;
     st->gap_merge = gap_merge;
@@ -243,8 +263,8 @@ static void emit_run(gg_diff_state_t *st, gg_diff_cb cb, void *ud) {
     if (st->max_regions && st->regions >= st->max_regions) st->truncated = 1;
 }
 
-size_t gg_diff_feed(gg_diff_state_t *st, const uint8_t *a, const uint8_t *b,
-                    size_t len, gg_diff_cb cb, void *ud) {
+size_t gg_diff_feed(gg_diff_state_t *st, const uint8_t *a, const uint8_t *b, size_t len,
+                    gg_diff_cb cb, void *ud) {
     for (size_t i = 0; i < len; i++) {
         if (a[i] == b[i]) {
             if (!st->in_run) continue;
@@ -277,8 +297,8 @@ size_t gg_diff_finish(gg_diff_state_t *st, gg_diff_cb cb, void *ud) {
 }
 
 /* 读一个 dump 的头部并校验。成功 0。 */
-static int read_dump_header(FILE *f, const char *path, uint64_t *addr, uint64_t *len,
-                            uint32_t *sum, char *err, size_t errsz) {
+static int read_dump_header(FILE *f, const char *path, uint64_t *addr, uint64_t *len, uint32_t *sum,
+                            char *err, size_t errsz) {
     uint8_t hdr[GG_DUMP_HEADER_LEN];
     if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
         set_err(err, errsz, "%s: corrupt dump (short header)", path);
@@ -295,11 +315,11 @@ static int read_dump_header(FILE *f, const char *path, uint64_t *addr, uint64_t 
  * 分开写是因为 files/live 两条路径的 FNV 来源不同（前者两文件，后者只有文件侧）。
  * 返回 0 成功；FNV 不符返回 -1。truncated 时跳过校验（已提前结束扫描，
  * 校验结果没有意义）。 */
-static int finish_checks(gg_diff_state_t *st, uint32_t sum_a, uint32_t want_a,
-                         uint32_t sum_b, uint32_t want_b, int two_files,
-                         gg_diff_cb cb, void *ud, char *err, size_t errsz) {
+static int finish_checks(gg_diff_state_t *st, uint32_t sum_a, uint32_t want_a, uint32_t sum_b,
+                         uint32_t want_b, int two_files, gg_diff_cb cb, void *ud, char *err,
+                         size_t errsz) {
     size_t regions = gg_diff_finish(st, cb, ud);
-    if (st->truncated) return 0;   /* 提前结束，FNV 未算完 */
+    if (st->truncated) return 0; /* 提前结束，FNV 未算完 */
     if (sum_a != want_a) {
         set_err(err, errsz, "dump A checksum mismatch: file corrupted");
         return -1;
@@ -312,21 +332,27 @@ static int finish_checks(gg_diff_state_t *st, uint32_t sum_a, uint32_t want_a,
     return 0;
 }
 
-int gg_region_diff_files(const char *path_a, const char *path_b,
-                         size_t gap_merge, size_t max_regions,
-                         gg_diff_cb cb, void *ud,
-                         uint64_t *out_regions, uint64_t *out_diff_bytes,
-                         int *out_truncated, char *err, size_t errsz) {
+int gg_region_diff_files(const char *path_a, const char *path_b, size_t gap_merge,
+                         size_t max_regions, gg_diff_cb cb, void *ud, uint64_t *out_regions,
+                         uint64_t *out_diff_bytes, int *out_truncated, char *err, size_t errsz) {
     FILE *fa = fopen(path_a, "rb");
-    if (!fa) { set_err(err, errsz, "%s: cannot open", path_a); return -1; }
+    if (!fa) {
+        set_err(err, errsz, "%s: cannot open", path_a);
+        return -1;
+    }
     FILE *fb = fopen(path_b, "rb");
-    if (!fb) { fclose(fa); set_err(err, errsz, "%s: cannot open", path_b); return -1; }
+    if (!fb) {
+        fclose(fa);
+        set_err(err, errsz, "%s: cannot open", path_b);
+        return -1;
+    }
 
     uint64_t addr_a = 0, len_a = 0, addr_b = 0, len_b = 0;
     uint32_t want_a = 0, want_b = 0;
     if (read_dump_header(fa, path_a, &addr_a, &len_a, &want_a, err, errsz) != 0 ||
         read_dump_header(fb, path_b, &addr_b, &len_b, &want_b, err, errsz) != 0) {
-        fclose(fa); fclose(fb);
+        fclose(fa);
+        fclose(fb);
         return -1;
     }
     /* 原址与长度都必须一致：不同长度说明两次快照覆盖的范围都变了，
@@ -335,16 +361,20 @@ int gg_region_diff_files(const char *path_a, const char *path_b,
         set_err(err, errsz,
                 "not the same region: A=0x%llx+%llu B=0x%llx+%llu "
                 "(compare two dumps of the same address range)",
-                (unsigned long long)addr_a, (unsigned long long)len_a,
-                (unsigned long long)addr_b, (unsigned long long)len_b);
-        fclose(fa); fclose(fb);
+                (unsigned long long)addr_a, (unsigned long long)len_a, (unsigned long long)addr_b,
+                (unsigned long long)len_b);
+        fclose(fa);
+        fclose(fb);
         return -1;
     }
 
     uint8_t *ba = malloc(GG_DUMP_CHUNK);
     uint8_t *bb = malloc(GG_DUMP_CHUNK);
     if (!ba || !bb) {
-        free(ba); free(bb); fclose(fa); fclose(fb);
+        free(ba);
+        free(bb);
+        fclose(fa);
+        fclose(fb);
         set_err(err, errsz, "out of memory");
         return -1;
     }
@@ -355,8 +385,7 @@ int gg_region_diff_files(const char *path_a, const char *path_b,
     uint64_t done = 0;
     int rc = 0;
     while (done < len_a) {
-        size_t want = (len_a - done) > GG_DUMP_CHUNK ? GG_DUMP_CHUNK
-                                                     : (size_t)(len_a - done);
+        size_t want = (len_a - done) > GG_DUMP_CHUNK ? GG_DUMP_CHUNK : (size_t)(len_a - done);
         if (fread(ba, 1, want, fa) != want || fread(bb, 1, want, fb) != want) {
             set_err(err, errsz, "truncated dump data at 0x%llx",
                     (unsigned long long)(addr_a + done));
@@ -369,24 +398,27 @@ int gg_region_diff_files(const char *path_a, const char *path_b,
         if (st.truncated) break;
         done += want;
     }
-    if (rc == 0)
-        rc = finish_checks(&st, sum_a, want_a, sum_b, want_b, 1, cb, ud, err, errsz);
+    if (rc == 0) rc = finish_checks(&st, sum_a, want_a, sum_b, want_b, 1, cb, ud, err, errsz);
 
-    free(ba); free(bb); fclose(fa); fclose(fb);
+    free(ba);
+    free(bb);
+    fclose(fa);
+    fclose(fb);
     if (rc != 0) return rc;
-    if (out_regions)    *out_regions = st.regions;
+    if (out_regions) *out_regions = st.regions;
     if (out_diff_bytes) *out_diff_bytes = st.diff_bytes;
-    if (out_truncated)  *out_truncated = st.truncated;
+    if (out_truncated) *out_truncated = st.truncated;
     return 0;
 }
 
-int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a,
-                        size_t gap_merge, size_t max_regions,
-                        gg_diff_cb cb, void *ud,
-                        uint64_t *out_regions, uint64_t *out_diff_bytes,
-                        int *out_truncated, char *err, size_t errsz) {
+int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a, size_t gap_merge,
+                        size_t max_regions, gg_diff_cb cb, void *ud, uint64_t *out_regions,
+                        uint64_t *out_diff_bytes, int *out_truncated, char *err, size_t errsz) {
     FILE *fa = fopen(path_a, "rb");
-    if (!fa) { set_err(err, errsz, "%s: cannot open", path_a); return -1; }
+    if (!fa) {
+        set_err(err, errsz, "%s: cannot open", path_a);
+        return -1;
+    }
     uint64_t addr = 0, len = 0;
     uint32_t want_sum = 0;
     if (read_dump_header(fa, path_a, &addr, &len, &want_sum, err, errsz) != 0) {
@@ -397,7 +429,9 @@ int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a,
     uint8_t *ba = malloc(GG_DUMP_CHUNK);
     uint8_t *bb = malloc(GG_DUMP_CHUNK);
     if (!ba || !bb) {
-        free(ba); free(bb); fclose(fa);
+        free(ba);
+        free(bb);
+        fclose(fa);
         set_err(err, errsz, "out of memory");
         return -1;
     }
@@ -408,11 +442,9 @@ int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a,
     uint64_t done = 0;
     int rc = 0;
     while (done < len) {
-        size_t want = (len - done) > GG_DUMP_CHUNK ? GG_DUMP_CHUNK
-                                                   : (size_t)(len - done);
+        size_t want = (len - done) > GG_DUMP_CHUNK ? GG_DUMP_CHUNK : (size_t)(len - done);
         if (fread(ba, 1, want, fa) != want) {
-            set_err(err, errsz, "truncated dump data at 0x%llx",
-                    (unsigned long long)(addr + done));
+            set_err(err, errsz, "truncated dump data at 0x%llx", (unsigned long long)(addr + done));
             rc = -1;
             break;
         }
@@ -431,13 +463,14 @@ int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a,
         if (st.truncated) break;
         done += want;
     }
-    if (rc == 0)
-        rc = finish_checks(&st, sum_a, want_sum, 0, 0, 0, cb, ud, err, errsz);
+    if (rc == 0) rc = finish_checks(&st, sum_a, want_sum, 0, 0, 0, cb, ud, err, errsz);
 
-    free(ba); free(bb); fclose(fa);
+    free(ba);
+    free(bb);
+    fclose(fa);
     if (rc != 0) return rc;
-    if (out_regions)    *out_regions = st.regions;
+    if (out_regions) *out_regions = st.regions;
     if (out_diff_bytes) *out_diff_bytes = st.diff_bytes;
-    if (out_truncated)  *out_truncated = st.truncated;
+    if (out_truncated) *out_truncated = st.truncated;
     return 0;
 }

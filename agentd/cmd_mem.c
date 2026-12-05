@@ -20,20 +20,36 @@
 #include <unistd.h>
 
 void h_read(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_READ, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_READ, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
     int type = parse_vt(p, VT_DWORD);
-    if (type < 0) { send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST, "invalid " VT_HINT); return; }
-    if (!as) { send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST, "addr required"); return; }
+    if (type < 0) {
+        send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST, "invalid " VT_HINT);
+        return;
+    }
+    if (!as) {
+        send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
     int sz = vt_size(type);
     /* VT_BYTES 的 vt_size 是 0：拿它做单值读会以 0 长度调驱动，再把零初始化的 buf 当结果 */
-    if (sz <= 0) { send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST,
-                            "type bytes not supported for single-value read (use memko_read_bytes)"); return; }
+    if (sz <= 0) {
+        send_err(fd, GGCMD_READ, seq, GGERR_BAD_REQUEST,
+                 "type bytes not supported for single-value read (use memko_read_bytes)");
+        return;
+    }
     uint64_t addr = strtoull(as, NULL, 0);
     uint8_t buf[8] = {0};
-    ssize_t got = driver_read_ex(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz,
-                                 parse_force(p));
-    if (got < 0) { send_err(fd, GGCMD_READ, seq, GGERR_PERM, g_eng.drv.last_error); return; }
+    ssize_t got =
+        driver_read_ex(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz, parse_force(p));
+    if (got < 0) {
+        send_err(fd, GGCMD_READ, seq, GGERR_PERM, g_eng.drv.last_error);
+        return;
+    }
     /* 短读不能当成功：buf 是零初始化的，1/4 字节会把"页读不到"报成"值是 0" */
     if (got != (ssize_t)sz) {
         char msg[128];
@@ -53,17 +69,30 @@ void h_read(int fd, uint32_t seq, cJSON *p) {
  * 回填请求里的那个值。旧实现硬编码 GGCMD_READ_BYTES，导致 memko_hex_dump 的
  * 响应 cmd=16 而请求是 17 —— 违反「响应 cmd 回填请求 cmd」的协议约定。 */
 void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
     double len_d = cJSON_GetObjectItem(p, "len") ? cJSON_GetObjectItem(p, "len")->valuedouble : 64;
-    if (!as) { send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "addr required"); return; }
+    if (!as) {
+        send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
     /* len 走 double 再转 size_t：负数/0 会变成巨大值或 0 长度。必须先判范围再转。 */
-    if (!(len_d >= 1)) { send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "len must be >= 1"); return; }
+    if (!(len_d >= 1)) {
+        send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "len must be >= 1");
+        return;
+    }
     size_t len = (size_t)len_d;
-    if (len > GG_SEARCH_CHUNK) len = GG_SEARCH_CHUNK;   /* 单次读上限 256KB（= RWPROC_MAX_IO） */
+    if (len > GG_SEARCH_CHUNK) len = GG_SEARCH_CHUNK; /* 单次读上限 256KB（= RWPROC_MAX_IO） */
     uint64_t addr = strtoull(as, NULL, 0);
     uint8_t *buf = malloc(len);
-    if (!buf) { send_err(fd, cmd, seq, GGERR_INTERNAL, "out of memory"); return; }
+    if (!buf) {
+        send_err(fd, cmd, seq, GGERR_INTERNAL, "out of memory");
+        return;
+    }
     ssize_t got = driver_read_ex(&g_eng.drv, g_eng.session_pid, addr, buf, len, parse_force(p));
     cJSON *r = cJSON_CreateObject();
     if (got < 0) {
@@ -72,7 +101,11 @@ void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p) {
         cJSON_AddStringToObject(r, "error", g_eng.drv.last_error);
     } else {
         char *hex = malloc((size_t)got * 2 + 1);
-        if (!hex) { free(buf); send_err(fd, cmd, seq, GGERR_INTERNAL, "out of memory"); return; }
+        if (!hex) {
+            free(buf);
+            send_err(fd, cmd, seq, GGERR_INTERNAL, "out of memory");
+            return;
+        }
         for (ssize_t i = 0; i < got; i++) snprintf(hex + i * 2, 3, "%02x", buf[i]);
         cJSON_AddStringToObject(r, "hex", hex);
         cJSON_AddNumberToObject(r, "bytes", (double)got);
@@ -81,9 +114,11 @@ void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p) {
          * （不翻转 PTE，避免与目标进程活跃页竞争导致内核崩溃），所以**已被回收的
          * 文件页读不到**。不解释清楚会被当成工具坏了。 */
         if (got == 0)
-            cJSON_AddStringToObject(r, "note",
+            cJSON_AddStringToObject(
+                r, "note",
                 "read 0 bytes: page not resident (is_force=0 does not flip PTE). "
-                "Try an address in an executing/active mapping, or memko_search_range within a mapped region");
+                "Try an address in an executing/active mapping, or memko_search_range within a "
+                "mapped region");
     }
     free(buf);
     send_ok(fd, cmd, seq, r);
@@ -91,19 +126,35 @@ void h_read_bytes(int fd, uint16_t cmd, uint32_t seq, cJSON *p) {
 }
 
 void h_write(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.safe_mode) { send_err(fd, GGCMD_WRITE, seq, GGERR_SAFE_MODE, "safe mode: write denied"); return; }
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_WRITE, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (g_eng.safe_mode) {
+        send_err(fd, GGCMD_WRITE, seq, GGERR_SAFE_MODE, "safe mode: write denied");
+        return;
+    }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_WRITE, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
     int type = parse_vt(p, VT_DWORD);
     char vbuf[64];
     const char *vs = j_scalar_str(cJSON_GetObjectItem(p, "value"), vbuf, sizeof(vbuf));
-    if (!as || !vs) { send_err(fd, GGCMD_WRITE, seq, GGERR_BAD_REQUEST, "addr+value required"); return; }
+    if (!as || !vs) {
+        send_err(fd, GGCMD_WRITE, seq, GGERR_BAD_REQUEST, "addr+value required");
+        return;
+    }
     int ok = 0;
     uint64_t value = parse_value_str(type, vs, &ok);
-    if (!ok) { send_err(fd, GGCMD_WRITE, seq, GGERR_BAD_REQUEST, "bad value"); return; }
+    if (!ok) {
+        send_err(fd, GGCMD_WRITE, seq, GGERR_BAD_REQUEST, "bad value");
+        return;
+    }
     int sz = vt_size(type);
-    if (sz <= 0) { send_err(fd, GGCMD_WRITE, seq, GGERR_BAD_REQUEST,
-                            "type bytes not supported for single-value write"); return; }
+    if (sz <= 0) {
+        send_err(fd, GGCMD_WRITE, seq, GGERR_BAD_REQUEST,
+                 "type bytes not supported for single-value write");
+        return;
+    }
     uint64_t addr = strtoull(as, NULL, 0);
     uint8_t buf[8];
     encode_value_local(type, value, buf);
@@ -113,7 +164,10 @@ void h_write(int fd, uint32_t seq, cJSON *p) {
     cJSON *jf = cJSON_GetObjectItem(p, "force");
     int force = (jf && (cJSON_IsTrue(jf) || (cJSON_IsNumber(jf) && jf->valueint != 0))) ? 1 : 0;
     ssize_t w = driver_write_force(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz, force);
-    if (w < 0) { send_err(fd, GGCMD_WRITE, seq, GGERR_PERM, g_eng.drv.last_error); return; }
+    if (w < 0) {
+        send_err(fd, GGCMD_WRITE, seq, GGERR_PERM, g_eng.drv.last_error);
+        return;
+    }
     /* 短写必须报错：只判 <0 会把"只落进 2/4 字节"回报成成功，调用方以为改完了 */
     if (w != (ssize_t)sz) {
         char msg[128];
@@ -128,20 +182,35 @@ void h_write(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_freeze(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.safe_mode) { send_err(fd, GGCMD_FREEZE, seq, GGERR_SAFE_MODE, "safe mode: freeze denied"); return; }
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FREEZE, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (g_eng.safe_mode) {
+        send_err(fd, GGCMD_FREEZE, seq, GGERR_SAFE_MODE, "safe mode: freeze denied");
+        return;
+    }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_FREEZE, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
     int type = parse_vt(p, VT_DWORD);
     char vbuf[64];
     const char *vs = j_scalar_str(cJSON_GetObjectItem(p, "value"), vbuf, sizeof(vbuf));
-    if (!as || !vs) { send_err(fd, GGCMD_FREEZE, seq, GGERR_BAD_REQUEST, "addr+value required"); return; }
+    if (!as || !vs) {
+        send_err(fd, GGCMD_FREEZE, seq, GGERR_BAD_REQUEST, "addr+value required");
+        return;
+    }
     int ok = 0;
     uint64_t value = parse_value_str(type, vs, &ok);
-    if (!ok) { send_err(fd, GGCMD_FREEZE, seq, GGERR_BAD_REQUEST, "bad value"); return; }
+    if (!ok) {
+        send_err(fd, GGCMD_FREEZE, seq, GGERR_BAD_REQUEST, "bad value");
+        return;
+    }
     int sz = vt_size(type);
     /* vt_size(VT_BYTES)=0：冻结一个 0 长度的值只会让冻结线程空转，且表项永不清除 */
-    if (sz <= 0) { send_err(fd, GGCMD_FREEZE, seq, GGERR_BAD_REQUEST,
-                            "type bytes not supported for freeze"); return; }
+    if (sz <= 0) {
+        send_err(fd, GGCMD_FREEZE, seq, GGERR_BAD_REQUEST, "type bytes not supported for freeze");
+        return;
+    }
     uint8_t buf[8];
     encode_value_local(type, value, buf);
     if (freeze_add(&g_eng.freeze, strtoull(as, NULL, 0), buf, (size_t)sz) < 0) {
@@ -155,9 +224,12 @@ void h_freeze(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_unfreeze(int fd, uint32_t seq, cJSON *p) {
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-    if (as) freeze_remove(&g_eng.freeze, strtoull(as, NULL, 0));
-    else freeze_clear(&g_eng.freeze);
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (as)
+        freeze_remove(&g_eng.freeze, strtoull(as, NULL, 0));
+    else
+        freeze_clear(&g_eng.freeze);
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "frozen", (double)freeze_count(&g_eng.freeze));
     send_ok(fd, GGCMD_UNFREEZE, seq, r);
@@ -175,8 +247,14 @@ void h_unfreeze(int fd, uint32_t seq, cJSON *p) {
  *      写/秒，表再大单轮就超过周期，反过来拖慢目标进程。
  *   3. 短读的条目 skip。冻结一个读不到的值等于凭空造值，下一轮会把这个假值写进目标内存。 */
 void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.safe_mode) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_SAFE_MODE, "safe mode: freeze denied"); return; }
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.safe_mode) {
+        send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_SAFE_MODE, "safe mode: freeze denied");
+        return;
+    }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     /* 模糊搜索结果在 addrs 里是物化后的候选地址；不物化就冻结一批过期的候选 */
     if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
     if (!g_eng.results.addrs || g_eng.results.count == 0) {
@@ -189,10 +267,16 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
     if (type == 0) {
         type = g_eng.results.exact_vt > 0 ? g_eng.results.exact_vt : g_eng.results.fuzzy_vt;
     }
-    if (type < 0) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, "invalid " VT_HINT); return; }
+    if (type < 0) {
+        send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, "invalid " VT_HINT);
+        return;
+    }
     int sz = vt_size(type);
-    if (sz <= 0) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST,
-                            "type bytes not supported for freeze"); return; }
+    if (sz <= 0) {
+        send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST,
+                 "type bytes not supported for freeze");
+        return;
+    }
 
     uint8_t buf[8];
     int fixed = 0;
@@ -201,7 +285,10 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
         char vbuf[64];
         int ok = 0;
         uint64_t value = parse_value_str(type, j_scalar_str((cJSON *)jv, vbuf, sizeof(vbuf)), &ok);
-        if (!ok) { send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, "bad value"); return; }
+        if (!ok) {
+            send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, "bad value");
+            return;
+        }
         encode_value_local(type, value, buf);
         fixed = 1;
     }
@@ -227,23 +314,33 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
             return;
         }
     }
-    size_t limit = 0;   /* 0 = 到末尾 */
+    size_t limit = 0; /* 0 = 到末尾 */
     const cJSON *jl = cJSON_GetObjectItem(p, "limit");
     if (jl && jl->valuedouble >= 1) limit = (size_t)jl->valuedouble;
     size_t start = 0;
     size_t want = results_batch_range(g_eng.results.count, offset, limit, &start);
 
     size_t room = freeze_count(&g_eng.freeze) < GG_FREEZE_MAX
-                      ? GG_FREEZE_MAX - freeze_count(&g_eng.freeze) : 0;
+                      ? GG_FREEZE_MAX - freeze_count(&g_eng.freeze)
+                      : 0;
     size_t done = 0, skipped = 0, truncated = 0;
     for (size_t i = 0; i < want; i++) {
-        if (done >= room) { truncated = want - i; break; }
+        if (done >= room) {
+            truncated = want - i;
+            break;
+        }
         uint64_t addr = g_eng.results.addrs[start + i];
         if (!fixed) {
             ssize_t got = driver_read(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz);
-            if (got != (ssize_t)sz) { skipped++; continue; }
+            if (got != (ssize_t)sz) {
+                skipped++;
+                continue;
+            }
         }
-        if (freeze_add(&g_eng.freeze, addr, buf, (size_t)sz) < 0) { skipped++; continue; }
+        if (freeze_add(&g_eng.freeze, addr, buf, (size_t)sz) < 0) {
+            skipped++;
+            continue;
+        }
         done++;
     }
     cJSON *r = cJSON_CreateObject();
@@ -280,15 +377,21 @@ void h_pause_resume(int fd, uint32_t seq, cJSON *p, int pause) {
  * /data/adb/memko/freezes/<name>.json，纯函数在 freeze.c。
  * load 填表后循环线程（attach 时已起）下一轮就写回：safe_mode 必须拒。 */
 void h_freeze_save(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     cJSON *jn = cJSON_GetObjectItem(p, "name");
     if (!cJSON_IsString(jn) || !gg_safe_result_name(jn->valuestring)) {
         send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_BAD_REQUEST,
                  "name required: [A-Za-z0-9._-]{1,64}");
         return;
     }
-    char *json = freeze_serialize(&g_eng.freeze);
-    if (!json) { send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_BAD_REQUEST, "freeze list empty"); return; }
+    char *json_t = freeze_serialize(&g_eng.freeze);
+    if (!json_t) {
+        send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_BAD_REQUEST, "freeze list empty");
+        return;
+    }
 
     char fdir[256];
     gg_deploy_path(fdir, sizeof(fdir), "%s", "freezes");
@@ -296,12 +399,19 @@ void h_freeze_save(int fd, uint32_t seq, cJSON *p) {
     char path[128];
     gg_deploy_path(path, sizeof(path), "freezes/%s.json", jn->valuestring);
     FILE *f = fopen(path, "w");
-    if (!f) { free(json); send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_PERM, "cannot write file"); return; }
-    size_t len = strlen(json);
-    int ok = fwrite(json, 1, len, f) == len;
+    if (!f) {
+        free(json_t);
+        send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_PERM, "cannot write file");
+        return;
+    }
+    size_t len = strlen(json_t);
+    int ok = fwrite(json_t, 1, len, f) == len;
     fclose(f);
-    free(json);
-    if (!ok) { send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_INTERNAL, "short write"); return; }
+    free(json_t);
+    if (!ok) {
+        send_err(fd, GGCMD_FREEZE_SAVE, seq, GGERR_INTERNAL, "short write");
+        return;
+    }
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "saved", (double)freeze_count(&g_eng.freeze));
     cJSON_AddStringToObject(r, "path", path);
@@ -310,8 +420,14 @@ void h_freeze_save(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_freeze_load(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.safe_mode) { send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_SAFE_MODE, "safe mode: freeze denied"); return; }
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.safe_mode) {
+        send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_SAFE_MODE, "safe mode: freeze denied");
+        return;
+    }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     cJSON *jn = cJSON_GetObjectItem(p, "name");
     if (!cJSON_IsString(jn) || !gg_safe_result_name(jn->valuestring)) {
         send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST,
@@ -321,20 +437,35 @@ void h_freeze_load(int fd, uint32_t seq, cJSON *p) {
     char path[128];
     gg_deploy_path(path, sizeof(path), "freezes/%s.json", jn->valuestring);
     FILE *f = fopen(path, "r");
-    if (!f) { send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST, "no such saved freeze list"); return; }
+    if (!f) {
+        send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST, "no such saved freeze list");
+        return;
+    }
     /* 上限：256 条 × ~96B < 25KB，给 256KB 防异常文件 */
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
     fseek(f, 0, SEEK_SET);
-    if (sz <= 0 || sz > 256 * 1024) { fclose(f); send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST, "bad file size"); return; }
+    if (sz <= 0 || sz > 256 * 1024) {
+        fclose(f);
+        send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST, "bad file size");
+        return;
+    }
     char *buf = malloc((size_t)sz + 1);
-    if (!buf) { fclose(f); send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_INTERNAL, "oom"); return; }
+    if (!buf) {
+        fclose(f);
+        send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_INTERNAL, "oom");
+        return;
+    }
     size_t got = fread(buf, 1, (size_t)sz, f);
     fclose(f);
     buf[got] = '\0';
     int64_t n = freeze_deserialize(&g_eng.freeze, buf);
     free(buf);
-    if (n < 0) { send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST, "corrupt saved freeze list (table untouched)"); return; }
+    if (n < 0) {
+        send_err(fd, GGCMD_FREEZE_LOAD, seq, GGERR_BAD_REQUEST,
+                 "corrupt saved freeze list (table untouched)");
+        return;
+    }
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "count", (double)n);
     send_ok(fd, GGCMD_FREEZE_LOAD, seq, r);
@@ -358,7 +489,10 @@ static void region_dump_path(char *out, size_t outsz, const char *name) {
 
 void h_region_dump(int fd, uint32_t seq, cJSON *p) {
     uint16_t cmd = GGCMD_REGION_DUMP;
-    if (g_eng.session_pid <= 0) { send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     cJSON *jn = cJSON_GetObjectItem(p, "name");
     if (!cJSON_IsString(jn) || !gg_safe_result_name(jn->valuestring)) {
         send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "name required: [A-Za-z0-9._-]{1,64}");
@@ -386,8 +520,8 @@ void h_region_dump(int fd, uint32_t seq, cJSON *p) {
     char path[128];
     region_dump_path(path, sizeof(path), jn->valuestring);
     char err[192];
-    if (gg_region_dump_to_file(&g_eng.drv, g_eng.session_pid, addr, len,
-                               path, err, sizeof(err)) != 0) {
+    if (gg_region_dump_to_file(&g_eng.drv, g_eng.session_pid, addr, len, path, err, sizeof(err)) !=
+        0) {
         send_err(fd, cmd, seq, GGERR_INTERNAL, err);
         return;
     }
@@ -404,8 +538,14 @@ void h_region_dump(int fd, uint32_t seq, cJSON *p) {
 
 void h_region_restore(int fd, uint32_t seq, cJSON *p) {
     uint16_t cmd = GGCMD_REGION_RESTORE;
-    if (g_eng.safe_mode) { send_err(fd, cmd, seq, GGERR_SAFE_MODE, "safe mode: restore denied"); return; }
-    if (g_eng.session_pid <= 0) { send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session"); return; }
+    if (g_eng.safe_mode) {
+        send_err(fd, cmd, seq, GGERR_SAFE_MODE, "safe mode: restore denied");
+        return;
+    }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
     cJSON *jn = cJSON_GetObjectItem(p, "name");
     if (!cJSON_IsString(jn) || !gg_safe_result_name(jn->valuestring)) {
         send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "name required: [A-Za-z0-9._-]{1,64}");
@@ -423,8 +563,8 @@ void h_region_restore(int fd, uint32_t seq, cJSON *p) {
     region_dump_path(path, sizeof(path), jn->valuestring);
     uint64_t out_addr = 0, out_len = 0;
     char err[192];
-    if (gg_region_restore_from_file(&g_eng.drv, g_eng.session_pid, path, addr,
-                                    &out_addr, &out_len, err, sizeof(err)) != 0) {
+    if (gg_region_restore_from_file(&g_eng.drv, g_eng.session_pid, path, addr, &out_addr, &out_len,
+                                    err, sizeof(err)) != 0) {
         send_err(fd, cmd, seq, GGERR_BAD_REQUEST, err);
         return;
     }
@@ -442,7 +582,7 @@ void h_region_restore(int fd, uint32_t seq, cJSON *p) {
 void h_dump_list(int fd, uint32_t seq, cJSON *p) {
     (void)p;
     uint16_t cmd = GGCMD_DUMP_LIST;
-    gg_dump_entry_t ents[128];   /* 备份是低频手工操作，128 个槽足够；超出静默截断 */
+    gg_dump_entry_t ents[128]; /* 备份是低频手工操作，128 个槽足够；超出静默截断 */
     char ddir[256];
     gg_deploy_path(ddir, sizeof(ddir), "%s", "dumps");
     int n = memko_dump_list(ddir, ents, 128);
@@ -480,8 +620,8 @@ typedef struct diff_out {
 } diff_out_t;
 
 /* 在扫描热循环里被调用：只做 JSON 组装，不读内存、不写文件。 */
-static void diff_emit_json(void *ud, uint64_t addr, uint64_t span,
-                           const uint8_t *a_pre, const uint8_t *b_pre, size_t pre_len) {
+static void diff_emit_json(void *ud, uint64_t addr, uint64_t span, const uint8_t *a_pre,
+                           const uint8_t *b_pre, size_t pre_len) {
     diff_out_t *o = (diff_out_t *)ud;
     if (o->count >= o->cap) return;
     char abuf[32], hexa[GG_DIFF_PREFIX * 2 + 1], hexb[GG_DIFF_PREFIX * 2 + 1];
@@ -526,7 +666,8 @@ void h_region_diff(int fd, uint32_t seq, cJSON *p) {
     }
     /* 对比当前内存需要 attach；两个文件互比与进程无关（离线分析） */
     if (!two_files && g_eng.session_pid <= 0) {
-        send_err(fd, cmd, seq, GGERR_NO_SESSION, "no session (needed to compare against live memory)");
+        send_err(fd, cmd, seq, GGERR_NO_SESSION,
+                 "no session (needed to compare against live memory)");
         return;
     }
     size_t gap = 0, limit = 0;
@@ -550,12 +691,11 @@ void h_region_diff(int fd, uint32_t seq, cJSON *p) {
     char err[224];
     uint64_t regions = 0, dbytes = 0;
     int trunc = 0;
-    int rc = two_files
-        ? gg_region_diff_files(pa, pb, gap, limit, diff_emit_json, &out,
-                              &regions, &dbytes, &trunc, err, sizeof(err))
-        : gg_region_diff_live(&g_eng.drv, g_eng.session_pid, pa, gap, limit,
-                              diff_emit_json, &out, &regions, &dbytes, &trunc,
-                              err, sizeof(err));
+    int rc = two_files ? gg_region_diff_files(pa, pb, gap, limit, diff_emit_json, &out, &regions,
+                                              &dbytes, &trunc, err, sizeof(err))
+                       : gg_region_diff_live(&g_eng.drv, g_eng.session_pid, pa, gap, limit,
+                                             diff_emit_json, &out, &regions, &dbytes, &trunc, err,
+                                             sizeof(err));
     if (rc != 0) {
         cJSON_Delete(out.arr);
         send_err(fd, cmd, seq, GGERR_BAD_REQUEST, err);

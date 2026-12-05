@@ -25,8 +25,10 @@ int version_parse(const char *s, gg_ver_t *out) {
     size_t n = 0;
     while (*p && n < sizeof(tmp) - 1) {
         char c = *p;
-        if (isdigit((unsigned char)c) || c == '.') tmp[n++] = c;
-        else break;
+        if (isdigit((unsigned char)c) || c == '.')
+            tmp[n++] = c;
+        else
+            break;
         p++;
     }
     tmp[n] = 0;
@@ -63,8 +65,10 @@ int version_match_family(const char *version, const char *pattern) {
     char *save = NULL;
     char *t = strtok_r(pt, ".", &save);
     while (t && nt < 3) {
-        if (strcmp(t, "*") == 0) wild[nt] = 1;
-        else tok[nt] = (int)strtol(t, NULL, 10);
+        if (strcmp(t, "*") == 0)
+            wild[nt] = 1;
+        else
+            tok[nt] = (int)strtol(t, NULL, 10);
         nt++;
         t = strtok_r(NULL, ".", &save);
     }
@@ -100,8 +104,8 @@ int version_from_ko_name(const char *name, char *out, size_t outsz) {
             out[n] = 0;
             /* 去掉尾随点（"6.12.9.ko" 会提取出 "6.12.9."） */
             while (n > 0 && out[n - 1] == '.') out[--n] = 0;
-            if (has_dot && n > 0) return 0;      /* "6.12.9" 等: 含点 → 视为版本 */
-            p = q;                                 /* 名字里的数字段（如 QX114）无点 → 继续找 */
+            if (has_dot && n > 0) return 0; /* "6.12.9" 等: 含点 → 视为版本 */
+            p = q;                          /* 名字里的数字段（如 QX114）无点 → 继续找 */
             continue;
         }
         p++;

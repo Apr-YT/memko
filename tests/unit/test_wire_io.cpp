@@ -1,8 +1,8 @@
-// test_wire_io.cpp — AgentClient 失败语义回归用例（真 socket，不 mock）
+// test_wire_io.cpp — agent_client_t 失败语义回归用例（真 socket，不 mock）
 //
 // 做法：在本机 127.0.0.1 起一个临时监听端口当作假 agentd，让真实的
-// AgentClient::call() 走完整的 write_frame/read_frame 路径；假对端按用例
-// 制造「不响应 / 半帧 / 非法帧」。断言只看 call() 的返回值和 last_outcome，
+// agent_client_t::call() 走完整的 write_frame/read_frame 路径；假对端按用例
+// 制造「不响应 / 半帧 / 非法帧」。断言只看 call() 的返回值和 last_outcome_，
 // 这两项正是上层判断「能否安全重放」的唯一依据。
 //
 // 覆盖：
@@ -158,8 +158,8 @@ bool serve_auth(tsock_t c) {
 }
 
 // 假对端的客户端参数：指向临时端口，io 预算调小以便用例快速收敛。
-gg::AgentClient::Config peer_cfg(int port, int io_ms) {
-    gg::AgentClient::Config cfg;
+gg::agent_client_t::config_t peer_cfg(int port, int io_ms) {
+    gg::agent_client_t::config_t cfg;
     cfg.agent_port = port;
     cfg.io_timeout_ms = io_ms;
     cfg.adb = "__no_adb__";   // 直连能成功时根本不会用到 adb
@@ -169,7 +169,7 @@ gg::AgentClient::Config peer_cfg(int port, int io_ms) {
 }  // namespace
 
 int main() {
-    using json = nlohmann::json;
+    using json_t = nlohmann::json;
     int fails = 0;
     auto check = [&](bool c, const char* m) {
         if (!c) { std::printf("FAIL: %s\n", m); fails++; }
@@ -180,7 +180,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "0) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 1500));
+        gg::agent_client_t cli(peer_cfg(peer.port, 1500));
         std::thread th([&] {
             tsock_t c = peer.accept_one();
             if (c == TSOCK_INVALID) return;
@@ -200,11 +200,11 @@ int main() {
             }
             TSOCK_CLOSE(c);
         });
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
         check(rc == 0, "0) valid response -> call() == 0");
         check(out.is_object() && out.value("pong", 0) == 1, "0) valid response -> payload decoded");
-        check(cli.last_outcome == gg::CallOutcome::Ok, "0) valid response -> last_outcome == Ok");
+        check(cli.last_outcome_ == gg::call_outcome_t::Ok, "0) valid response -> last_outcome == Ok");
         if (th.joinable()) th.join();
     }
 
@@ -213,7 +213,7 @@ int main() {
         const int kIoMs = 300;
         Peer peer;
         check(peer.listen_loopback(), "a) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, kIoMs));
+        gg::agent_client_t cli(peer_cfg(peer.port, kIoMs));
         std::thread th([&] {
             tsock_t c = peer.accept_one();
             if (c == TSOCK_INVALID) return;
@@ -225,14 +225,14 @@ int main() {
             TSOCK_CLOSE(c);
         });
         auto t0 = std::chrono::steady_clock::now();
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
         auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0).count();
         std::printf("     [a] rc=%d elapsed=%lldms outcome=%d\n", rc, (long long)elapsed_ms,
-                    static_cast<int>(cli.last_outcome));
+                    static_cast<int>(cli.last_outcome_));
         check(rc == GGERR_TIMEOUT, "a) no response -> call() == GGERR_TIMEOUT(7)");
-        check(cli.last_outcome == gg::CallOutcome::ResponseTimeout,
+        check(cli.last_outcome_ == gg::call_outcome_t::ResponseTimeout,
               "a) no response -> last_outcome == ResponseTimeout");
         check(elapsed_ms < 5000, "a) deadline bounds wall time (< 5s)");
         if (th.joinable()) th.join();
@@ -242,7 +242,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "b1) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 1500));
+        gg::agent_client_t cli(peer_cfg(peer.port, 1500));
         std::thread th([&] {
             tsock_t c = peer.accept_one();
             if (c == TSOCK_INVALID) return;
@@ -256,11 +256,11 @@ int main() {
             send_all(c, part, sizeof(part));   // 20 字节头只给了 6 字节
             TSOCK_CLOSE(c);
         });
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
-        std::printf("     [b1] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome));
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
+        std::printf("     [b1] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome_));
         check(rc == GGERR_NO_DEVICE, "b1) truncated header -> call() == GGERR_NO_DEVICE(2)");
-        check(cli.last_outcome == gg::CallOutcome::OutcomeUnknown,
+        check(cli.last_outcome_ == gg::call_outcome_t::OutcomeUnknown,
               "b1) truncated header -> last_outcome == OutcomeUnknown (peer closed mid-frame)");
         if (th.joinable()) th.join();
     }
@@ -269,7 +269,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "b2) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 1500));
+        gg::agent_client_t cli(peer_cfg(peer.port, 1500));
         std::thread th([&] {
             tsock_t c = peer.accept_one();
             if (c == TSOCK_INVALID) return;
@@ -288,11 +288,11 @@ int main() {
             send_all(c, "{\"r\":{\"a\"", 8);                 // 只给 8 字节
             TSOCK_CLOSE(c);
         });
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
-        std::printf("     [b2] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome));
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
+        std::printf("     [b2] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome_));
         check(rc == GGERR_NO_DEVICE, "b2) short payload -> call() == GGERR_NO_DEVICE(2)");
-        check(cli.last_outcome == gg::CallOutcome::OutcomeUnknown,
+        check(cli.last_outcome_ == gg::call_outcome_t::OutcomeUnknown,
               "b2) short payload -> last_outcome == OutcomeUnknown (peer closed mid-frame)");
         if (th.joinable()) th.join();
     }
@@ -301,7 +301,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "c1) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 1500));
+        gg::agent_client_t cli(peer_cfg(peer.port, 1500));
         std::thread th([&] {
             tsock_t c = peer.accept_one();
             if (c == TSOCK_INVALID) return;
@@ -319,11 +319,11 @@ int main() {
             send_all(c, &rh, sizeof(rh));
             TSOCK_CLOSE(c);
         });
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
-        std::printf("     [c1] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome));
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
+        std::printf("     [c1] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome_));
         check(rc == GGERR_INTERNAL, "c1) bad magic -> call() == GGERR_INTERNAL(12)");
-        check(cli.last_outcome == gg::CallOutcome::ProtocolError,
+        check(cli.last_outcome_ == gg::call_outcome_t::ProtocolError,
               "c1) bad magic -> last_outcome == ProtocolError");
         if (th.joinable()) th.join();
     }
@@ -332,7 +332,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "c2) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 1500));
+        gg::agent_client_t cli(peer_cfg(peer.port, 1500));
         std::thread th([&] {
             tsock_t c = peer.accept_one();
             if (c == TSOCK_INVALID) return;
@@ -350,11 +350,11 @@ int main() {
             send_all(c, &rh, sizeof(rh));
             TSOCK_CLOSE(c);
         });
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
-        std::printf("     [c2] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome));
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
+        std::printf("     [c2] rc=%d outcome=%d\n", rc, static_cast<int>(cli.last_outcome_));
         check(rc == GGERR_INTERNAL, "c2) bad version -> call() == GGERR_INTERNAL(12)");
-        check(cli.last_outcome == gg::CallOutcome::ProtocolError,
+        check(cli.last_outcome_ == gg::call_outcome_t::ProtocolError,
               "c2) bad version -> last_outcome == ProtocolError");
         if (th.joinable()) th.join();
     }
@@ -368,7 +368,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "d1) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 3000));
+        gg::agent_client_t cli(peer_cfg(peer.port, 3000));
         std::atomic<int> conns{0};
         std::thread th([&] {
             // 第一次连接：读完 AUTH 请求就断（agentd 重启瞬间的经典时序）
@@ -404,15 +404,15 @@ int main() {
             }
         });
         auto t0 = std::chrono::steady_clock::now();
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
         auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0).count();
         std::printf("     [d1] rc=%d elapsed=%lldms outcome=%d\n", rc, (long long)elapsed_ms,
-                    static_cast<int>(cli.last_outcome));
+                    static_cast<int>(cli.last_outcome_));
         check(rc == 0 && out.is_object() && out.value("pong", 0) == 1,
               "d1) auth-phase disconnect -> retry succeeds after restart");
-        check(cli.last_outcome == gg::CallOutcome::Ok,
+        check(cli.last_outcome_ == gg::call_outcome_t::Ok,
               "d1) auth-phase disconnect -> last_outcome == Ok (not Perm)");
         /* 判据换成不变量：**确实重连过一次**（对端记录了两次 accept），
          * 以及整次调用没有超出 call() 自己的 3s 预算。
@@ -432,7 +432,7 @@ int main() {
     {
         Peer peer;
         check(peer.listen_loopback(), "d2) fake peer listening on 127.0.0.1");
-        gg::AgentClient cli(peer_cfg(peer.port, 3000));
+        gg::agent_client_t cli(peer_cfg(peer.port, 3000));
         std::atomic<int> connections{0};
         std::thread th([&] {
             tsock_t c1 = peer.accept_one();
@@ -453,15 +453,15 @@ int main() {
             }
         });
         auto t0 = std::chrono::steady_clock::now();
-        json out;
-        int rc = cli.call(GGCMD_PING, json::object(), &out);
+        json_t out;
+        int rc = cli.call(GGCMD_PING, json_t::object(), &out);
         auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                               std::chrono::steady_clock::now() - t0).count();
         std::printf("     [d2] rc=%d elapsed=%lldms outcome=%d conns=%d\n", rc,
-                    (long long)elapsed_ms, static_cast<int>(cli.last_outcome),
+                    (long long)elapsed_ms, static_cast<int>(cli.last_outcome_),
                     connections.load());
         check(rc == GGERR_PERM, "d2) auth rejected -> call() == GGERR_PERM(4)");
-        check(cli.last_outcome == gg::CallOutcome::RemoteError,
+        check(cli.last_outcome_ == gg::call_outcome_t::RemoteError,
               "d2) auth rejected -> last_outcome == RemoteError");
         /* 判据换成不变量，不靠墙钟：原来断言 elapsed < 400ms（"没有 200ms 退避"），
          * 机器一忙就会假红，而且它只是"没有重试"的间接代理 —— 真正的证据是
@@ -505,7 +505,7 @@ int main() {
             }
             std::atomic<bool> saw_req_on_c1{false};
             std::atomic<int> conns{0};
-            gg::AgentClient cli(peer_cfg(peer.port, 3000));
+            gg::agent_client_t cli(peer_cfg(peer.port, 3000));
             std::thread th([&] {
                 tsock_t c1 = peer.accept_one();
                 if (c1 != TSOCK_INVALID) {
@@ -549,24 +549,24 @@ int main() {
                     TSOCK_CLOSE(c2);
                 }
             });
-            json big;
+            json_t big;
             big["pad"] = std::string((1u << 20) - 256, 'x');
-            json out;
+            json_t out;
             int rc = cli.call(GGCMD_PING, big, &out);
             peer.stop_listen();
             if (th.joinable()) th.join();
 
             const bool started = saw_req_on_c1.load();
-            const bool replayed = started && cli.last_outcome == gg::CallOutcome::Ok &&
+            const bool replayed = started && cli.last_outcome_ == gg::call_outcome_t::Ok &&
                                   conns.load() == 2;
             std::printf("     [d3/%d] rc=%d outcome=%d conns=%d saw_req=%d\n", attempt, rc,
-                        static_cast<int>(cli.last_outcome), conns.load(), started ? 1 : 0);
+                        static_cast<int>(cli.last_outcome_), conns.load(), started ? 1 : 0);
             if (replayed) {
                 exercised = true;
                 check(rc == 0 && out.is_object() && out.value("pong", 0) == 2,
                       "d3) mid-frame reset -> reconnect & replay succeeds");
                 check(conns.load() == 2, "d3) exactly one reconnect (no double replay)");
-            } else if (started && cli.last_outcome == gg::CallOutcome::OutcomeUnknown) {
+            } else if (started && cli.last_outcome_ == gg::call_outcome_t::OutcomeUnknown) {
                 /* 整帧已写进内核缓冲、RST 落在读阶段：此时重放会让写命令执行两次，
                  * 正确行为就是报"结果未知"而不是重放。这条不变量比覆盖分支更重要。 */
                 check(rc == 2 && conns.load() == 1,

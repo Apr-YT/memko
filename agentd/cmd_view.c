@@ -29,7 +29,10 @@ static const gg_map_region_t *map_find(const gg_map_region_t *maps, size_t n, ui
     size_t lo = 0, hi = n;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        if (maps[mid].start <= addr) lo = mid + 1; else hi = mid;
+        if (maps[mid].start <= addr)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
     if (lo == 0) return NULL;
     const gg_map_region_t *r = &maps[lo - 1];
@@ -37,19 +40,28 @@ static const gg_map_region_t *map_find(const gg_map_region_t *maps, size_t n, ui
 }
 
 void h_view_memory(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-    if (!as) { send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_BAD_REQUEST, "addr required"); return; }
-    const char *ets = cJSON_GetObjectItem(p, "element_type") ?
-        cJSON_GetObjectItem(p, "element_type")->valuestring : "int32";
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (!as) {
+        send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
+    const char *ets = cJSON_GetObjectItem(p, "element_type")
+                          ? cJSON_GetObjectItem(p, "element_type")->valuestring
+                          : "int32";
     int etype = parse_view_etype(ets);
     if (etype < 0) {
         send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_BAD_REQUEST,
                  "element_type must be int32|float32|pointer");
         return;
     }
-    long long range = cJSON_GetObjectItem(p, "range") ?
-        (long long)cJSON_GetObjectItem(p, "range")->valuedouble : 8;
+    long long range = cJSON_GetObjectItem(p, "range")
+                          ? (long long)cJSON_GetObjectItem(p, "range")->valuedouble
+                          : 8;
     if (range < 1) range = 1;
     if (range > 512) range = 512;
 
@@ -57,9 +69,11 @@ void h_view_memory(int fd, uint32_t seq, cJSON *p) {
     uint64_t addr = strtoull(as, NULL, 0);
     size_t nbytes = (size_t)range * (size_t)esz;
     uint8_t *buf = malloc(nbytes);
-    if (!buf) { send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_INTERNAL, "oom"); return; }
-    ssize_t got = driver_read_ex(&g_eng.drv, g_eng.session_pid, addr, buf, nbytes,
-                                 parse_force(p));
+    if (!buf) {
+        send_err(fd, GGCMD_VIEW_MEMORY, seq, GGERR_INTERNAL, "oom");
+        return;
+    }
+    ssize_t got = driver_read_ex(&g_eng.drv, g_eng.session_pid, addr, buf, nbytes, parse_force(p));
 
     /* 一次取 maps：顶层标注基址所在区域，pointer 元素标注目标是否映射/所在模块 */
     size_t nreg = 0;
@@ -80,7 +94,7 @@ void h_view_memory(int fd, uint32_t seq, cJSON *p) {
         cJSON_AddNumberToObject(r, "bytes_read", 0);
         cJSON_AddStringToObject(r, "error", g_eng.drv.last_error);
     } else {
-        size_t count = (size_t)got / (size_t)esz;   /* 只解析完整元素，尾部残缺丢弃 */
+        size_t count = (size_t)got / (size_t)esz; /* 只解析完整元素，尾部残缺丢弃 */
         cJSON_AddNumberToObject(r, "count", (double)count);
         cJSON_AddNumberToObject(r, "bytes_read", (double)got);
         cJSON *els = cJSON_AddArrayToObject(r, "elements");
@@ -92,13 +106,13 @@ void h_view_memory(int fd, uint32_t seq, cJSON *p) {
             cJSON_AddNumberToObject(o, "offset", (double)(i * (size_t)esz));
             snprintf(tmp, sizeof(tmp), "0x%llx", (unsigned long long)eaddr);
             cJSON_AddStringToObject(o, "addr", tmp);
-            if (etype == 1) {          /* int32: 有符号十进制 + 原始位 */
+            if (etype == 1) { /* int32: 有符号十进制 + 原始位 */
                 int32_t v;
                 memcpy(&v, ep, 4);
                 cJSON_AddNumberToObject(o, "value", (double)v);
                 snprintf(tmp, sizeof(tmp), "0x%08x", (unsigned)(uint32_t)v);
                 cJSON_AddStringToObject(o, "hex", tmp);
-            } else if (etype == 2) {   /* float32: 浮点 + 原始位 */
+            } else if (etype == 2) { /* float32: 浮点 + 原始位 */
                 float f;
                 uint32_t bits;
                 memcpy(&f, ep, 4);
@@ -106,7 +120,7 @@ void h_view_memory(int fd, uint32_t seq, cJSON *p) {
                 cJSON_AddNumberToObject(o, "value", (double)f);
                 snprintf(tmp, sizeof(tmp), "0x%08x", (unsigned)bits);
                 cJSON_AddStringToObject(o, "hex", tmp);
-            } else {                   /* pointer (arm64, 8B): 指针值 + 映射标注 */
+            } else { /* pointer (arm64, 8B): 指针值 + 映射标注 */
                 uint64_t ptr;
                 memcpy(&ptr, ep, 8);
                 snprintf(tmp, sizeof(tmp), "0x%016llx", (unsigned long long)ptr);
@@ -134,8 +148,7 @@ static const char *path_basename(const char *path) {
 }
 
 /* 同路径映射的最低 start = 模块加载基址（.so 多段映射的首段） */
-static uint64_t map_load_base(const gg_map_region_t *maps, size_t n,
-                              const gg_map_region_t *r) {
+static uint64_t map_load_base(const gg_map_region_t *maps, size_t n, const gg_map_region_t *r) {
     if (!r->path[0]) return r->start;
     uint64_t lo = r->start;
     for (size_t i = 0; i < n; i++)
@@ -145,9 +158,16 @@ static uint64_t map_load_base(const gg_map_region_t *maps, size_t n,
 }
 
 void h_resolve_symbol(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_RESOLVE_SYMBOL, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-    if (!as) { send_err(fd, GGCMD_RESOLVE_SYMBOL, seq, GGERR_BAD_REQUEST, "addr required"); return; }
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_RESOLVE_SYMBOL, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (!as) {
+        send_err(fd, GGCMD_RESOLVE_SYMBOL, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
     uint64_t addr = strtoull(as, NULL, 0);
 
     size_t nreg = 0;
@@ -181,9 +201,9 @@ void h_resolve_symbol(int fd, uint32_t seq, cJSON *p) {
             if (rc == 1 && sym[0]) {
                 cJSON_AddStringToObject(r, "symbol", sym);
                 cJSON_AddNumberToObject(r, "symbol_delta", (double)sdelta);
-                cJSON_AddStringToObject(r, "symbol_kind",
-                                        skind == ELFSYM_FUNC ? "func" :
-                                        (skind == ELFSYM_OBJECT ? "object" : "notype"));
+                cJSON_AddStringToObject(
+                    r, "symbol_kind",
+                    skind == ELFSYM_FUNC ? "func" : (skind == ELFSYM_OBJECT ? "object" : "notype"));
             } else if (rc == -1) {
                 cJSON_AddStringToObject(r, "elf_error", "unreadable or not ELF64");
             }
@@ -199,11 +219,19 @@ void h_resolve_symbol(int fd, uint32_t seq, cJSON *p) {
 #define GG_PC_MAX_DEPTH 32
 
 void h_pointer_chain(int fd, uint32_t seq, cJSON *p) {
-    if (g_eng.session_pid <= 0) { send_err(fd, GGCMD_POINTER_CHAIN, seq, GGERR_NO_SESSION, "no session"); return; }
-    const char *as = cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
-    if (!as) { send_err(fd, GGCMD_POINTER_CHAIN, seq, GGERR_BAD_REQUEST, "addr required"); return; }
-    long long max_depth = cJSON_GetObjectItem(p, "max_depth") ?
-        (long long)cJSON_GetObjectItem(p, "max_depth")->valuedouble : 8;
+    if (g_eng.session_pid <= 0) {
+        send_err(fd, GGCMD_POINTER_CHAIN, seq, GGERR_NO_SESSION, "no session");
+        return;
+    }
+    const char *as =
+        cJSON_GetObjectItem(p, "addr") ? cJSON_GetObjectItem(p, "addr")->valuestring : NULL;
+    if (!as) {
+        send_err(fd, GGCMD_POINTER_CHAIN, seq, GGERR_BAD_REQUEST, "addr required");
+        return;
+    }
+    long long max_depth = cJSON_GetObjectItem(p, "max_depth")
+                              ? (long long)cJSON_GetObjectItem(p, "max_depth")->valuedouble
+                              : 8;
     if (max_depth < 1) max_depth = 1;
     if (max_depth > GG_PC_MAX_DEPTH) max_depth = GG_PC_MAX_DEPTH;
 
@@ -233,7 +261,10 @@ void h_pointer_chain(int fd, uint32_t seq, cJSON *p) {
     for (int d = 0; d < (int)max_depth; d++) {
         uint8_t buf[8];
         ssize_t got = driver_read(&g_eng.drv, g_eng.session_pid, cur, buf, 8);
-        if (got < 8) { stopped = "read_failed"; break; }
+        if (got < 8) {
+            stopped = "read_failed";
+            break;
+        }
         uint64_t ptr;
         memcpy(&ptr, buf, 8);
 
@@ -268,13 +299,26 @@ void h_pointer_chain(int fd, uint32_t seq, cJSON *p) {
         }
         cJSON_AddItemToArray(levels, o);
 
-        if (ptr == 0) { stopped = "null_pointer"; break; }
-        if (!rg) { stopped = "unmapped"; break; }
+        if (ptr == 0) {
+            stopped = "null_pointer";
+            break;
+        }
+        if (!rg) {
+            stopped = "unmapped";
+            break;
+        }
 
         /* 环检测 */
         int dup = 0;
-        for (int i = 0; i < nvisited; i++) if (visited[i] == ptr) { dup = 1; break; }
-        if (dup) { stopped = "cycle"; break; }
+        for (int i = 0; i < nvisited; i++)
+            if (visited[i] == ptr) {
+                dup = 1;
+                break;
+            }
+        if (dup) {
+            stopped = "cycle";
+            break;
+        }
         visited[nvisited++] = ptr;
 
         /* 记录链基址（本级指针是有效映射） */
@@ -310,4 +354,3 @@ void h_pointer_chain(int fd, uint32_t seq, cJSON *p) {
     send_ok(fd, GGCMD_POINTER_CHAIN, seq, r);
     cJSON_Delete(r);
 }
-

@@ -23,8 +23,8 @@ namespace gg {
 // 监听地址是否只对本机可见。
 // 不能只比较 "0.0.0.0" 字面量：::、[::]、直接绑网卡地址（192.168.x.x）都对外可达，
 // 却一个都命中不了字符串相等 —— 那些配置会在「要求 token」的检查里被当成安全放行。
-inline bool host_is_loopback(const std::string& host) {
-    if (host.empty()) return true;          // 空 → 调用方按 127.0.0.1 处理
+inline bool host_is_loopback(const std::string &host) {
+    if (host.empty()) return true; // 空 → 调用方按 127.0.0.1 处理
     if (host == "localhost") return true;
     std::string h = host;
     if (h.size() >= 2 && h.front() == '[' && h.back() == ']') h = h.substr(1, h.size() - 2);
@@ -34,7 +34,7 @@ inline bool host_is_loopback(const std::string& host) {
         static const unsigned char lo6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
         return std::memcmp(buf, lo6, sizeof(lo6)) == 0;
     }
-    return false;                            // 无法解析成 IP → 保守当作对外，要求 token
+    return false; // 无法解析成 IP → 保守当作对外，要求 token
 }
 
 // 浏览器跨源防线（DNS rebinding / CSRF）。
@@ -48,12 +48,12 @@ inline bool host_is_loopback(const std::string& host) {
 //
 // 解析按 RFC 6454 的 Origin 语法：没有 path（只允许以 '/' 开头或串尾），
 // 不允许 userinfo（`https://127.0.0.1@evil.com` 的 host 是 evil.com）。
-inline bool origin_allowed(const std::string& origin, int local_port) {
-    if (origin.empty()) return true;   // 原生 MCP 客户端不发 Origin
+inline bool origin_allowed(const std::string &origin, int local_port) {
+    if (origin.empty()) return true; // 原生 MCP 客户端不发 Origin
     if (origin == "null") return false;
 
     auto lower = [](std::string s) {
-        for (char& c : s)
+        for (char &c : s)
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
         return s;
     };
@@ -62,15 +62,18 @@ inline bool origin_allowed(const std::string& origin, int local_port) {
     if (sep == std::string::npos) return false;
     const std::string scheme = lower(origin.substr(0, sep));
     int default_port = 0;
-    if (scheme == "http") default_port = 80;
-    else if (scheme == "https") default_port = 443;
-    else return false;
+    if (scheme == "http")
+        default_port = 80;
+    else if (scheme == "https")
+        default_port = 443;
+    else
+        return false;
 
     std::string rest = origin.substr(sep + 3);
     const size_t end = rest.find_first_of("/?#");
     const std::string authority = rest.substr(0, end);
     if (authority.empty()) return false;
-    if (authority.find('@') != std::string::npos) return false;   // userinfo 不是合法 Origin
+    if (authority.find('@') != std::string::npos) return false; // userinfo 不是合法 Origin
 
     std::string host;
     std::string port_str;
@@ -82,7 +85,7 @@ inline bool origin_allowed(const std::string& origin, int local_port) {
             if (authority[rb + 1] != ':') return false;
             port_str = authority.substr(rb + 2);
         }
-        if (host != "::1") return false;   // 只认 IPv6 回环
+        if (host != "::1") return false; // 只认 IPv6 回环
     } else {
         const size_t colon = authority.rfind(':');
         if (colon != std::string::npos) {
@@ -124,10 +127,10 @@ inline bool origin_allowed(const std::string& origin, int local_port) {
  * 配了 token 时 2 不必生效：浏览器无法在不触发预检的情况下带 Authorization，
  * 主防线已经是 token；此时仍做 1，作为纵深防御（token 泄漏/被日志带出时还有一层）。
  */
-inline bool origin_policy_ok(const std::string& origin, int local_port, bool token_configured) {
+inline bool origin_policy_ok(const std::string &origin, int local_port, bool token_configured) {
     if (origin.empty()) return true;
     if (!token_configured) return false;
     return origin_allowed(origin, local_port);
 }
 
-}  // namespace gg
+} // namespace gg

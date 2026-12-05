@@ -1,5 +1,5 @@
 // test_async_runner.cpp — memko-ui 异步任务队列的并发语义验证（BACKLOG P1-7 的
-// "并发调 call_tool 的语义没验证过"落地成测试；队列本身不依赖 Session，
+// "并发调 call_tool 的语义没验证过"落地成测试；队列本身不依赖 session_t，
 // 语义与 UI 使用方式一一对应）。
 //
 // 断言的语义（违反任何一条，UI 异步化就是错的）：
@@ -39,7 +39,7 @@ static bool wait_for(const std::function<bool()>& cond, int timeout_ms) {
 int main() {
     // ---- a/b/c/d) 串行 + FIFO + 不丢不重 + busy/label ----
     {
-        gg::AsyncRunner r;
+        gg::async_runner_t r;
         std::atomic<int> in_run{0};
         std::atomic<int> max_overlap{0};
         std::atomic<int> ran{0};
@@ -83,7 +83,7 @@ int main() {
 
     // ---- d) current_label 在执行中可见 ----
     {
-        gg::AsyncRunner r;
+        gg::async_runner_t r;
         std::atomic<bool> entered{false};
         std::atomic<bool> release{false};
         r.post("slow-search",
@@ -108,7 +108,7 @@ int main() {
         std::atomic<int> applied{0};
         std::atomic<bool> release{false};
         {
-            gg::AsyncRunner r;
+            gg::async_runner_t r;
             r.post("running", [&] {
                 while (!release.load())
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -138,7 +138,7 @@ int main() {
 
     // ---- g) 多线程并发 post 不丢 ----
     {
-        gg::AsyncRunner r;
+        gg::async_runner_t r;
         std::atomic<int> ran{0};
         const int T = 8, PER = 100;
         std::vector<std::thread> ts;
