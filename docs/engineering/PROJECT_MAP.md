@@ -163,7 +163,7 @@ INST_PROCESS_HWBP_ALL、UNHIDE_KERNEL_MODULE、ANON_GET_FD、CLEAR_HIT_BUF。
 | PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,371 行 |
 | 结构护栏 | ✅ | 13 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
-| 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（12 项） |
+| 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
 | 性能基准 | ❌ | `scripts\benchmark.bat` 会报错退出：仓内无基准源码 |
 | MCP 冒烟 | ✅ | `tests\regression\test_stdio_smoke.py` |
 

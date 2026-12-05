@@ -24,7 +24,7 @@
 |---|---|---|
 | 1 | 驱动自检 | `memko_kernel_status` → `state=1 kernel-driver`，`error` 空 |
 | 2 | 全链路 itest | `deploy.ps1` → `run_itest.ps1` **ALL PASS** |
-| 3 | 隐蔽性 | `check_stealth.sh` 12 项全 PASS（含"功能仍正常"那一项） |
+| 3 | 隐蔽性 | `check_stealth.sh` 全 PASS（当前 30 项，含"功能仍正常"那一项） |
 | 4 | 搜索 | 精确 / 区间 / AoB / 模糊 init+refine 各一条命中，数量与预期一致 |
 | 5 | 读写 | `read_bytes` 读到 ELF 头 `7f454c46`；`write` 后回读一致 |
 | 6 | 冻结 | 冻结后目标自增值被压住；解冻后恢复 |

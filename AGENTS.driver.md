@@ -149,7 +149,8 @@ scheduling while atomic。
 | fd 表 | 升级匿名 inode，名字叫 `dmabuf`（不是 `rwproc`），拿不到时退回 proc read | `ls -l /proc/<pid>/fd` 无 proc 节点链接 |
 | kprobes | 摘掉 debugfs 的 kprobes 登记目录 | `/sys/kernel/debug/kprobes/list` 无 `proc_root_readdir` |
 
-改完跑 `scripts/check_stealth.sh`（12 项，任一 FAIL 退出码 1）。第 12 项是
+改完跑 `scripts/check_stealth.sh`（任一项 FAIL 即退出码 1；项数随 `ko/` 里的包数量浮动，
+当前 30 项 —— 每份包展开 4 个子检查，所以别把数字写死）。最后一项是
 "功能仍正常（日志有 `channel OK`）"——**只验看不见不验还能用，很容易把驱动改瘸了还庆祝隐藏成功**。
 
 **CFI 补丁无法消除**。内核开 `CONFIG_CFI_CLANG` 后所有间接调用点都插了 `__cfi_check()`，
