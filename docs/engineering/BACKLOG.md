@@ -115,16 +115,33 @@ itest + stealth 覆盖。
 
 ### 修补
 
-`scripts/ko_src_fingerprint.py`（新增）：算驱动源码目录指纹，输出 `commit+hash`。算法只此一份——build 和 deploy 都调它，各写一份必然漂。
+`scripts/ko_src_fingerprint.py`（新增）：源码目录指纹 + 清单 + 校验，三件事一个入口。
+三个动词，调用方只给参数，不自己算哈希、不自己拼 JSON——
+这套逻辑原来分散在 bash（拼清单）、python（算指纹）、PowerShell（比对）三处，
+任何一处改口径都会静默漏检。
 
-`scripts/build_ko.sh`：编译后在 `build/ko_built/<ko>.json` 写清单
-（`sha256` / `src_rev` / `src_dir` / `built_utc`）。
+```
+ko_src_fingerprint.py <dir>                    打印指纹
+ko_src_fingerprint.py <dir> --manifest <ko>    写 <ko>.json 清单
+ko_src_fingerprint.py <dir> --verify <ko>      校验，退出码 0/1/2/3
+```
 
-`scripts/deploy.ps1`：部署前断言两条——
-1. KO 的实际 sha == 清单记录的 sha（防产物被替换）
-2. 清单的 `src_rev` == 现在重算的源码指纹（防源码漂移）
+清单字段：`ko` / `sha256` / `src_hash` / `src_commit` / `src_dir` / `built_utc`。
 
-负向验证：改源码不编译 → `[FAIL] 产物与源码不符，拒绝部署`，退出码 1。
+`scripts/build_ko.sh`：编译后调 `--manifest` 写清单，不再用 heredoc 拼 JSON。
+
+`scripts/deploy.ps1`：
+- `Assert-KoFreshness` 函数封装校验，主流程一行调用；
+- **预检放在 0.2)，任何设备改动之前**。原先写在 `[2/6]` 里，断言失败时
+  agentd 与脚本已经推完，设备停在"新脚本配旧 KO"的半装状态；
+- 脚本加 `trap`，7 处 `throw` 统一收成一行"部署中止: <原因>"，不再打印调用栈。
+
+负向验证：改源码不编译 → `[FAIL] 拒绝部署`，在任何推送之前中止，退出码 1。
+
+**判据只比 `src_hash`，不比 `src_commit`。** commit 是标签，改文档、改脚本
+都会让它变，而源码可以一个字没动——拿它做判据会把"改了个 README"判成
+"源码已改"，属于误报。实测：清单 commit 写 `f9118fe`、当前 `348c55b`、
+hash 相同 → rc=0 放行。这条是被自己误拦一次之后补上的。
 
 **为什么不做进 .ko**：试过在 `rw_driver.c` 里加一个 `.rodata` 字符串（`MEMKO_SRC_REV`），换上去之后 agentd 启动自检报 `self-test: both reads FAILED`，通道被判不可用。同一份代码去掉那个字符串就正常，唯一变量就是它。段布局对驱动读路径有什么影响没查清之前，不往 KO 里加东西。旁路清单能满足断言，且零侵入。
 

@@ -312,16 +312,17 @@ build_one() {
   echo "== 构建 $name =="
 
   # ── 构建指纹 ────────────────────────────────────────────────────────────
-  # 编进 .rodata 的字符串，回答"这份 KO 是哪份源码编的"。
-  # 光有 sha 不够：两份 KO 相同只证明它们一样，不能证明它对应现在的源码。
-  # 2026-12-06 实测过改源码不编译直接 deploy，脚本照样报"三者一致"。
-  # 算法只在 ko_src_fingerprint.py 里有一份——build 和 deploy 都调它，
-  # 各写一份必然漂，而漂的后果是"该拦没拦"或"误拦"，两种都难查。
-  local src_rev build_id
-  src_rev="$(python3 "$ROOT/scripts/ko_src_fingerprint.py" "$dir"         --with-commit "$ROOT" 2>/dev/null)"
-  [ -n "$src_rev" ] || src_rev="nogit+nohash"
-  build_id="$(date -u +%Y%m%dT%H%M%SZ)"
-  echo "  指纹: $src_rev  build=$build_id"
+  # 清单要回答"这份 KO 是哪份源码编的"，光有 sha 不够：两份 KO 相同只证明
+  # 它们一样，不能证明它对应现在的源码。2026-12-06 实测：改源码不编译直接
+  # deploy，脚本照样报"三者一致"—— 三个判据是同一文件的三个副本，恒等。
+  #
+  # 算法与清单生成都在 ko_src_fingerprint.py 里，这里只调它，不自己算。
+  # 为什么不写进 .rodata：加进产物后 agentd 自检 both reads FAILED、通道判
+  # 不可用且无法 unhide，只能重启恢复。根因未明，查清前不往 KO 里加东西。
+  local src_hash
+  src_hash="$(python3 "$ROOT/scripts/ko_src_fingerprint.py" "$dir" 2>/dev/null)"
+  [ -n "$src_hash" ] || src_hash="nohash"
+  echo "  指纹: $src_hash"
   if [ -n "$stage" ]; then
     # check_ko_src_sync.py 把 Makefile 当事实源比对；hwbp 需要 obj-m brk-driver，
     # 就地生成会报漂移。原 build_hwbp_ko.sh 同样 stage 到 /root/hwbp-src。
@@ -391,23 +392,11 @@ build_one() {
 
   # ── 构建清单 ────────────────────────────────────────────────────────────
   # 与 .ko 并列的一份 JSON，记录"这个产物是哪个源码版本编的"。
-  # 为什么不做进 .ko：试过在 rw_driver.c 里加一个 .rodata 字符串，
-  # 结果 agentd 启动自检读自身进程失败（both reads FAILED），通道被判不可用。
-  # 同一份代码去掉那个字符串就正常，唯一变量就是它。段布局对驱动的读路径
-  # 有影响这件事没有查清之前，不在 KO 里加东西。
-  # 旁路清单能满足 deploy 的断言，且完全不碰产物。
-  local ko_sha
-  ko_sha="$(sha256sum "$ROOT/build/ko_built/$out" | cut -d' ' -f1)"
-  cat > "$ROOT/build/ko_built/$out.json" <<JSON
-{
-  "ko": "$out",
-  "sha256": "$ko_sha",
-  "src_rev": "$src_rev",
-  "src_dir": "${dir#$ROOT/}",
-  "built_utc": "$build_id"
-}
-JSON
-  echo "  -> build/ko_built/$out.json  ($src_rev)"
+  # 生成逻辑在 ko_src_fingerprint.py：它同时读源码指纹和产物 sha256，
+  # 保证两个值来自同一时刻，也不会因为 bash 拼 JSON 而漂格式。
+  python3 "$ROOT/scripts/ko_src_fingerprint.py" "$dir" \
+    --root "$ROOT" --manifest "$ROOT/build/ko_built/$out" \
+    || die "写构建清单失败: $out.json"
 }
 
 DRY_RUN=0

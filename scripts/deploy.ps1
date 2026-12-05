@@ -26,6 +26,15 @@ $DevDir = "/data/adb/memko"
 # 见 1.5) 的迁移分支。只作为升级兼容保留，不再往里写东西。
 $LegacyDevDir = "/data/adb/GG-Ghost"
 
+# 统一异常出口。脚本里 7 处 throw，PowerShell 默认会把调用栈片段（源码行号、
+# 波浪线）一并打印，而运维需要的只是"哪一步中止、为什么"。这里收成一行。
+# 退出码统一 1；2 保留给"运行环境不满足"（上面那个分支）。
+trap {
+    Write-Host ""
+    Write-Host "部署中止: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+
 # 0) 运行环境前置检查：PowerShell 7+ only。
 # 为什么不做 5.1 兼容：本脚本依赖 `& adb ... 2>&1` 捕获 stderr、多层引号
 # （Adb-Sh 把 `su -c "..."` 裹进 `sh -c '...'`）以及 $LASTEXITCODE 判错。
@@ -84,6 +93,41 @@ function Compress-ToGz([string]$Src, [string]$Dst) {
     } finally { $in.Dispose() }
 }
 
+# 部署前的源码新鲜度断言。防的是 2026-12-06 实测到的断链：改了源码不重新
+# 编译，部署照样成功并打印"磁盘、内存、构建产物三者一致"—— 那三个判据是同
+# 一个文件的三个副本，恒等，证明不了"这份 KO 对应现在的源码"。
+# 判据换成外部真值：源码目录内容指纹。比对逻辑全在 ko_src_fingerprint.py，
+# 这里只读退出码，不重算任何哈希（两处各算一遍必然漂）。
+function Assert-KoFreshness([string]$KoPath) {
+    $fpScript = "$Root\scripts\ko_src_fingerprint.py"
+    if (-not (Test-Path $fpScript)) {
+        Write-Host "  [WARN] 缺少 $fpScript，跳过源码新鲜度检查" -ForegroundColor Yellow
+        return
+    }
+    if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+        Write-Host "  [WARN] python 不可用，跳过源码新鲜度检查" -ForegroundColor Yellow
+        return
+    }
+
+    $srcDir = "$Root\build\rwProcMem33\rwProcMem33Module\rw_driver"
+    $ErrorActionPreference = 'Continue'
+    $out = & python $fpScript $srcDir --root $Root --verify $KoPath 2>&1
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+
+    switch ($rc) {
+        0 { Write-Host "  源码新鲜度: $out（与当前源码一致）" -ForegroundColor DarkGreen }
+        1 {
+            Write-Host "  [FAIL] 拒绝部署：产物与源码对不上" -ForegroundColor Red
+            $out | ForEach-Object { Write-Host "         $_" -ForegroundColor Red }
+            Write-Host "         先跑: scripts\build_ko.bat rw" -ForegroundColor Yellow
+            throw "stale artifact（产物不是当前源码编的）"
+        }
+        3 { Write-Host "  [WARN] 缺少构建清单，无法判断新鲜度" -ForegroundColor Yellow }
+        default { throw "源码新鲜度检查失败 (rc=$rc): $out" }
+    }
+}
+
 Write-Host "== GG-MCP 部署（KO）==" -ForegroundColor Cyan
 # 0) 设备检查（多设备且无 -Serial 时拒绝，避免误操作）
 # PS 5.1 会把 native 命令的 stderr（adb daemon 启动提示等）包装成终止性错误，
@@ -94,6 +138,15 @@ $ErrorActionPreference = 'Stop'
 if (-not $devLines) { throw "未检测到设备（adb devices 无 device 状态）" }
 if ($devLines.Count -gt 1 -and -not $Serial) {
     throw "检测到 $($devLines.Count) 台设备，请加 -Serial <设备> 指定目标"
+}
+
+# 0.2) 产物新鲜度预检。必须放在任何设备改动之前：断言写在 [2/6] 里时，
+# 失败前已经推完 agentd 与脚本，设备停在"新脚本配旧 KO"的半装状态。
+# 取件口径与 [2/6] 一致（ko_built 下按名取第一份），两处必须同步。
+if (-not $SkipKo) {
+    $preKo = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($preKo) { Assert-KoFreshness $preKo.FullName }
 }
 
 # 0.5) 可选: 安装 GG 本体（宇航员修改器 = GG 101.1, 包名 com.tencent.gamereva）
@@ -262,49 +315,7 @@ if (-not $SkipKo) {
         # 产物名带完整 release，用通配取，不再写死版本号。
         $selfMem = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($selfMem) {
-            # -- 源码新鲜度断言 -------------------------------------------------
-            # 这一段防的是 2026-12-06 实测到的断链：改了源码不重新编译，部署照样
-            # 成功并打印"磁盘、内存、构建产物三者一致"——因为三者是同一个文件的
-            # 三个副本，恒等，它们证明不了"这份 KO 对应现在的源码"。
-            # 判据换成外部真值：build 时写下的 *.ko.json，与现在重算的源码指纹比对。
-            $srcDir = "$Root\build\rwProcMem33\rwProcMem33Module\rw_driver"
-            $manifest = "$($selfMem.FullName).json"
-            $koRev = $null; $manifestShaOk = $false
-            if (Test-Path $manifest) {
-                try {
-                    $m = Get-Content $manifest -Raw | ConvertFrom-Json
-                    $koRev = $m.src_rev
-                    $actualSha = (Get-FileHash $selfMem.FullName -Algorithm SHA256).Hash.ToLower()
-                    $manifestShaOk = ($actualSha -eq $m.sha256)
-                } catch { }
-            }
-            if ($koRev -and -not $manifestShaOk) {
-                Write-Host "  [FAIL] KO 与构建清单对不上，产物被替换过" -ForegroundColor Red
-                throw "manifest mismatch: $($selfMem.Name)"
-            }
-            $curRev = $null
-            $fpScript = "$Root\scripts\ko_src_fingerprint.py"
-            if ((Test-Path $fpScript) -and (Get-Command python -ErrorAction SilentlyContinue)) {
-                try {
-                    $out = & python $fpScript $srcDir --with-commit $Root 2>$null
-                    if ($LASTEXITCODE -eq 0 -and $out) { $curRev = ("$out").Trim().Split("`n")[0].Trim() }
-                } catch { }
-            }
-            if ($koRev -and $curRev -and $koRev -ne $curRev) {
-                Write-Host "  [FAIL] 产物与源码不符，拒绝部署" -ForegroundColor Red
-                Write-Host "         产物: $koRev  ($($selfMem.Name))" -ForegroundColor Red
-                Write-Host "         源码: $curRev" -ForegroundColor Red
-                Write-Host "         先跑: scripts\build_ko.bat rw" -ForegroundColor Yellow
-                throw "stale artifact: 源码已改但 KO 未重新编译"
-            }
-            if (-not $koRev) {
-                Write-Host "  [WARN] 缺少构建清单 $($selfMem.Name).json，无法判断新鲜度" -ForegroundColor Yellow
-            } elseif (-not $curRev) {
-                Write-Host "  [WARN] python 不可用，跳过源码比对（产物 $koRev）" -ForegroundColor Yellow
-            } else {
-                Write-Host "  源码新鲜度: $koRev（与当前源码一致）" -ForegroundColor DarkGreen
-            }
-
+            # 新鲜度已在 0.2) 预检过，这里只放件。
             Copy-Item $selfMem.FullName "$Stage\ko\$($selfMem.Name)" -Force
             # 不再额外放一份规范名 rw-driver.ko。两份同名内容看着"无害"，实际有两个坑：
             #   ① ko-boot.sh 的 pick_ko 只认 `rw-driver_<x.y.z>.ko.gz`，短名那份开机用不上；
