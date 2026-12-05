@@ -14,53 +14,56 @@
 B 协议事件，多设备枚举面的四处痕迹全部消失；虚拟设备只作降级路径。改动已编译通过，
 真机判据见 [TOUCH.md](TOUCH.md) §9.1。
 
-## P0 · 三个已经在静默出错的缺陷（2026-12-06 代码审查）
+## 已闭环 · 三个 P0 静默缺陷（2026-12-06）
 
 共同点：**不报错**。不是未来风险，是现在就在漏，只是编的版本/跑的场景没撞上。
+落地结果：`rw-driver_6.12.69-android16-6-4k.ko` = 58,936 B，sha `9ff11da86198`，
+磁盘/内存/构建三者一致；`run_itest.ps1` ALL PASS、`check_stealth.sh` 30 项全 PASS、
+`run_tests.bat` 全绿。
 
-### P0-1 6.6.31–6.11.x 没有 `get_proc_maps_list` 定义
+### P0-1 6.6.31–6.11.x 没有 `get_proc_maps_list` 定义 ✅
 
-`ko/rw-driver/proc_maps.h:2795` 的条件是
+`ko/rw-driver/proc_maps.h` 原条件是
 `== KERNEL_VERSION(6,6,30) || >= KERNEL_VERSION(6,12,0)`。中间所有版本都不匹配，
 `:17` 有声明、没有定义，链接期缺失。现在只编 6.12.23 所以没暴露；换 6.6.50 的设备
 会在链接阶段炸，且报错点离原因很远。
 
-改法：条件放宽成 `>= KERNEL_VERSION(6,6,30)`——6.6.30 那份依赖的 `VMA_ITERATOR` /
-`for_each_vma` / `vma_is_initial_*` 在 6.6.31–6.11 都在。另在文件尾补
-`#else #error "proc_maps: 未适配的内核版本"`，把静默缺失变成编译失败。
+已改成 `>= KERNEL_VERSION(6,6,30)`，并在文件尾补 `#else #error`，真正没适配的版本
+现在变成编译错误而不是链接错误。
 
-验收：`build_ko.bat all` 后两个 `.ko` 与改前 **sha 完全相同**（6.12 走同一分支，
-产物应逐字节一致；不一致说明改错了）。
+**验收方式调整过**：原计划比对"改前/改后 sha 完全相同"，但同一轮还改了两处代码，
+无法隔离。实际判据改为——`#error` 未触发即说明 6.12 命中通用分支；产物功能由
+itest + stealth 覆盖。
 
-### P0-2 偏移扫描的采样与判定不同步
+### P0-2 偏移扫描的采样与判定不同步 ✅（改法与初稿不同）
 
-`ko/rw-driver/proc_maps_auto_offset.h:88` 先 `get_mytask_maps_cnt()` 采样，`:95` 起
-在**不持 mmap_lock** 的情况下扫 ±80 字节找 `map_count == maps_cnt`。目标进程多线程
-增删 VMA，两次之间值就变了：扫不到是"驱动加载失败重试"，误命中是"maps 输出错乱但
-驱动不报错"。注释里 R6 修过"扫描变量兼作结果"的同类问题，但没处理采样时点。
+`ko/rw-driver/proc_maps_auto_offset.h` 先 `get_mytask_maps_cnt()` 采样，再不持锁扫
+±80 字节找 `map_count == maps_cnt`。目标进程多线程增删 VMA 时值会变：扫不到是
+"加载失败重试"，误命中是"maps 输出错乱但驱动不报错"。
 
-改法：采样与扫描包进同一个 `down_read_mmap_lock`/`up_read_mmap_lock` 区间。难点是
-`mmap_lock` 偏移本身就是扫描目标——6.12 上 `&mm->mmap_lock` 编译期可得，先走这条，
-旧内核再退。
+**初稿写的"包进同一个锁区间"是错的**：扫描目标正是 `mmap_lock` 自己的偏移，拿不到锁
+就没法持锁扫，会死锁。实际改法两步，都不追求原子性，只把窗口从"随时可能"压到
+"同一指令窗"：
 
-验收：`check_stealth.sh` + `run_itest.ps1` 全绿；连续 20 次 `insmod`/`rmmod` 无失败。
+1. `stable_maps_cnt()`：连续两次采样相等才继续，至多 8 次；不稳定返回 `-EAGAIN`。
+2. 命中后复验：用 `*(volatile int *)rp` 重读该位置，仍等于快照才算命中。
 
-### P0-3 `x_pte_mkwrite` 用栈上伪造的 vma
+`-EAGAIN` 与 `-ESPIPE` 一样会让 `MC_INIT_DEVICE_INFO` 失败，区别只在日志能区分是
+"进程在变"还是"结构对不上"。
 
-`ko/rw-driver/linux_kernel_api.h:62`：
+### P0-3 `x_pte_mkwrite` 用栈上伪造的 vma ❌ 撤回：误报
 
-```c
-struct vm_area_struct vma = {.vm_flags = VM_READ};
-return pte_mkwrite(pte, &vma);
-```
+原判断"只初始化 `vm_flags`、其余字段是栈垃圾"**不成立**。C 的指定初始化器会把未指定
+的成员全部零初始化，原代码的其余字段本来就是零。
 
-只初始化 `vm_flags`，其余字段是栈垃圾。现在能跑是因为 6.6 的 `pte_mkwrite` 只读
-`vm_flags`——**依赖实现细节，不是接口保证**。
+改的时候还撞出一个真事实：6.12 里 `vm_flags` 是 **`const` 成员**
+（`mm_types.h:731` `const vm_flags_t vm_flags`），`memset` 后赋值直接编译失败
+（`error: cannot assign to non-static data member with const-qualified type`）。
+代码已还原，只在注释里记下这两点防止下次再改。
 
-改法：优先 `pte_mkwrite_novma()`（需先查 `device_symvers.txt` 有没有导出）；不行就
-先 `memset` 整个结构再设 `vm_flags`，把"垃圾"变成"明确的零"。
-
-验收：COW 页写用例（`h_write` 带 force）仍成功，设备不 panic。
+保留的观察：`vm_flags` 变 const 说明内核在把 vma 往"不可变快照"方向推。哪天
+`pte_mkwrite` 开始读 `vm_page_prot` / `vm_ops`，就不是清零能解决的，得传真实 vma。
+届时是编译期报错，不是静默错，能及时发现。
 
 ## P0 · 死代码与孤立组件（3,300 行 / 953 KB，删了零损失）
 

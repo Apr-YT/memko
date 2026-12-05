@@ -1,4 +1,4 @@
-# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
+﻿# ================= 部署编排（PC 侧 PowerShell，KO 驱动方案）=================
 # 用法:
 #   pwsh -File scripts\deploy.ps1 [-Serial <设备>] [-SkipKo]
 #   pwsh -File scripts\deploy.ps1 -NKMem <hex> -NKBRK <hex>

@@ -1,4 +1,4 @@
-# run_itest.ps1 — 设备端集成测试（需已 root 设备 + adb）
+﻿# run_itest.ps1 — 设备端集成测试（需已 root 设备 + adb）
 # 编译 itest → push → 以 root 运行 → 收集结果
 # adb 会把推送进度、守护进程提示写到 stderr。PS 5.1 在 $ErrorActionPreference='Stop'
 # 下会把 native 命令的 stderr 直接包装成终止性错误 —— 表现为「推送明明成功却报错退出」。
