@@ -203,6 +203,14 @@ rmmod brk_driver; rmmod rw_driver     →   两条都 rc=0，exit 依次跑完
   `agentd.conf` 的 key 加载会对不上节点名。回滚要么临时改回旧 key（用完立刻换回、
   不写回仓库），要么 `insmod proc_key=<旧 key>`。回滚时要先 `gzip -dc` 解出 `.ko`
   再 insmod —— 设备上不存明文模块（见 TOUCH.md §7.1）。
+- **读路径的"每页固定开销"已经到底**：复用外层 `mm`（省每页 `pid_task`/`mmput`）
+  值 0.4 ms / 64 MB；顺序读缓存 pgd→pmd（`7EC0D3C8…`，已回退）实测 0 ms，因为
+  顺序访问时这四级一直热在 L1。别再从页表遍历上找收益，要压 64 MB 只能少搬数据
+  （搜索策略）。数据见 BENCH.md §3.3–3.4。
+- **换 KO 做 A/B 不能只换 `.ko` 文件**：`deploy.ps1` 拒绝不是由当前源码编出的产物
+  （`stale artifact`），而它的流程是先 `rmmod` 再部署——被拒后设备上**没有驱动**，
+  agentd 的 `unhide` 等命令会一直没人应答，bench 表现为命中 0 或挂住。
+  正确顺序是"工作副本切源码 → `build_ko.bat` → 部署"；模块已卸载时不要再发 `unhide`。
 - 换完 KO 后 agentd 手里的 fd 全指向死 inode，要么重启 agentd，要么
   `memko_kernel_status{"op":"reconnect"}` 热重连。热重连不动 `session_pid`，
   但已装载的 hwbp 属于旧模块实例，**要重新 set**。
