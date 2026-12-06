@@ -91,6 +91,12 @@ typedef struct gg_results {
      * 被扫过 —— 结果"少了一块"却和"确实只有这么多"长得一样，必须随响应下发
      * （handler 的 degraded 字段），不许静默。 */
     int worker_fail;
+
+    /* 因 pagemap 判 absent 而跳过的字节数（0 = 没有跳过）。页被 zram 换出时
+     * pagemap 正是 absent，这部分内存没被读过；和 worker_fail 同理属于"结果
+     * 不完整"，不能静默 —— 否则调用方看到 count 偏小还以为搜全了。
+     * 2026-12-06 实测：10 MB 靶子应命中 2559 页，实际 1024，degraded 却是 false。 */
+    uint64_t pagemap_skipped_bytes;
 } gg_results_t;
 
 void results_init(gg_results_t *r, size_t cap);

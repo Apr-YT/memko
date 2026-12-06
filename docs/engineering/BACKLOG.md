@@ -204,7 +204,7 @@ dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发�
 **未解**：那个 `.rodata` 字符串为什么会让读自身失败，没有查清。可能是段布局影响了
 某个偏移自适应扫描，也可能只是该 self-test 本身的脆弱性。查清之前别往 KO 里加符号。
 
-## P1 · 搜索对换出页静默漏读（`pagemap` 判 absent 直接跳过）
+## P1 · 搜索对换出页静默漏读 ✅（2026-12-06 已修）
 
 `agentd/search.c` 用 `pm_skip_absent` 按 `pagemap` 判定页是否驻留，absent 就跳过，
 且**不计入 `degraded`**。设备内存紧张时页被 zram 换出，`pagemap` 正是 absent，于是
@@ -214,11 +214,17 @@ dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发�
 64 MB 应命中 16383，实际 14847。两次返回都是 `degraded=false, truncated=false`。
 同一靶子 `mlock` 失败——设备 `ulimit -l` 硬限制 64 KB，`VmLck: 0 kB`，页钉不住。
 
-**判据**：搜一组数量已知的靶值，`count` 必须等于理论值；少一页也不算通过。
+**已修**：`gg_results_t` 新增 `pagemap_skipped_bytes`，worker 跳过 absent 页时累加，
+`search_run_parallel` 汇总；`h_search` / `h_search_range` 的 `degraded` 条件带上它，
+并新增同名字段下发。只有 `pagemap` **明确判 absent** 的字节才计入——`pagemap` 读失败
+时保守前进的那一页不算，否则会把 pagemap 故障也报成漏读。
 
-**修法方向**：把"跳过 absent 页"计入 `degraded`，或单独返回 `skipped_pages`，让调用方
-能区分"扫完了"和"跳过了一段"。换出页的数据在 swap 里，跳过是合理取舍，但**不能静默**。
-先定语义再动代码——这条在改之前会让任何内存压力下的性能对比失真。
+字段名用 `pagemap_` 前缀是为了跟 fuzzy 已有的 `skipped_bytes`（位图上限导致没纳入
+扫描）区分开：两者都表示"结果不完整"，但来源不同，混成一个字段调用方没法判断该
+缩小 region 还是该先腾内存。
+
+**待验**：真机部署后跑 bench，10 MB 档应出现 `degraded=true` + `pagemap_skipped_bytes > 0`。
+本地只验到编译与 16 道护栏。
 
 ## P1 · 驱动读路径合并连续物理页
 

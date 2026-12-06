@@ -73,10 +73,11 @@ NDK 缺失时只跳过搜索并明确打印原因，不静默略过。
 搜索靶子这一块已经补上（`tests/bench/target.c` + bench 的 attach/kill 生命周期），
 剩下的缺口共同点是"要设备空出内存才能测准"。补之前先确认 `MemFree` 有几百 MB 余量。
 
-**顺带发现的一个真问题**：`search.c` 对 `pagemap` 判为 absent 的页直接跳过，且不计入
-`degraded`。内存紧张时页被 zram 换出，结果是**静默漏读**——调用方看到 `count` 偏小、
-`degraded=false`，会误以为搜全了。这条与 P1（合并连续物理页）无关，但会干扰任何
-内存压力下的性能对比，已单独记进 BACKLOG。
+**顺带发现的一个真问题（已修）**：`search.c` 对 `pagemap` 判为 absent 的页直接跳过，
+且不计入 `degraded`。内存紧张时页被 zram 换出，结果是**静默漏读**——调用方看到
+`count` 偏小、`degraded=false`，会误以为搜全了。现已改为：跳过字节数进
+`gg_results_t.pagemap_skipped_bytes`，`degraded` 条件带上它，响应新增同名数字字段。
+字段带 `pagemap_` 前缀，与 fuzzy 已有的 `skipped_bytes`（位图上限导致没纳入扫描）区分。
 
 ## 5. 回归警戒
 

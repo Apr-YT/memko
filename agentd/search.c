@@ -49,6 +49,7 @@ typedef struct {
     int aligned;                      /* range: 1=只扫自然对齐位置（默认），0=逐字节 */
     uint64_t *hits;
     size_t hits_n, hit_cap;
+    uint64_t pagemap_skipped_bytes; /* pagemap 判 absent 而跳过的字节，汇总进 gg_results_t */
 } search_worker_t;
 
 static inline int w_push(search_worker_t *w, uint64_t addr) {
@@ -193,8 +194,12 @@ static void *search_worker_main(void *arg) {
                 size_t run = pm_present_run(pmfd, addr, rd);
                 if (run == 0) {
                     size_t skip = pm_skip_absent(pmfd, addr, len);
+                    int from_pagemap = (skip > 0);
                     if (skip == 0) skip = GG_PAGE_SIZE; /* pagemap 读失败：保守前进一页 */
                     if (skip > len) skip = (size_t)len;
+                    /* 只有 pagemap 明确判 absent 的才是"确实没扫到"，要上报；
+                     * 读失败保守前进的那一页不算，否则会把 pagemap 故障也报成漏读。 */
+                    if (from_pagemap) w->pagemap_skipped_bytes += skip;
                     carry = 0;
                     addr += skip;
                     len -= skip;
@@ -342,6 +347,7 @@ static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t 
     for (size_t i = 0; i < nt; i++) {
         ws[i].hits = NULL;
         ws[i].hits_n = 0;
+        ws[i].pagemap_skipped_bytes = 0;
         started[i] = 0;
         errno = 0;
         if (pthread_create(&ths[i], NULL, search_worker_main, &ws[i]) == 0) {
@@ -362,6 +368,7 @@ static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t 
     }
     uint64_t total = 0;
     for (size_t i = 0; i < nt; i++) {
+        r->pagemap_skipped_bytes += ws[i].pagemap_skipped_bytes;
         for (size_t j = 0; j < ws[i].hits_n; j++) {
             if (results_push(r, ws[i].hits[j]) < 0) {
                 *err = 1;
@@ -588,8 +595,10 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, uint
                      int region_type, const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
-    /* 任何提前返回都不能把上一轮的 worker_fail 留给调用方（会报假 degraded） */
+    /* 任何提前返回都不能把上一轮的 worker_fail / pagemap_skipped_bytes 留给调用方
+     * （会报假 degraded）。 */
     r->worker_fail = 0;
+    r->pagemap_skipped_bytes = 0;
 
     size_t nreg = 0;
     gg_map_region_t *regs = process_search_regions(pid, &nreg, region_type);
@@ -862,6 +871,7 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r, const uint8_t *pa
                    const uint8_t *mask, size_t plen, int region_type, const char *module) {
     if (!pat || plen == 0 || plen > GG_AOB_PAT_MAX) return -1;
     r->worker_fail = 0; /* 同 search_exact：提前返回不留旧值 */
+    r->pagemap_skipped_bytes = 0;
     int has_wild = 0;
     if (mask) {
         for (size_t i = 0; i < plen; i++)
@@ -927,8 +937,10 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, doub
                      double vmax, int region_type, int aligned, const char *module) {
     int sz = vt_size(vtype);
     if (sz <= 0) return -1;
-    /* 任何提前返回都不能把上一轮的 worker_fail 留给调用方（会报假 degraded） */
+    /* 任何提前返回都不能把上一轮的 worker_fail / pagemap_skipped_bytes 留给调用方
+     * （会报假 degraded）。 */
     r->worker_fail = 0;
+    r->pagemap_skipped_bytes = 0;
 
     /* double 输入本身受 2^53 限制；worker 内整数类型走 u64 比较不丢精度。
      * 负数下界必须钳掉：(uint64_t)(-1.0) 是 0xFFFF...，[min,max] 会静默退化成
