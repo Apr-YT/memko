@@ -102,7 +102,7 @@ read(fd, buf, 33 + data_size);   // 头在 buf[0..32]，数据区 buf[33..]
 | 码 | 命令 | 说明 |
 |---:|---|---|
 | 3 | INIT_DEVICE_INFO | 必须首个执行；回写 1053 字节设备信息，驱动据此纠正内核结构体偏移 |
-| 5 | OPEN_PROCESS | param1=pid → 句柄写回数据区 |
+| 5 | OPEN_PROCESS | param1=pid → 句柄写回数据区。句柄是驱动句柄表的槽位号（1..64），不是指针；表满回 `-EMFILE`，之后的命令传无效 id 回 `-EINVAL` |
 | 7 | READ_PROCESS_MEMORY | param1=句柄, param2=地址, param3=is_force（恒 0）, buf_size=长度 |
 | 11 | WRITE_PROCESS_MEMORY | 同上，数据在 buf+33 |
 | 13 | CLOSE_PROCESS | param1=句柄 |

@@ -54,6 +54,8 @@
 | [NAMING.md](engineering/NAMING.md) | 命名审计：目录/文件/标识符/对外契约对不上的地方，四波改法与代价。 |
 
 `audit/REVIEW_2026-12-01.md` 是最近一次代码审查记录（未合并项在 BACKLOG）。
+`audit/AUDIT_FIX_2026-12-06.md` 是外部审计的修复回执：12 条怎么改的、验到哪一步、
+真机还差什么。
 
 ## 参考（`reference/`）
 
