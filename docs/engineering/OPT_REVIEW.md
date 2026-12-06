@@ -28,7 +28,8 @@
 | 单值读取 | qword ≥ 2^53 时 `value` 丢精度 | 补 `value_hex` | — |
 | 结果集逐条读值 | 0.44–0.73 µs/条 | 不做（收益不抵复杂度） | — |
 | 屏幕差分 | 120–140 ms，成本在 `screencap` 本身 | 不做（无可行替代） | — |
-| 区域还原 | 备份文件不记录来源进程 | 待决（见 §5） | — |
+| 区域还原 | 备份文件不记录来源进程，A 的备份可写进 B | 已修（头部 v2 + 拒绝 + force） | 静默错写 → 点名拒绝 |
+| 硬件断点 | `watch.stop` 跨线程裸读，数据竞争 | 已修（`_Atomic`） | — |
 
 普查覆盖 56 个调用（部分工具按参数拆成多行）。改前 7 个 ERR：2 个是真问题（结果集保存、
 refine undo），5 个是脚本自己的参数或顺序问题（已修正脚本）。改后 0 个 ERR。
@@ -95,7 +96,15 @@ SystemUI 10226 / 99910226，920 个进程无未知值。真机：25.95 → 17.78
 写死分辨率）；schema 给坐标与时长加 `minimum` / `maximum`；PC 端 `tool_ghost_tap/swipe` 与
 agentd `h_ghost_tap/swipe` 用同一组上限兜底（stdio 直调不经过 schema）。滑动时长下限取 1。
 单测 `test_session` g1 验证非法参数不会发到设备。真机：`x=-1`、`y=99999`、`ms=0` 均返回
-BAD_REQUEST。**没有在设备上注入真实触摸**，合法坐标的注入路径本轮未复测。
+BAD_REQUEST。
+
+合法坐标的注入路径已复测（同日设备熄屏锁屏时）：`ghost_tap {x:600, y:2100, hold_ms:1}`
+返回 `ok:1`，同时 `getevent -lt` 抓到 `/dev/input/event7` 上的完整事件流 ——
+`ABS_MT_TRACKING_ID=1` → `ABS_MT_POSITION_X=0xea60`(=600) → `ABS_MT_POSITION_Y=0x33450`
+(=2100) → `BTN_TOUCH DOWN` → `SYN_REPORT`，3 ms 后 `TRACKING_ID=ffffffff`/`BTN_TOUCH UP`。
+`ghost_swipe {600,2100 → 700,2100, 40ms}` 同样 ok，事件流里 X 依次 0xea60 → 0xfde8(650) →
+0x11170(700)。结论：校验放宽后合法坐标仍能穿过协议、驱动、输入子系统三层，且坐标换算
+（×100 定点）与传入像素值精确对应。
 
 ### 3.7 单值读取的精度
 
@@ -109,26 +118,37 @@ BAD_REQUEST。**没有在设备上注入真实触摸**，合法坐标的注入�
   0.44 µs/条（system_server 100,000 条 44.1 ms）。地址严格连续时已经合并读；按页再合并最多省
   几十毫秒，却要处理短读回退，不值得。
 - **屏幕差分**：64×64 的 ROI 也要 120–140 ms，成本在 `screencap` 进程的启动与整帧采集上，
-  与 ROI 大小无关。直接读 framebuffer 在这台设备上没有可靠路径，不动。
+  与 ROI 大小无关。设备上单独量了 `screencap` 自身：写文件 152/129/140 ms、走管道
+  134/130/144 ms（n=3+3），单帧 12,518,416 字节（1200×2608）。即 ROI 再小也省不下这段 ——
+  120–140 ms 里 agentd 侧几乎没有可压空间。另确认 `/dev/graphics`、`/dev/fb0`、
+  `/sys/class/graphics/fb0/*` 全都不存在，没有直读 framebuffer 的路径。
 - **`freeze_serialize`**：按每条 96 字节开缓冲（实际最坏 85），末尾有溢出检查，没有 3.1 的问题。
 
 ## 4. 审查过、未发现需要改的部分
 
 - **读写**：单值读对短读报错；`len` 先判范围再转整数；写对短写报错；`bytes` 类型不允许单值读写。
 - **区域备份 / 还原**：文件名走 `gg_safe_result_name`，长度上限 `GG_DUMP_MAX_BYTES`；还原前完整
-  校验 FNV，校验不过拒绝写回；短写报错并带上已写字节数。
+  校验 FNV，校验不过拒绝写回；短写报错并带上已写字节数；还原前比来源进程名（见 §5）。
 - **冻结表持久化**：加载是全有或全无，损坏文件不碰现有表；`safe_mode` 下拒绝加载。
 - **指针 / 注解 / 协议分发**：普查延迟均在 12 ms 以下，未发现异常路径。
 - **本轮没有深入看的**：`memko_shell`（配置里是关闭的，普查没有执行它）；内核驱动（本轮未改，
   上一轮外部审计的 12 条已闭环，见 BACKLOG）。这两块只做了延迟普查，不算审过。
 
-## 5. 待决（需要你拍板）
+## 5. 原"待决"两项已闭环（2026-12-07 晚补做）
 
-- **区域还原不校验来源进程**：备份头只记地址、长度、校验和。把 A 进程的备份还原到当前 attach 的
-  B 进程，地址可写就会写进去。要拦需要改文件格式（加进程名并升版本，旧备份要兼容读取）。
-  "重启游戏后把备份还原到新进程"是合理用法，所以不能按 pid / starttime 拦，只能按进程名拦。
-- **`watch.stop` 是普通 int**：`watch_loop` 跨线程读它，没有用原子量。实际平台上一致，但严格
-  说是数据竞争。改成 `_Atomic` 很小，但断点路径本轮没有真机复测，留到下次动 watch 时一起做。
+- **区域还原的来源进程校验（已改）**：备份头从 32 字节升到 v2（64 字节），新增
+  `u32 pname_len` + `char pname[32]`，值为 dump 时目标的 `/proc/<pid>/comm`。
+  restore 读到备份头里有进程名、且与当前 attach 目标的 comm 不同时**拒绝写回**，报错点名
+  两个进程名，并提示 `force=true` 才放行；校验放在 FNV 全量读之前（拒绝要快）。
+  v1 旧备份（无进程名）继续按旧行为放行，`dump_list` 里这类条目没有 `process` 字段。
+  `region_dump` 响应新增 `process`，`region_restore` 响应新增 `dump_process` /
+  `process_match`（same / forced）。按 comm 而不是 cmdline 全路径、也不按 pid/starttime ——
+  "重启游戏后还原到新进程"仍是合理用法，comm 同名即放行。单测 `test_dump` 覆盖同名放行、
+  异名拒绝且一字节未写、force 放行、v1 文件读回、pname_len 越界拒绝；itest 在真驱动上
+  复现同名/异名/force 三条，真机 MCP 端到端也验过（备份记 `target`，切到 `system_server`
+  后还原被拒并点名两者）。
+- **`watch.stop`（已改）**：`volatile int` → `_Atomic int`（`watch.h` 加 `<stdatomic.h>`）。
+  只改数据类型，读写点语义不变；hwbp 冒烟 23 项全过，itest / 单测全过。
 
 ## 6. 复测
 
@@ -137,8 +157,13 @@ python tests\bench\tool_survey.py --out build\tool_survey_after.md   # 约 1.5 �
 pwsh -NoProfile -File scripts\run_one_test.ps1 test_search           # 14b 保存往返
 pwsh -NoProfile -File scripts\run_one_test.ps1 test_aob              # 锚点两组
 pwsh -NoProfile -File scripts\run_one_test.ps1 test_session          # d3 undo、g1 触摸校验
+pwsh -NoProfile -File scripts\run_one_test.ps1 test_dump             # 头部 v1/v2、来源进程校验
+pwsh -NoProfile -File tests\integration\run_itest.ps1                # 真机，约 2 分钟
+pwsh -NoProfile -File tests\integration\run_hwbp_smoke.ps1 -Serial 134d2f8
 ```
 
-本轮结果：itest ALL PASS（句柄 = 1）；全量单测各二进制全部通过；`check_fast` 代码类护栏全过。
-设备端 `check_stealth.sh` 本轮未跑：这条 `adb shell su` 命令在无人值守下需要人工点一次授权，
-没有执行。下次在电脑前时跑一遍即可（agentd 本轮改过并已重新部署）。
+本轮结果：itest ALL PASS（句柄 = 1）；全量单测各二进制全部通过；`check_fast` 代码类护栏全过；
+hwbp 冒烟 23/0。设备端 `check_stealth.sh` 也已跑通：30 PASS / 0 FAIL（模块与 sysfs 不可见、
+节点 0600、agentd fd 无 proc 链接且无 `rwproc` 匿名 inode、非 root 打开被拒、ko 无明文/无
+debug 符号/无构建路径/无 key、agentd 无部署路径与模块名指纹、input 面只有 1 段真实触屏且
+无 memko/ghost 命名）。

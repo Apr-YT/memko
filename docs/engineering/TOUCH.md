@@ -213,7 +213,13 @@ GGCMD_GHOST_SWIPE {"p":{"x1":100,"y1":600,"x2":2400,"y2":600,"ms":400}}
 `tool_ghost_tap/swipe` 与 `cmd_touch.c` 用同一组上限兜底（`shared/wire_protocol.h` 的
 `GG_TOUCH_COORD_MAX = 16383`、`GG_TOUCH_MS_MAX = 60000`，不按机型写死分辨率）。负数、NaN、
 超限一律 BAD_REQUEST —— 原来负数直接强转 uint32 是未定义行为。stdio 直调不经过 schema，
-所以两端都要判。合法坐标的注入路径在这次改动后没有再上真机复测（见 [OPT_REVIEW.md](OPT_REVIEW.md) §3.6）。
+所以两端都要判。
+
+合法坐标的注入路径已上真机复测（2026-12-07，设备熄屏锁屏时）：`ghost_tap {600, 2100, hold_ms:1}`
+返回 `ok:1`，`getevent -lt` 同时抓到 `/dev/input/event7` 的 `ABS_MT_POSITION_X=0xea60`(=600)、
+`ABS_MT_POSITION_Y=0x33450`(=2100)、`BTN_TOUCH DOWN` → 3 ms 后 `UP`；`ghost_swipe
+{600,2100 → 700,2100, 40ms}` 的 X 依次 0xea60 → 0xfde8(650) → 0x11170(700)。
+校验只拦非法值，不改合法值的换算与投放路径。
 
 失败语义沿用全局规则：驱动不可用 → `GGERR_DEGRADED` + `last_error` 原文透出，
 不进重放队列（重放只对 `ConnectFailed` 生效）。
@@ -335,7 +341,8 @@ Unicorn 模拟必须精确还原寄存器与内存环境，先用真实进程内
 4. `getevent -pl` 见设备 → `dumpsys input` 识别 TOUCH|TOUCH_MT → `ghost_tap` / `ghost_swipe`
    返回 `ok:1` → `getevent -lt` 抓到完整事件流。
 
-**仍可做（非阻塞）**：坐标范围校验加上后复测一次合法坐标的注入、四角坐标精度与多点手势实测。
+**仍可做（非阻塞）**：四角坐标精度（16383 上限按真实分辨率缩放后的边角）与多点手势实测；
+单点点击与滑动的注入已在 2026-12-07 复测通过（见 §5 参数校验末尾的事件流）。
 
 ### 9.1 第二版：零设备注入（2026-12-06）
 

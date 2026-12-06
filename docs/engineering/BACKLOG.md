@@ -438,13 +438,16 @@ attach 同一目标（pid 与 starttime 都相同）是幂等的，不再清会�
 
 普查脚本 `tests\bench\tool_survey.py` 留作回归手段：56 个调用、0 个 ERR 为基线。
 
-## 待决 · 审查留下的两项（2026-12-07）
+## 已闭环 · 审查留下的两项（2026-12-07 晚）
 
-- **区域还原不校验来源进程**：备份头不记进程名，A 进程的备份可以还原进当前 attach 的 B 进程。
-  要拦得改文件格式（加进程名并升版本，兼容读旧备份）；按进程名拦而不是按 pid，因为"重启游戏后
-  还原到新进程"是合理用法。详见 OPT_REVIEW §5。
-- **`watch.stop` 是普通 int**：`watch_loop` 跨线程读它，严格说是数据竞争。改 `_Atomic` 很小，
-  但断点路径要配真机复测，留到下次动 watch 时一起做。
+- **区域还原校验来源进程**：备份头升 v2（64 字节，加 `pname_len` + `pname[32]` = dump 时
+  `/proc/<pid>/comm`）。restore 发现备份的进程名与当前 attach 目标不同 → 拒绝写回并点名两者，
+  `force=true` 才放行；校验在 FNV 全量读之前。v1 旧备份（无进程名）按旧行为放行，
+  `dump_list` 无 `process` 字段。按 comm 拦，不按 pid/starttime —— "重启游戏后还原到新进程"
+  仍是合理用法。单测 `test_dump` + itest + 真机 MCP 端到端（`target` → `system_server` 被拒）
+  三层验证。详见 OPT_REVIEW §5。
+- **`watch.stop` 改 `_Atomic int`**：`watch.h` 加 `<stdatomic.h>`，只换数据类型、读写点不变。
+  hwbp 冒烟 23/0、itest 与全量单测全过。
 
 ## 已闭环（留一行，细节见归档）
 
