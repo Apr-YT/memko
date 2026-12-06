@@ -258,14 +258,22 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 		pte_t *pte;
 
 		bool old_pte_can_read;
-		phy_addr = get_proc_phy_addr(proc_pid_struct, proc_virt_addr + read_size, &pte);
+		/* 【P2 2026-12-06】同写路径：外层 mm 引用 + 读锁复用，省掉每页
+		 * pid_task/get_task_mm/mmput 这一轮。lock_mm 为空时退回原入口。 */
+		phy_addr = lock_mm ? get_proc_phy_addr_mm(lock_mm, proc_virt_addr + read_size, &pte)
+		                   : get_proc_phy_addr(proc_pid_struct, proc_virt_addr + read_size, &pte);
 		printk_debug(KERN_INFO "calc phy_addr:0x%zx\n", phy_addr);
 
 		if (phy_addr == 0) {
 			break;
 		}
 
-		old_pte_can_read = is_pte_can_read(pte);
+		/* 【P3 2026-12-06】PMD 大页没有 PTE：*out_pte 留 NULL 是「这是大页」的
+		 * 标记，不是「这页不可读」。原来直接 is_pte_can_read(NULL)=0 就 break，
+		 * 结果 THP 化的匿名段整段读不到 —— mlock 靶子实测 10MB 档 hits=0、
+		 * read_failed=10,485,760，64MB 档少掉 4 MB。phy_addr != 0 且 pte == NULL
+		 * 只可能是大页：真没映射时上面 phy_addr == 0 已经 break 了。 */
+		old_pte_can_read = pte ? is_pte_can_read(pte) : 1;
 		if (is_force_read) {
 			if (!old_pte_can_read) {
 				if (!change_pte_read_status(pte, true)) { break; }
@@ -339,13 +347,19 @@ static ssize_t write_process_memory(struct pid * proc_pid_struct, struct ioctl_r
 
 		pte_t *pte;
 		bool old_pte_can_write;
-		phy_addr = get_proc_phy_addr(proc_pid_struct, proc_virt_addr + write_size, &pte);
+		/* 【P2 2026-12-06】外层已经持有 mm 引用与 mmap 读锁，循环里直接用它，
+		 * 不再每页 pid_task + get_task_mm + mmput。lock_mm 为空（自探测失败/
+		 * 取不到 mm）时退回原入口，行为与改造前一致。 */
+		phy_addr = lock_mm ? get_proc_phy_addr_mm(lock_mm, proc_virt_addr + write_size, &pte)
+		                   : get_proc_phy_addr(proc_pid_struct, proc_virt_addr + write_size, &pte);
 		printk_debug(KERN_INFO "phy_addr:0x%zx\n", phy_addr);
 		if (phy_addr == 0) {
 			break;
 		}
 
-		old_pte_can_write = is_pte_can_write(pte);
+		/* 大页没有 PTE，按「可写」放行（同读路径 P3 注释）：物理写不经过 PTE
+		 * 权限位，force 想改权限也无处可改，写下去仍然落到同一块物理内存。 */
+		old_pte_can_write = pte ? is_pte_can_write(pte) : 1;
 		if (is_force_write) {
 			if (!old_pte_can_write) {
 				if (!change_pte_write_status(pte, true)) { break; }

@@ -47,9 +47,13 @@ static inline size_t write_ram_physical_addr(size_t phy_addr, char* lpBuf, bool 
 
 #include <asm/pgtable.h>
 
-static inline size_t get_proc_phy_addr(struct pid* proc_pid_struct, size_t virt_addr, pte_t** out_pte) {
-	struct task_struct* task = pid_task(proc_pid_struct, PIDTYPE_PID);
-	struct mm_struct *mm = NULL;
+/* 【P2 2026-12-06】只做页表遍历：mm 由调用方持有（引用与 mmap 读锁都在外面）。
+ *
+ * 原来 get_proc_phy_addr 每页都走 pid_task() + get_task_mm() + mmput()，
+ * 而 read/write 的外层循环早就把 mm 取好、整段遍历也都持着 mmap 读锁。
+ * 每页再取一次引用除了两次原子操作，还要走 mmput 的 exit_mmap 判定；
+ * 64 MB 搜索是 16383 页，这一项是白付 16383 轮。 */
+static inline size_t get_proc_phy_addr_mm(struct mm_struct *mm, size_t virt_addr, pte_t** out_pte) {
 	//////////////////////////////////////////////////////////////////////////
 	pgd_t *pgd;
 	p4d_t *p4d;
@@ -65,10 +69,8 @@ static inline size_t get_proc_phy_addr(struct pid* proc_pid_struct, size_t virt_
 	 * 调用方拿到未定义的 out_pte 后一旦使用就是野指针。 */
 	*out_pte = NULL;
 
-	if (!task) { return 0; }
-
-	mm = get_task_mm(task);
 	if (!mm) { return 0; }
+
 	pgd = x_pgd_offset(mm, virt_addr);
 	if (pgd == NULL) {
 		printk_debug("pgd is null\n");
@@ -168,6 +170,22 @@ static inline size_t get_proc_phy_addr(struct pid* proc_pid_struct, size_t virt_
 
 	*out_pte = pte;
 out:
+	return paddr;
+}
+
+/* 兼容入口：单次查询（调用方没有现成 mm）才用它。循环里请直接调 _mm 版本。 */
+static inline size_t get_proc_phy_addr(struct pid* proc_pid_struct, size_t virt_addr, pte_t** out_pte) {
+	struct task_struct* task = pid_task(proc_pid_struct, PIDTYPE_PID);
+	struct mm_struct *mm;
+	size_t paddr;
+
+	if (!out_pte) { return 0; }
+	*out_pte = NULL;
+	if (!task) { return 0; }
+
+	mm = get_task_mm(task);
+	if (!mm) { return 0; }
+	paddr = get_proc_phy_addr_mm(mm, virt_addr, out_pte);
 	mmput(mm);
 	return paddr;
 }

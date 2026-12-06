@@ -4,6 +4,28 @@
 > [../archive/DELIVERY_LOG_2026H2.md](../archive/DELIVERY_LOG_2026H2.md)。
 > 优先级：P0 收益明确且改动小；P1 收益明确但成本中等；P2 需要架构级权衡。
 
+## 已闭环 · 大页（THP）整段漏读（2026-12-06）
+
+PMD 大页没有 PTE，`get_proc_phy_addr` 算出了物理地址，但 `*out_pte` 留 NULL，读循环里
+`is_pte_can_read(NULL) = 0` 直接 `break` —— 目标进程里被 THP 化的匿名段（游戏堆、`mlock`
+过的缓冲）**整段读不到**，表现为命中数少、`read_failed` 大。改法：`phy_addr != 0 &&
+pte == NULL` 只可能是大页（真没映射时上面已经 break），按可读/可写放行；force 改权限
+照旧因为 `!pte` 放弃。实测 64 MB 档从 12,799/16,383 恢复到 16,383/16,383，p50
+40.9 → 8.9 ms。发现过程与全套对照见 [BENCH.md](BENCH.md) §3.3。
+
+同一轮还修了基准靶子：`ulimit -l` 只有 64 KB，`mlock` 一直失败，页被换出，
+之前所有"10 MB 档 hits=0"都是这个原因（§3.3.1）。
+
+## 已闭环 · 读/写循环复用外层 mm 引用（2026-12-06）
+
+`read_process_memory` / `write_process_memory` 外层早已 `get_task_mm` + `down_read_mmap_lock`
+持有 `mm`，循环里却每页再 `pid_task` + `get_task_mm` + `mmput` 一遍。新增
+`get_proc_phy_addr_mm(mm, ...)` 只做页表遍历，原 `get_proc_phy_addr(pid, ...)` 退化为薄包装
+（单次查询处仍用它）。64 MB = 16,383 页，每页省两次原子操作 + 一次 `mmput` 的
+`exit_mmap` 判定。净收益实测约 0.4 ms / 64 MB（8.9 → 8.5 ms，锁频绑核下），
+**在默认 governor 的噪声内测不出**，留着是因为语义等价、零风险。数据见
+[BENCH.md](BENCH.md) §3.3.3。
+
 ## 已闭环 · 外部代码审计的 12 条发现（2026-12-06）
 
 审计报告列 12 条，全部修完：第一批 11 条（H-1/H-2、M-1..M-6、L-1..L-3），
