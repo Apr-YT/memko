@@ -221,6 +221,24 @@ def parse_count(text):
     return -1
 
 
+def parse_skip_fields(text):
+    """从搜索响应里取 degraded 与两个漏读来源。解析失败一律当"没漏读"。"""
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return False, 0, 0
+    if not isinstance(obj, dict):
+        return False, 0, 0
+    try:
+        return (
+            bool(obj.get("degraded", False)),
+            int(obj.get("pagemap_skipped_bytes", 0) or 0),
+            int(obj.get("read_failed_bytes", 0) or 0),
+        )
+    except (TypeError, ValueError):
+        return False, 0, 0
+
+
 def run_case(c, tool, iters):
     lat = []
     last_err = ""
@@ -255,6 +273,9 @@ def run_search_case(c, mb, iters):
         return None, "target failed to start (%d MB)" % mb
     lat = []
     hits = -1
+    degraded = False
+    pagemap_bytes = 0
+    read_failed_bytes = 0
     try:
         r = c.call("tools/call", {"name": "memko_attach", "arguments": {"pid": pid}}, timeout=60)
         if is_error(r):
@@ -267,14 +288,15 @@ def run_search_case(c, mb, iters):
         if is_error(r):
             return None, "search: %s" % result_text(r)[:120]
         hits = parse_count(result_text(r))
+        degraded, pagemap_bytes, read_failed_bytes = parse_skip_fields(result_text(r))
         expect = mb * 256 - 1  # 每页一个填充值，内存中点那页被唯一值覆盖
         if hits != expect:
-            # 命中数少于页数说明有页没被扫到。最常见的原因是设备内存紧张、靶子页被
-            # zram 换出，pagemap 判 absent 后搜索直接跳过（degraded 仍为 false）。
-            # 打原始响应 + stderr 提示，避免把"漏读"当成"驱动快"。
+            # 命中数少于页数说明有页没被扫到。原因可能是页被换出（pagemap 判
+            # absent）或驱动读失败，两者都已在响应里分字段给出，不再靠猜。
             print(
-                "[bench] NOTE: %d MB hits=%d expected=%d, raw=%s"
-                % (mb, hits, expect, result_text(r)[:300]),
+                "[bench] NOTE: %d MB hits=%d expected=%d degraded=%s "
+                "pagemap=%d read_failed=%d"
+                % (mb, hits, expect, degraded, pagemap_bytes, read_failed_bytes),
                 file=sys.stderr,
             )
         for _ in range(iters):
@@ -306,6 +328,9 @@ def run_search_case(c, mb, iters):
         "mean": statistics.fmean(lat) if lat else 0.0,
         "hits": hits,
         "expect": expect,
+        "degraded": degraded,
+        "pagemap_bytes": pagemap_bytes,
+        "read_failed_bytes": read_failed_bytes,
         "err": "",
     }, ""
 
@@ -413,9 +438,14 @@ def main(argv):
                         % (mb, err.replace("|", "/"))
                     )
                     continue
-                note = "hits=%d/%d" % (st["hits"], st["expect"])
-                if st["hits"] != st["expect"]:
-                    note += " pages swapped out?"
+                parts = ["hits=%d/%d" % (st["hits"], st["expect"])]
+                if st["degraded"]:
+                    parts.append("degraded")
+                if st["pagemap_bytes"]:
+                    parts.append("pagemap=%d" % st["pagemap_bytes"])
+                if st["read_failed_bytes"]:
+                    parts.append("read_failed=%d" % st["read_failed_bytes"])
+                note = " ".join(parts)
                 lines.append(
                     "| `memko_search` | exact search %d MB | %d | %d "
                     "| %.1f ms | %.1f ms | %.1f ms | %s |"
