@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -467,18 +468,14 @@ int process_is_64bit(pid_t pid) {
 }
 
 int process_uid(pid_t pid) {
+    /* stat /proc/<pid> 一次拿进程属主 uid（与 `ls -l /proc/<pid>`、`ps` 显示的一致）。
+     * 原来打开 /proc/<pid>/status 逐行找 "Uid:"：每个进程一次 open + 约 30 次 fgets，
+     * list_processes 列 800 个进程要 26ms，大半花在这里（2026-12-07 全工具普查）。
+     * 语义差别：这里是进程属主，不是 status 第一列的 real uid —— 只有 setuid 过的
+     * 进程两者才不同，进程列表这个用途下可以接受。 */
     char path[64];
-    snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
-    FILE *f = fopen(path, "r");
-    if (!f) return -1;
-    char line[256];
-    int uid = -1;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "Uid:", 4) == 0) {
-            uid = (int)strtol(line + 4, NULL, 10);
-            break;
-        }
-    }
-    fclose(f);
-    return uid;
+    snprintf(path, sizeof(path), "/proc/%d", (int)pid);
+    struct stat st;
+    if (stat(path, &st) != 0) return -1;
+    return (int)st.st_uid;
 }
