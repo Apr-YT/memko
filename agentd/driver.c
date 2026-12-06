@@ -524,6 +524,7 @@ int driver_init_rwproc(gg_driver_t *d, const char *mem_key, const char *bp_key) 
     d->rwproc_bp_fd = -1;
     d->rwproc_handle = 0;
     d->rwproc_pid = -1;
+    pthread_mutex_init(&d->rwproc_open_mtx, NULL);
     if (mem_key && *mem_key) snprintf(d->rwproc_mem_key, sizeof(d->rwproc_mem_key), "%s", mem_key);
     if (bp_key && *bp_key) snprintf(d->rwproc_bp_key, sizeof(d->rwproc_bp_key), "%s", bp_key);
     return 0;
@@ -617,64 +618,114 @@ static void rwproc_try_anon(gg_driver_t *d) {
     rwproc_ring_setup(d);
 }
 
-int rwproc_open_process(gg_driver_t *d, pid_t pid, uint64_t *handle) {
+/* 取会话句柄：pid 不变就复用，换 pid 时关旧开新。
+ * 全程持 rwproc_open_mtx —— 搜索 worker 是多线程的，首次读会同时走到这里，
+ * 不加锁时每个线程都会各开一个句柄，只有最后一个被记住，其余永久占着驱动侧
+ * 64 格里的一格（2026-12-06 实测一次 64 MB 搜索漏 2 格，句柄表漏到 -EMFILE 就
+ * 再也 attach 不上）。 */
+static int rwproc_get_handle(gg_driver_t *d, pid_t pid, uint64_t *out) {
+    int rc = -1;
     if (d->rwproc_mem_fd < 0) return -1;
-    /* 换 pid: 关旧开新 */
+    pthread_mutex_lock(&d->rwproc_open_mtx);
     if (d->rwproc_handle && d->rwproc_pid != pid) {
         rwproc_call(d, d->rwproc_mem_fd, MC_CLOSE_PROCESS, d->rwproc_handle, 0, 0, NULL, 0);
         d->rwproc_handle = 0;
+        d->rwproc_pid = -1;
     }
     if (!d->rwproc_handle) {
         uint64_t h = 0;
         ssize_t r = rwproc_call_ex(d, d->rwproc_mem_fd, MC_OPEN_PROCESS, (uint64_t)pid, 0, 0, NULL,
                                    0, sizeof(uint64_t), &h, sizeof(h));
-        if (r < 0) return -1;
-        if (r != 0) {
+        if (r < 0) {
+            /* last_error 已由 rwproc_call_ex 置好 */
+        } else if (r != 0) {
             snprintf(d->last_error, sizeof(d->last_error),
                      "rwproc CMD_OPEN_PROCESS(pid=%d) failed: %lld", (int)pid, (long long)r);
-            return -1;
-        }
-        if (!h) {
+        } else if (!h) {
             set_err(d, "rwproc CMD_OPEN_PROCESS returned null handle");
-            return -1;
+        } else {
+            d->rwproc_handle = h;
+            d->rwproc_pid = pid;
         }
-        d->rwproc_handle = h;
-        d->rwproc_pid = pid;
     }
-    if (handle) *handle = d->rwproc_handle;
-    return 0;
+    if (d->rwproc_handle) {
+        *out = d->rwproc_handle;
+        rc = 0;
+    }
+    pthread_mutex_unlock(&d->rwproc_open_mtx);
+    return rc;
+}
+
+int rwproc_open_process(gg_driver_t *d, pid_t pid, uint64_t *handle) {
+    uint64_t h = 0;
+    int rc = rwproc_get_handle(d, pid, &h);
+    if (rc == 0 && handle) *handle = h;
+    return rc;
 }
 
 int rwproc_close_process(gg_driver_t *d, uint64_t handle) {
     if (d->rwproc_mem_fd < 0 || !handle) return -1;
+    pthread_mutex_lock(&d->rwproc_open_mtx);
     rwproc_call(d, d->rwproc_mem_fd, MC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
     if (d->rwproc_handle == handle) {
         d->rwproc_handle = 0;
         d->rwproc_pid = -1;
     }
+    pthread_mutex_unlock(&d->rwproc_open_mtx);
     return 0;
+}
+
+/* 临时句柄：只给自检用，不进缓存、不碰会话句柄。自检原来走 rwproc_open_process，
+ * 目标在搜时会把正在用的句柄关掉再开一个，中间的读请求随机报错、命中数变少。 */
+static int rwproc_open_temp(gg_driver_t *d, pid_t pid, uint64_t *handle) {
+    uint64_t h = 0;
+    if (d->rwproc_mem_fd < 0) return -1;
+    ssize_t r = rwproc_call_ex(d, d->rwproc_mem_fd, MC_OPEN_PROCESS, (uint64_t)pid, 0, 0, NULL, 0,
+                               sizeof(uint64_t), &h, sizeof(h));
+    if (r < 0) return -1;
+    if (r != 0) {
+        snprintf(d->last_error, sizeof(d->last_error),
+                 "rwproc CMD_OPEN_PROCESS(pid=%d) failed: %lld", (int)pid, (long long)r);
+        return -1;
+    }
+    if (!h) {
+        set_err(d, "rwproc CMD_OPEN_PROCESS returned null handle");
+        return -1;
+    }
+    *handle = h;
+    return 0;
+}
+
+static void rwproc_close_temp(gg_driver_t *d, uint64_t handle) {
+    if (d->rwproc_mem_fd < 0 || !handle) return;
+    rwproc_call(d, d->rwproc_mem_fd, MC_CLOSE_PROCESS, handle, 0, 0, NULL, 0);
 }
 
 /* rwproc 读（调用方已持有引擎锁）。len 上限 RWPROC_MAX_IO。
  * force=0: 只读映射权限允许的页（不翻转 PTE, 避免与目标进程活跃页竞争导致崩溃）。
  * force=1: 让驱动临时改 PTE 强制读（未驻留页/受限页）。
+ * handle_override 非 0 时直接用这个句柄，不再去取会话句柄 —— 自检走这条，
+ * 否则自检（kernel_status 走无锁快速通道、搜索期间也会被调用）会把搜索正在用的
+ * 会话句柄关掉再开一个，中间的读请求随机失败、命中数悄悄变少。
  * 读失败返回部分/错误, 调用方按实际字节数处理。 */
 static ssize_t rwproc_read_mem(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf, size_t len,
-                               int force) {
+                               int force, uint64_t handle_override) {
+    uint64_t h = handle_override;
     if (len > RWPROC_MAX_IO) len = RWPROC_MAX_IO;
-    if (rwproc_open_process(d, pid, NULL) != 0) return -1;
+    if (!h && rwproc_get_handle(d, pid, &h) != 0) return -1;
     /* 结果拷出与长度校验都在 rwproc_call_ex 的临界区内完成：
      * 在锁外按返回值 memcpy 会被别的线程的下一次请求覆盖，r>len 时还会写穿调用方缓冲。 */
-    return rwproc_call_ex(d, d->rwproc_mem_fd, MC_READ_PROCESS_MEMORY, d->rwproc_handle, addr,
-                          force ? 1 : 0, NULL, len, len, buf, len);
+    return rwproc_call_ex(d, d->rwproc_mem_fd, MC_READ_PROCESS_MEMORY, h, addr, force ? 1 : 0, NULL,
+                          len, len, buf, len);
 }
 
 static ssize_t rwproc_write_mem(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf,
                                 size_t len, int force) {
+    uint64_t h = 0;
     if (len > RWPROC_MAX_IO) len = RWPROC_MAX_IO;
-    if (rwproc_open_process(d, pid, NULL) != 0) return -1;
-    return rwproc_call(d, d->rwproc_mem_fd, MC_WRITE_PROCESS_MEMORY, d->rwproc_handle, addr,
-                       force ? 1 : 0, buf, len);
+    if (rwproc_get_handle(d, pid, &h) != 0) return -1;
+    return rwproc_call(d, d->rwproc_mem_fd, MC_WRITE_PROCESS_MEMORY, h, addr, force ? 1 : 0, buf,
+                       len);
 }
 
 /* ---------- MEMKO-TOUCH 内核虚拟触摸（memko-touch input 设备） ----------
@@ -908,18 +959,18 @@ int driver_self_test(gg_driver_t *d) {
         volatile uint32_t s_stack_magic = 0x5a5a1234u;
         uint32_t back2 = 0;
         uint64_t h = 0;
-        if (rwproc_open_process(d, self, &h) == 0) {
+        if (rwproc_open_temp(d, self, &h) == 0) {
             ssize_t r1 =
-                rwproc_read_mem(d, self, (uint64_t)(uintptr_t)&s_magic, &back, sizeof(back), 0);
+                rwproc_read_mem(d, self, (uint64_t)(uintptr_t)&s_magic, &back, sizeof(back), 0, h);
             ssize_t r2 = rwproc_read_mem(d, self, (uint64_t)(uintptr_t)&s_stack_magic, &back2,
-                                         sizeof(back2), 0);
+                                         sizeof(back2), 0, h);
             int ok1 = (r1 == (ssize_t)sizeof(back) && back == 0x12345678u);
             int ok2 = (r2 == (ssize_t)sizeof(back2) && back2 == 0x5a5a1234u);
             if (ok1 && ok2) {
                 /* 【2026-12-06】自检开出来的句柄必须还回去。原来这里直接 return，
                  * 64 槽的句柄表永久少一格：itest 的「表满 64」用例实测只能开到
                  * 63 个（open until full: ok=63 last=-24），真机可用句柄也少一个。 */
-                rwproc_close_process(d, h);
+                rwproc_close_temp(d, h);
                 d->state = ST_DRIVER;
                 d->ko_loaded = 1;
                 return 1;
@@ -929,7 +980,7 @@ int driver_self_test(gg_driver_t *d) {
                         "(data r=%zd 0x%x, stack r=%zd 0x%x) — 驱动读自身进程有缺陷，"
                         "跨进程读不受影响；通道按可用处理",
                         r1, (unsigned)back, r2, (unsigned)back2);
-                rwproc_close_process(d, h); /* 同 OK 分支：句柄不还就是少一格 */
+                rwproc_close_temp(d, h); /* 同 OK 分支：句柄不还就是少一格 */
                 d->state = ST_DRIVER;
                 d->ko_loaded = 1;
                 return 1;
@@ -941,7 +992,7 @@ int driver_self_test(gg_driver_t *d) {
              * 正常。判死它会让 state 变 UNAVAILABLE、启动日志与部署断言
              * 一起判失败；2026-12-06 实测因此走到「模块停隐藏态、rmmod
              * 找不到、只能 reboot」。判死只留给 open_process 失败。 */
-            rwproc_close_process(d, h); /* 三条出口都还句柄，别让自检吃掉一格 */
+            rwproc_close_temp(d, h); /* 三条出口都还句柄，别让自检吃掉一格 */
             d->state = ST_DRIVER;
             d->ko_loaded = 1;
             return 1;
@@ -976,7 +1027,7 @@ ssize_t driver_read_ex(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf, size
             set_err(d, "rwproc node not open (attach failed?)");
             return -1;
         }
-        ssize_t r = rwproc_read_mem(d, pid, addr, buf, len, force);
+        ssize_t r = rwproc_read_mem(d, pid, addr, buf, len, force, 0);
         if (r >= 0) {
             atomic_fetch_add_explicit(&d->stat_reads, 1, memory_order_relaxed);
             return r;

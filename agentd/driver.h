@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <pthread.h>
 #include <sys/types.h>
 #include "../shared/wire_protocol.h"
 
@@ -122,10 +123,14 @@ typedef struct gg_driver {
      * ioctl(fd, 33, buf)，proc fd 只作为引导/重连入口保留。
      * install_fd 必须由用户态触发，所以它只能靠 proc 通道拿到 —— 不能纯匿名。 */
     int rwproc_anon_fd;
-    int rwproc_bp_anon_fd;   /* 断点模块的匿名 fd（同样>=0 时 bp 命令走 ioctl） */
-    int rwproc_bp_fd;        /* brk_driver 节点 fd（-1=未打开） */
-    uint64_t rwproc_handle;  /* 当前 OPEN_PROCESS 的进程句柄（0=未打开） */
-    pid_t rwproc_pid;        /* 句柄对应的 pid（换 pid 时自动关旧开新） */
+    int rwproc_bp_anon_fd;  /* 断点模块的匿名 fd（同样>=0 时 bp 命令走 ioctl） */
+    int rwproc_bp_fd;       /* brk_driver 节点 fd（-1=未打开） */
+    uint64_t rwproc_handle; /* 当前 OPEN_PROCESS 的进程句柄（0=未打开） */
+    pid_t rwproc_pid;       /* 句柄对应的 pid（换 pid 时自动关旧开新） */
+    /* 保护上面两个字段。搜索是多线程的（每个 worker 各自调 driver_read），首次读会
+     * 并发走到「还没开 → 开一个」：原来没有锁，几个线程各开一个、只有最后一个被记住，
+     * 其余的永久占住驱动侧 64 格里的一格（2026-12-06 实测一个 64 MB 搜索漏 2 格）。 */
+    pthread_mutex_t rwproc_open_mtx;
     char rwproc_mem_key[96]; /* 内存模块 auth key（节点名, 空=自动扫描） */
     char rwproc_bp_key[96];  /* 断点模块 auth key */
 

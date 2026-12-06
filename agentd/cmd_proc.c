@@ -113,6 +113,10 @@ void session_drop(const char *reason) {
      * 结果直接拿去读写（正是要防的错进程写）。 */
     results_clear(&g_eng.results);
     maps_cache_invalidate();
+    /* 把驱动侧的进程句柄还回去。不还的话，目标活着时没人关它，只能等下一次换 pid
+     * 或 agentd 退出；而 64 格的句柄表每格都值钱，漏到 -EMFILE 就再也 attach 不上
+     * （2026-12-06 实测：每跑一次基准脚本就少一格）。 */
+    if (g_eng.drv.rwproc_handle) rwproc_close_process(&g_eng.drv, g_eng.drv.rwproc_handle);
     g_eng.session_pid = -1;
     g_eng.session_starttime = 0;
     g_eng.session_name[0] = 0;
@@ -155,12 +159,11 @@ void h_attach(int fd, uint32_t seq, cJSON *p) {
                  "32-bit target not supported (previous session cleared)");
         return;
     }
-    /* 清理旧会话 */
-    watch_stop(&g_watch);
-    freeze_stop(&g_eng.freeze);
-    results_clear(&g_eng.results);
+    /* 清理旧会话。必须走 session_drop —— 它同时归还驱动侧进程句柄；
+     * 这里原来手写一套，句柄就漏了（attach 换目标本来会关旧开新兜住，
+     * 但 detach 之后再没人碰过它，那一格到模块卸载才还）。 */
+    session_drop("attach_switch");
     results_init(&g_eng.results, g_eng.result_cap);
-    maps_cache_invalidate(); /* maps 会话缓存随会话切换失效 */
 
     g_eng.session_pid = pid;
     g_eng.session_starttime = process_starttime(pid);
@@ -190,13 +193,9 @@ void h_attach(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_detach(int fd, uint32_t seq, cJSON *p) {
-    watch_stop(&g_watch);
-    freeze_stop(&g_eng.freeze);
-    results_clear(&g_eng.results);
-    maps_cache_invalidate(); /* maps 会话缓存随会话切换失效 */
-    g_eng.session_pid = -1;
-    g_eng.session_starttime = 0;
-    g_eng.session_name[0] = 0;
+    /* 走 session_drop 而不是另抄一套清理：它会把驱动侧进程句柄还回去。
+     * 停 watch / 停冻结 / 清结果集 / 失效 maps 缓存都在里面。 */
+    session_drop("detach");
     cJSON *r = cJSON_CreateObject();
     cJSON_AddBoolToObject(r, "ok", 1);
     send_ok(fd, GGCMD_DETACH, seq, r);
