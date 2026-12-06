@@ -192,11 +192,33 @@ self-test FAILED → state=UNAVAILABLE → memko_module_unhide 下发不了
 
 **还没验证的**：`h_module_unhide` → `rwproc_module_unhide` 只检查 fd、不检查 `state`，
 dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发不了"这句在代码里
-找不到直接证据，实测那次死锁的具体环节没复现。改判定消除了触发条件，但真机部署后仍要
-确认 unhide 能下发、rmmod 能按名找到，才能说这条闭环。
+找不到直接证据，实测那次死锁的具体环节没复现。
+
+**真机复验（2026-12-06，`-SkipKo` 只换 agentd）**：部署后
+`driver self-test: channel OK (kernel-driver)`，磁盘/内存/构建三者一致，
+`check_stealth.sh` 30 项全 PASS。连续 5 次启动都是 `channel OK`，**没有一次触发
+`both reads FAILED`** —— 改动没破坏正常路径已验，但"读失败按可用处理"这支在运行时
+未被触发（设备当前不退化，不换 KO 复现不出来），只有代码审查背书。unhide 实测仍留到
+"本来就要换 KO"的窗口，避免为验证而 rmmod + insmod。
 
 **未解**：那个 `.rodata` 字符串为什么会让读自身失败，没有查清。可能是段布局影响了
 某个偏移自适应扫描，也可能只是该 self-test 本身的脆弱性。查清之前别往 KO 里加符号。
+
+## P1 · 搜索对换出页静默漏读（`pagemap` 判 absent 直接跳过）
+
+`agentd/search.c` 用 `pm_skip_absent` 按 `pagemap` 判定页是否驻留，absent 就跳过，
+且**不计入 `degraded`**。设备内存紧张时页被 zram 换出，`pagemap` 正是 absent，于是
+命中数变少而调用方看不出来。
+
+2026-12-06 实测（bench 靶子每页一个已知 dword）：10 MB 应命中 2559，实际 1024；
+64 MB 应命中 16383，实际 14847。两次返回都是 `degraded=false, truncated=false`。
+同一靶子 `mlock` 失败——设备 `ulimit -l` 硬限制 64 KB，`VmLck: 0 kB`，页钉不住。
+
+**判据**：搜一组数量已知的靶值，`count` 必须等于理论值；少一页也不算通过。
+
+**修法方向**：把"跳过 absent 页"计入 `degraded`，或单独返回 `skipped_pages`，让调用方
+能区分"扫完了"和"跳过了一段"。换出页的数据在 swap 里，跳过是合理取舍，但**不能静默**。
+先定语义再动代码——这条在改之前会让任何内存压力下的性能对比失真。
 
 ## P1 · 驱动读路径合并连续物理页
 
