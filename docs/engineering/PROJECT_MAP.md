@@ -216,6 +216,8 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
 | PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,533 行 |
 | 结构护栏 | ✅ | 19 道，挂在 `run_tests.bat`，任一失败即退出 |
+| 快速预检 | ✅ | `scripts\check_fast.ps1`：秒级复跑上面那批 Python 护栏（不编译 C），清单与 `run_tests.bat` 强制同步；`-FixDocs` 机械对齐 PROJECT_MAP 数字并复核 |
+| 单测单跑 | ✅ | `scripts\run_one_test.ps1 <测试名>`：gcc 命令从 `run_tests.bat` 解析（flags 不漂移），退出码按 32 位解码，`-Diagnose` 以 `-g -O0` 重编译并给 gdb 回溯 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
 | 性能基准 | ✅ | `scripts\benchmark.bat` 转调 `tests\bench\bench_mcp.py`（端到端延迟）；模糊 refine 用 `tests\bench\bench_fuzzy.py`。冻结/指针链类指标仍未测 |

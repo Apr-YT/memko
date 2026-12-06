@@ -2,6 +2,11 @@
 rem run_tests.bat - local unit tests (version family + wire protocol + ELF symbols + search + watch)
 rem NOTE: ASCII-only on purpose. cmd parses .bat in the ANSI codepage (GBK here);
 rem       UTF-8 Chinese comments would swallow the ^ line-continuations and break the script.
+rem Inner loop (seconds, no C compile): scripts\check_fast.ps1 runs every python guardrail
+rem   listed at the bottom of this file; add -FixDocs to auto-align PROJECT_MAP numbers.
+rem One test only: scripts\run_one_test.ps1 test_search  (builds with the exact gcc line
+rem   parsed out of this file, so flags never drift; -Diagnose rebuilds -g -O0 + gdb bt).
+rem This script stays the authority: a green check_fast is a pre-check, not a regression.
 setlocal
 set "ROOT=%~dp0..\.."
 if not exist "%ROOT%\build\pc" mkdir "%ROOT%\build\pc"
