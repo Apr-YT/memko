@@ -10,18 +10,18 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（28,890 行，不含测试与第三方）
+## 2. 进程边界与代码量（29,220 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,309 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,323 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,748 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,018 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,142 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 254 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,561 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,753 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧 9,561 行里 `proc_maps.h`（2,925）与 `brk_driver.c`（1,471）占大头。
+内核侧 9,753 行里 `brk_driver.c`（1,471）与 `phy_mem*.h`（848）占大头。
 
 ## 3. 通信链路
 
@@ -46,28 +46,28 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（13 文件 / 4,309 行）
+### PC 侧 `server/`（13 文件 / 4,323 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
 | `session.cpp` | 1530 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
 | `device/agent_client.cpp` | 809 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
 | `mcp/schema.cpp` | 690 | 工具 schema，与 handler 的单一对齐点 |
-| `main.cpp` | 256 | 入口、配置校验、stdio/HTTP 双传输 |
+| `main.cpp` | 259 | 入口、配置校验、stdio/HTTP 双传输 |
 | `annotations.cpp` | 181 | 标注库（纯本地，不经设备） |
 | `shared_ctx.h` | 174 | UI ↔ AI 共享上下文的文件通道（header-only） |
 | `mcp/protocol.cpp` | 173 | JSON-RPC 分层、错误码、batch |
-| `net_guard.h` | 136 | 监听地址白名单（header-only，可单测） |
+| `net_guard.h` | 147 | 监听地址白名单（header-only，可单测） |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 12,018 行）
+### 设备侧 `agentd/`（32 文件 / 12,142 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `search.c` | 2257 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
+| `search.c` | 2271 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
 | `driver.c` | 1111 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
 | `cmd_analyze.c` | 839 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
-| `main.c` | 877 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
+| `main.c` | 884 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
 | `cmd_search.c` | 859 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
 | `cmd_mem.c` | 715 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
 | `watch.c` | 576 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
@@ -75,29 +75,29 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `process.c` | 484 | 进程枚举、maps 解析与 4 槽缓存、`process_starttime()` |
 | `cmd_view.c` | 356 | 结构化查看内存 / 符号解析 / 指针链 |
 | `cmd_proc.c` | 309 | 会话域（attach/detach/session_guard） |
-| `freeze.c` | 323 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
+| `freeze.c` | 379 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
 | `elfsym.c` | 260 | ELF `.dynsym`/`.symtab` 最近符号（有界读取） |
 | `wire_io.c` | 246 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
 | `screen.c` | 237 | screencap raw → ROI 灰度降采样（不做 OCR） |
 | `wire_auth.c` | 146 | 常量时间比较、临时密钥落盘、AUTH |
-| `cmd_shell.c` | 195 | 白名单 argv 直执行（fork+execvp，双超时） |
+| `cmd_shell.c` | 208 | 白名单 argv 直执行（fork+execvp，双超时） |
 | `cmd_status.c` | 156 | kernel_status / device_info / module_unhide / 快速通道 |
 | `ko_version.c` | 115 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 87 | Capstone ARM64 封装 + 注释启发式 |
 | `cmd_touch.c` | 65 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
-| 头文件 11 个 | 1,329 | `search.h` 292 / `agentd_internal.h` 242 / `driver.h` 232 / `dump.h` 138 / `watch.h` 145 / 其余 6 个 |
+| 头文件 11 个 | 1,363 | `search.h` 292 / `agentd_internal.h` 242 / `driver.h` 232 / `dump.h` 138 / `watch.h` 145 / 其余 6 个（314） |
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（39 文件 / 9,561 行）
+### 内核侧 `ko/`（39 文件 / 9,753 行）
 
 下表只列主要文件，全量文件数与行数以 §2 为准。
 
 | 目录 | 文件 | 行数 | 职责 |
 |---|---|---:|---|
-| `rw_driver/` | `rw_driver.c` | 875 | 命令分发、页表遍历读物理内存 |
+| `rw_driver/` | `rw_driver.c` | 1033 | 命令分发、页表遍历读物理内存 |
 | | `memko_touch.c` | 284 | 复用真实触屏 input_dev 注入触摸事件 |
-| | `proc_maps.h` | 290 | VMA 遍历（单一实现）、maps 输出；19 份历史版本已归档到 `ko/legacy/` |
+| | `proc_maps.h` | 312 | VMA 遍历（单一实现）、maps 输出；19 份历史版本已归档到 `ko/legacy/` |
 | | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` | 686 | 隐蔽性（`kallsyms_lookup_api.h` 只在 brk 侧） |
@@ -106,7 +106,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 845 | 通道、动态数组、寄存器 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` + `kallsyms_lookup_api.h` | 892 | 隐蔽性 |
 
-快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 40 个源文件一致。
+快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 41 个源文件一致。
 
 ## 5. 工具面（63 个）
 
@@ -214,8 +214,8 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
-| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,371 行 |
-| 结构护栏 | ✅ | 16 道，挂在 `run_tests.bat`，任一失败即退出 |
+| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,455 行 |
+| 结构护栏 | ✅ | 19 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
 | 性能基准 | ✅ | `scripts\benchmark.bat` 转调 `tests\bench\bench_mcp.py`（端到端延迟）。搜索/冻结/指针链类指标仍未测 |
@@ -226,7 +226,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 当前产物：`memko-mcp.exe`、`memko-ui.exe`、`memko-agentd`（ELF64 AArch64 PIE，
 仅 NEEDED `libc.so`/`libdl.so`）、
-`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（58,936 B）、
+`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（64,584 B）、
 `brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。
 
 ## 8. 测试覆盖
@@ -238,7 +238,10 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 `test_process_maps`、`test_freeze`、`test_dump`、`test_watch`、`test_elfsym`、
 `test_version`、`test_shell_security`、`test_async_runner`。
 
-**结构护栏 16 道**：工具表一致、kernel-only、rwproc 锁内拷贝、hwbp detail buf_size、
+**结构护栏 19 道**：工具表一致、kernel-only、rwproc 锁内拷贝、内核读写锁逐条
+return 配平（`tests\unit\check_kernel_lock_balance.py`）、日志不带密钥变量
+（`tests\unit\check_stderr_secrets.py`）、ko 分配后判空
+（`tests\unit\check_kmalloc_null.py`）、hwbp detail buf_size、
 标量命令不走 `call_ex`、工具参数双向覆盖、驱动命令码三方同步、驱动 key 明文、
 ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言、
 编码规则（`scripts\check_code_rules.py`，走基线棘轮）
@@ -256,7 +259,7 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 |---|---|
 | 单帧 1MiB / 重组 8MiB | 硬上限，`get_results` 10000 条约 510–740KB |
 | wire 负载混淆 | 滚动 XOR，seed 固定 `0xA5`，是混淆不是加密 |
-| 读路径 `force` | `is_force_read`（`rw_driver.c:116`，参数 `param3==1`）永久禁用，本机内核 panic。**与 insmod `force=1`（`:592` 强占锁，在用）同名不同物**，别混 |
+| 读路径 `force` | `is_force_read`（`rw_driver.c:223`，参数 `param3==1`）永久禁用，本机内核 panic。**与 insmod `force=1`（`:786` 强占锁，在用）同名不同物**，别混 |
 | 冻结容量 | 256 槽 / 100ms 全量重写，与搜索共用 `g_rwproc_mtx` |
 | 多客户端共享结果集 | `g_eng` 单例，PC 端会话锁串行化整次调用 |
 | KO 源码双份 | `ko/` 快照 + `build/rwProcMem33/` 工作副本，护栏比对 |

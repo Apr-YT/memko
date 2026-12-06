@@ -249,6 +249,25 @@ rem the mutex, otherwise threads overwrite each other's data (silent corruption)
 echo === rwproc locking guardrail: shared buffer inside the critical section ===
 "%PYEXE%" "%ROOT%\tests\unit\check_rwproc_locking.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] rwproc locking guardrail & exit /b 1 )
+rem Kernel rwsem balance guard (external audit 2026-12-06, H-1): in ko/ every function
+rem that takes down_read/down_write must release it before each return. The
+rem out-of-range branch of get_proc_map_count returned with mmap_lock held, which
+rem deadlocks the target process on the next mmap. Regex level: see the script header.
+echo === kernel lock balance guardrail: down_read/down_write released before every return ===
+"%PYEXE%" "%ROOT%\tests\unit\check_kernel_lock_balance.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] kernel lock balance guardrail & exit /b 1 )
+rem Secret-in-log guard (external audit 2026-12-06, H-2): the ephemeral wire key was
+rem printed by fprintf(stderr, "...%s", g_wire_key). No argument of log_msg / printf /
+rem fprintf may carry a key variable except through strlen / sizeof.
+echo === stderr secrets guardrail: no key variable passed to a log call ===
+"%PYEXE%" "%ROOT%\tests\unit\check_stderr_secrets.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] stderr secrets guardrail & exit /b 1 )
+rem Allocation NULL-check guard (external audit 2026-12-06, M-1): every "x = kmalloc(...)"
+rem in ko/ must be followed at once by an if (!x) test. rwProcMem_dev_init used to
+rem memset the unchecked result, a NULL deref under memory pressure.
+echo === kmalloc null guardrail: every ko/ allocation is checked for NULL right away ===
+"%PYEXE%" "%ROOT%\tests\unit\check_kmalloc_null.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] kmalloc null guardrail & exit /b 1 )
 rem hwbp detail guard: the module reads hdr->buf_size (the 8th argument of
 rem rwproc_call_ex), not the read() count. Passing 0 there made every hit
 rem detail fail with -EINVAL while watch_poll silently returned 0 hits.
