@@ -216,8 +216,10 @@ enum gg_vtype_t {
     VT_BYTES = 7   /* AoB 字节序列（value=hex 字符串, 如 "48 65 4C 4C"） */
 };
 
-/* 模糊细化操作 */
+/* 模糊细化操作。op = 0 表示 undo（search_undo 复用 SEARCH_REFINE，不占命令码）：
+ * 字符串 "undo" 与数字 0 在 wire 上等价，两端都必须认。 */
 enum gg_refine_op_t {
+    REFINE_UNDO = 0,
     REFINE_INCREASED = 1,
     REFINE_DECREASED = 2,
     REFINE_UNCHANGED = 3,

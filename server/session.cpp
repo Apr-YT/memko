@@ -306,10 +306,14 @@ int session_t::norm_op(const json_t &o) {
         if (s == "changed" || s == "diff") return REFINE_CHANGED;
         if (s == "increased_by") return REFINE_INCREASED_BY;
         if (s == "decreased_by") return REFINE_DECREASED_BY;
+        /* schema 把 undo 列在 memko_search_refine 的 op 枚举里；原来漏了这一条，
+         * 调用方按 schema 传 op="undo" 会被判 invalid op（2026-12-07 普查抓到）。 */
+        if (s == "undo") return REFINE_UNDO;
         return -1;
     }
     if (o.is_number_integer()) {
         int v = o.get<int>();
+        if (v == REFINE_UNDO) return v;
         if (v >= REFINE_INCREASED && v <= REFINE_DECREASED_BY) return v;
         return -1;
     }

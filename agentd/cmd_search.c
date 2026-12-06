@@ -309,6 +309,9 @@ static int parse_refine_op(const cJSON *p) {
     if (!jo) return REFINE_CHANGED;
     if (cJSON_IsNumber(jo)) {
         int v = (int)jo->valuedouble;
+        /* PC 端 put_op 把 op 规范化成数字下发，undo 规范化后是 0：这里必须认，
+         * 否则 memko_search_refine(op="undo") 被 PC 换成 0 后在这里被拒。 */
+        if (v == REFINE_UNDO) return v;
         if (v >= REFINE_INCREASED && v <= REFINE_DECREASED_BY) return v;
         return -1;
     }
@@ -321,8 +324,7 @@ static int parse_refine_op(const cJSON *p) {
         /* 增量比较：配合 by 参数（"扣了 25 血"场景） */
         if (!strcmp(s, "increased_by")) return REFINE_INCREASED_BY;
         if (!strcmp(s, "decreased_by")) return REFINE_DECREASED_BY;
-        /* undo 用 0 表示（枚举从 1 开始，不冲突）：回退最近一次模糊 refine */
-        if (!strcmp(s, "undo")) return 0;
+        if (!strcmp(s, "undo")) return REFINE_UNDO;
     }
     return -1;
 }
@@ -348,7 +350,7 @@ void h_refine(int fd, uint32_t seq, cJSON *p) {
                  "op=increased_by/decreased_by requires by > 0");
         return;
     }
-    if (op == 0) {
+    if (op == REFINE_UNDO) {
         /* 撤销上一步 refine：模糊搜索回退位图，精确/区间搜索回退地址数组。 */
         int64_t back = search_refine_undo(g_eng.results);
         if (back < 0) back = search_refine_undo_exact(g_eng.results);

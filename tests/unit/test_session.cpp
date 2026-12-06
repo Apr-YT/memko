@@ -99,6 +99,13 @@ int main() {
         check(c.params.value("op", -1) == REFINE_CHANGED, "d3) put_op(missing) -> REFINE_CHANGED");
         check(c.put_op(json_t("increased")) == true, "d3) put_op(\"increased\") == true");
         check(c.params.value("op", -1) == REFINE_INCREASED, "d3) put_op(\"increased\") -> REFINE_INCREASED");
+        /* schema 把 undo 列在 op 枚举里：字符串与数字 0 都必须被认（原来字符串漏映射，
+         * memko_search_refine(op="undo") 报 invalid op）。 */
+        check(c.put_op(json_t("undo")) == true, "d3) put_op(\"undo\") == true");
+        check(c.params.value("op", -1) == REFINE_UNDO, "d3) put_op(\"undo\") -> REFINE_UNDO (0)");
+        check(c.put_op(json_t(0)) == true, "d3) put_op(0) == true (undo)");
+        check(c.params.value("op", -1) == REFINE_UNDO, "d3) put_op(0) -> REFINE_UNDO");
+        check(c.put_op(json_t(-1)) == false, "d3) put_op(-1) == false");
     }
 
     // ---- d4) 端到端：非法枚举必须变成 GGERR_BAD_REQUEST，且不碰设备 ----
