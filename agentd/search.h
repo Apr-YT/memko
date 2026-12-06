@@ -97,6 +97,11 @@ typedef struct gg_results {
      * 不完整"，不能静默 —— 否则调用方看到 count 偏小还以为搜全了。
      * 2026-12-06 实测：10 MB 靶子应命中 2559 页，实际 1024，degraded 却是 false。 */
     uint64_t pagemap_skipped_bytes;
+
+    /* driver_read 返回 <=0 后由 gg_fault_advance 推进跳过的字节数。和上面的
+     * pagemap_skipped_bytes 是两条不同的漏读来源：一个"页不在"，一个"读不动"。
+     * 分开计数，调用方才知道该腾内存还是该查驱动。 */
+    uint64_t read_failed_bytes;
 } gg_results_t;
 
 void results_init(gg_results_t *r, size_t cap);

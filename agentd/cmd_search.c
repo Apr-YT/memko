@@ -185,14 +185,19 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results.cap);
     /* 覆盖不全有两个来源，都要标 degraded：worker 没起来，或 pagemap 判 absent
      * 跳过了一段（页被换出时正是如此）。不标出来调用方会把 count 当完整结果。 */
-    cJSON_AddBoolToObject(
-        r, "degraded",
-        (g_eng.results.worker_fail > 0 || g_eng.results.pagemap_skipped_bytes > 0) ? 1 : 0);
+    cJSON_AddBoolToObject(r, "degraded",
+                          (g_eng.results.worker_fail > 0 ||
+                           g_eng.results.pagemap_skipped_bytes > 0 ||
+                           g_eng.results.read_failed_bytes > 0)
+                              ? 1
+                              : 0);
     if (g_eng.results.worker_fail > 0)
         cJSON_AddNumberToObject(r, "worker_fail", g_eng.results.worker_fail);
     if (g_eng.results.pagemap_skipped_bytes > 0)
         cJSON_AddNumberToObject(r, "pagemap_skipped_bytes",
                                 (double)g_eng.results.pagemap_skipped_bytes);
+    if (g_eng.results.read_failed_bytes > 0)
+        cJSON_AddNumberToObject(r, "read_failed_bytes", (double)g_eng.results.read_failed_bytes);
     send_ok(fd, GGCMD_SEARCH, seq, r);
     cJSON_Delete(r);
 }
@@ -234,14 +239,19 @@ void h_search_range(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "count", (double)found);
     cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results.cap);
     /* 同 h_search：worker 创建失败或 pagemap 跳过一段，都算覆盖不全，必须显式降级 */
-    cJSON_AddBoolToObject(
-        r, "degraded",
-        (g_eng.results.worker_fail > 0 || g_eng.results.pagemap_skipped_bytes > 0) ? 1 : 0);
+    cJSON_AddBoolToObject(r, "degraded",
+                          (g_eng.results.worker_fail > 0 ||
+                           g_eng.results.pagemap_skipped_bytes > 0 ||
+                           g_eng.results.read_failed_bytes > 0)
+                              ? 1
+                              : 0);
     if (g_eng.results.worker_fail > 0)
         cJSON_AddNumberToObject(r, "worker_fail", g_eng.results.worker_fail);
     if (g_eng.results.pagemap_skipped_bytes > 0)
         cJSON_AddNumberToObject(r, "pagemap_skipped_bytes",
                                 (double)g_eng.results.pagemap_skipped_bytes);
+    if (g_eng.results.read_failed_bytes > 0)
+        cJSON_AddNumberToObject(r, "read_failed_bytes", (double)g_eng.results.read_failed_bytes);
     send_ok(fd, GGCMD_SEARCH_RANGE, seq, r);
     cJSON_Delete(r);
 }

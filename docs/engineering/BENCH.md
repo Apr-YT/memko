@@ -56,10 +56,10 @@ NDK 缺失时只跳过搜索并明确打印原因，不静默略过。
   与本机进程数正相关。设备上有 400+ 进程时属正常范围。
 - 搜索 1 MB 的 1.7 ms 是**可信基线**：命中数 255/255，靶子全部驻留。
 - 10/64 MB 两档**不能用于对比**：设备 `MemFree` 长期只有几百 MB、zram 已用 1.8 GB，
-  靶子页被换出。部署 `2de2785` 后这两档的响应从 `degraded:false` 变成
-  `degraded:true` + `pagemap_skipped_bytes:1830912`，调用方终于能看出"没扫全"；
-  但跳过字节只覆盖 `pagemap` 明确判 absent 的部分，读失败推进的那部分还没归因，
-  详见 BACKLOG 同名条目。
+  靶子页被换出。部署 `2de2785` + `read_failed_bytes` 后这两档的响应从 `degraded:false`
+  变成 `degraded:true`，并给出 `pagemap_skipped_bytes` 与 `read_failed_bytes` 两个字段，
+  调用方终于能看出"没扫全"。**两个字节数会重叠，不要相加**（扫描期间 zram 换入换出会让
+  同一页两条路径各记一次），详见 BACKLOG 同名条目。
 
 ## 4. 已知缺口（没测，不假装测过）
 
