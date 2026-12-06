@@ -16,6 +16,7 @@
 #define GG_AGENTD_WATCH_H
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <sys/types.h>
 
@@ -90,8 +91,8 @@ typedef struct gg_watch {
     uint64_t bp_addr;      /* 断点地址（get_hits 用） */
     pid_t *tids;           /* 已附加线程（ptrace 路径） */
     int ntids;
-    pthread_t th; /* waitpid 等待线程（ptrace 路径） */
-    volatile int stop;
+    pthread_t th;     /* waitpid 等待线程（ptrace 路径） */
+    _Atomic int stop; /* watch_stop 置 1，waitpid 线程每轮读；普通 int 跨线程读写是数据竞争 */
     pthread_mutex_t mtx;
     gg_watch_hit_t hits[GG_WATCH_MAX_HITS];
     int hit_count;
