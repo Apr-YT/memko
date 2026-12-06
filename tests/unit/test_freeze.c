@@ -10,9 +10,12 @@
 #include <sys/types.h>
 
 /* 循环线程引用 driver_write；测试不启动线程，提供 shim 满足链接 */
-ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr,
-                     const void *buf, size_t len) {
-    (void)d; (void)pid; (void)addr; (void)buf; (void)len;
+ssize_t driver_write(gg_driver_t *d, pid_t pid, uint64_t addr, const void *buf, size_t len) {
+    (void)d;
+    (void)pid;
+    (void)addr;
+    (void)buf;
+    (void)len;
     errno = ENOSYS;
     return -1;
 }
@@ -32,10 +35,15 @@ uint64_t process_starttime(pid_t pid) {
 }
 
 static int failures = 0;
-#define CHECK(cond, msg) do { \
-    if (cond) { printf("ok  : %s\n", msg); } \
-    else { printf("[FAIL]: %s\n", msg); failures++; } \
-} while (0)
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (cond) {                                                                                \
+            printf("ok  : %s\n", msg);                                                             \
+        } else {                                                                                   \
+            printf("[FAIL]: %s\n", msg);                                                           \
+            failures++;                                                                            \
+        }                                                                                          \
+    } while (0)
 
 int main(void) {
     gg_freeze_t f;
@@ -46,7 +54,8 @@ int main(void) {
     CHECK(freeze_add(&f, 0x1000, &v1, sizeof(v1)) == 0, "1) add 单条返回 0");
     CHECK(freeze_count(&f) == 1, "1) count=1");
     CHECK(f.entries[0].addr == 0x1000 && f.entries[0].size == 4 &&
-          memcmp(f.entries[0].value, &v1, 4) == 0, "1) 条目内容正确");
+              memcmp(f.entries[0].value, &v1, 4) == 0,
+          "1) 条目内容正确");
     CHECK(f.entries[0].active == 1, "1) active=1");
 
     /* 2) 同地址更新（不新增） */
@@ -109,29 +118,24 @@ int main(void) {
             int64_t n = freeze_deserialize(&f2, s);
             CHECK(n == 2, "8) load 返回 2 条");
             CHECK(freeze_count(&f2) == 2, "8) load 后 count=2（噪声条目被替换）");
-            CHECK(f2.entries[0].addr == 0x7f0000010000ull &&
-                  f2.entries[0].size == 4 && f2.entries[0].active == 1 &&
-                  memcmp(f2.entries[0].value, &v32, 4) == 0,
+            CHECK(f2.entries[0].addr == 0x7f0000010000ull && f2.entries[0].size == 4 &&
+                      f2.entries[0].active == 1 && memcmp(f2.entries[0].value, &v32, 4) == 0,
                   "8) dword 条目 round-trip 完整");
-            CHECK(f2.entries[1].addr == 0x7f0000020000ull &&
-                  f2.entries[1].size == 8 && f2.entries[1].active == 0 &&
-                  memcmp(f2.entries[1].value, &v64, 8) == 0,
+            CHECK(f2.entries[1].addr == 0x7f0000020000ull && f2.entries[1].size == 8 &&
+                      f2.entries[1].active == 0 && memcmp(f2.entries[1].value, &v64, 8) == 0,
                   "8) qword 条目 round-trip 完整（active=0 保留）");
 
             /* 全或无：坏条目必须让原表原样保留 */
-            const char *bad_size =
-                "{\"count\":1,\"entries\":[{\"addr\":\"0x1000\",\"size\":9,"
-                "\"active\":1,\"value\":\"0x00\"}]}";
+            const char *bad_size = "{\"count\":1,\"entries\":[{\"addr\":\"0x1000\",\"size\":9,"
+                                   "\"active\":1,\"value\":\"0x00\"}]}";
             int64_t rc = freeze_deserialize(&f2, bad_size);
             CHECK(rc == -1, "8) size=9 非法被拒");
             CHECK(freeze_count(&f2) == 2, "8) 拒载后原表原样保留（全或无）");
-            const char *bad_hex =
-                "{\"count\":1,\"entries\":[{\"addr\":\"0x1000\",\"size\":2,"
-                "\"active\":1,\"value\":\"0xZZ\"}]}";
+            const char *bad_hex = "{\"count\":1,\"entries\":[{\"addr\":\"0x1000\",\"size\":2,"
+                                  "\"active\":1,\"value\":\"0xZZ\"}]}";
             CHECK(freeze_deserialize(&f2, bad_hex) == -1, "8) 非 hex value 被拒");
-            const char *bad_count =
-                "{\"count\":3,\"entries\":[{\"addr\":\"0x1000\",\"size\":2,"
-                "\"active\":1,\"value\":\"0x00\"}]}";
+            const char *bad_count = "{\"count\":3,\"entries\":[{\"addr\":\"0x1000\",\"size\":2,"
+                                    "\"active\":1,\"value\":\"0x00\"}]}";
             CHECK(freeze_deserialize(&f2, bad_count) == -1, "8) count 与数组不符被拒");
             CHECK(freeze_deserialize(&f2, "not json") == -1, "8) 非 JSON 被拒");
             CHECK(freeze_deserialize(&f2, s) == 2, "8) 好数据再次 load 成功");
@@ -156,6 +160,86 @@ int main(void) {
             CHECK(freeze_deserialize(&f3, s) == -1, "9) size=0 的存档被 deserialize 拒绝");
             free(s);
         }
+    }
+
+    /* 10) 写回合并：连续段划分与结果回填（纯函数，不触驱动） */
+    {
+        gg_freeze_entry_t es[6];
+        uint64_t ra[6];
+        uint16_t rl[6], ro[6];
+        memset(es, 0, sizeof(es));
+        for (size_t i = 0; i < 6; i++) {
+            es[i].active = 1;
+            es[i].size = 4;
+        }
+
+        /* 10a) 三条严格相邻 → 一段，长度 12 */
+        es[0].addr = 0x1000;
+        es[1].addr = 0x1004;
+        es[2].addr = 0x1008;
+        size_t n = freeze_plan_runs(es, 3, GG_FREEZE_RUN_MAX, ra, rl, ro);
+        CHECK(n == 1 && ra[0] == 0x1000 && rl[0] == 12 && ro[0] == 0 && ro[1] == 0 && ro[2] == 0,
+              "10a) 相邻三条并为一段 len=12");
+
+        /* 10b) 有空隙 → 两段 */
+        es[1].addr = 0x1008;
+        n = freeze_plan_runs(es, 2, GG_FREEZE_RUN_MAX, ra, rl, ro);
+        CHECK(n == 2 && ro[0] == 0 && ro[1] == 1 && rl[0] == 4 && rl[1] == 4,
+              "10b) 地址不衔接分为两段");
+
+        /* 10c) 重叠（后条压在前条中间）→ 必须单独成段，顺序保持 */
+        es[0].addr = 0x1000;
+        es[0].size = 8;
+        es[1].addr = 0x1004;
+        es[1].size = 4;
+        n = freeze_plan_runs(es, 2, GG_FREEZE_RUN_MAX, ra, rl, ro);
+        CHECK(n == 2 && ro[0] == 0 && ro[1] == 1 && ra[1] == 0x1004,
+              "10c) 重叠条目不并段，保持覆盖顺序");
+
+        /* 10d) 非 active 条目不参与分段 */
+        es[0].addr = 0x1000;
+        es[0].size = 4;
+        es[0].active = 0;
+        es[1].addr = 0x1004;
+        es[1].size = 4;
+        es[2].addr = 0x1008;
+        es[2].size = 4;
+        es[2].active = 1;
+        n = freeze_plan_runs(es, 3, GG_FREEZE_RUN_MAX, ra, rl, ro);
+        CHECK(n == 1 && ro[0] == GG_FREEZE_RUN_NONE && ro[1] == 0 && ro[2] == 0 && rl[0] == 8,
+              "10d) 非 active 跳过，后两条仍并段");
+
+        /* 10e) max_run 截断：上限 6 时两条 4 字节相邻条目不能并（8 > 6） */
+        es[0].active = 1;
+        n = freeze_plan_runs(es, 2, 6, ra, rl, ro);
+        CHECK(n == 2 && ro[0] == 0 && ro[1] == 1, "10e) 超过 max_run 不并段");
+
+        /* 10f) 回填：全写成功 */
+        es[0].addr = 0x1000;
+        es[1].addr = 0x1004;
+        es[2].addr = 0x1008;
+        es[2].active = 1;
+        for (size_t i = 0; i < 3; i++) es[i].last_err = 99;
+        n = freeze_plan_runs(es, 3, GG_FREEZE_RUN_MAX, ra, rl, ro);
+        freeze_apply_write_result(es, 3, ro, 0, 12, 0);
+        CHECK(es[0].last_err == 0 && es[1].last_err == 0 && es[2].last_err == 0,
+              "10f) 全写成功三条 last_err 清零");
+
+        /* 10g) 回填：短写到 6 字节 → 第一条成功，第二、三条跨边界记 EIO */
+        freeze_apply_write_result(es, 3, ro, 0, 6, 0);
+        CHECK(es[0].last_err == 0 && es[1].last_err == EIO && es[2].last_err == EIO,
+              "10g) 短写时跨边界条目记 EIO");
+
+        /* 10h) 回填：整段失败 ESRCH → 全部停写 */
+        freeze_apply_write_result(es, 3, ro, 0, -1, ESRCH);
+        CHECK(es[0].last_err == ESRCH && es[0].active == 0 && es[2].active == 0,
+              "10h) ESRCH 整段停写");
+
+        /* 10i) 回填：整段失败非 ESRCH → 记错但保持 active */
+        es[0].active = 1;
+        es[2].active = 1;
+        freeze_apply_write_result(es, 3, ro, 0, -1, EIO);
+        CHECK(es[0].last_err == EIO && es[0].active == 1, "10i) EIO 记错但不自动停写");
     }
 
     if (failures == 0) {

@@ -14,6 +14,11 @@ extern "C" {
 
 #define GG_FREEZE_MAX 256
 #define GG_FREEZE_INTERVAL_MS 100
+/* 一次合并写最多携带的字节数。上限取自「全部 256 条都是 8 字节且全部相邻」
+ * 这一极端情形，所以缓冲永远够用，不需要动态分配。 */
+#define GG_FREEZE_RUN_MAX (GG_FREEZE_MAX * 8u)
+/* freeze_plan_runs 给非 active 条目的段号 */
+#define GG_FREEZE_RUN_NONE 0xffffu
 
 typedef struct gg_freeze_entry {
     uint64_t addr;
@@ -45,6 +50,35 @@ int freeze_add(gg_freeze_t *f, uint64_t addr, const void *value, size_t size);
 int freeze_remove(gg_freeze_t *f, uint64_t addr); /* 移除单条 */
 void freeze_clear(gg_freeze_t *f);
 size_t freeze_count(gg_freeze_t *f);
+
+/* ---- 写回合并 ----------------------------------------------------------
+ *
+ * 循环线程原来对每条冻结项各发一次 driver_write：满载 256 条 × 每 100ms 一轮
+ * = 2560 次 ioctl/秒，每次都要走 33B 头与页表遍历，并且与搜索共用 rwproc_mtx，
+ * 互相拖慢。实际上一次冻结表里大量条目是相邻的（同一结构体的几个字段、
+ * 连续数组元素），把它们拼成一段只写一次，ioctl 数按「连续段数」而不是
+ * 「条目数」计。
+ *
+ * 合并有一条不可破的语义：条目按插入顺序写，后加的覆盖先加的。所以只有
+ * 「地址严格衔接」的相邻条目才能并入同一段；地址重叠（同址或交叉）的条目
+ * 必须单独成段并保持在原顺序，否则合并后谁覆盖谁就变了。
+ *
+ * 两个函数都是纯函数，不碰驱动：plan 决定怎么分段，apply 把一次写的结果
+ * 回填到段内每一条。分开是为了单测能在没有驱动的宿主上验证分段与回填。
+ */
+
+/* 按 entries 的插入顺序切分连续段。只看 active 条目。
+ * run_addr[] / run_len[] / run_of[] 由调用方提供，长度至少 count（或 GG_FREEZE_MAX）。
+ * run_of[i] = 条目 i 的段号，非 active 为 GG_FREEZE_RUN_NONE。返回段数。 */
+size_t freeze_plan_runs(const gg_freeze_entry_t *entries, size_t count, size_t max_run,
+                        uint64_t *run_addr, uint16_t *run_len, uint16_t *run_of);
+
+/* 把段 run 的一次 driver_write 结果回填到段内各条目。
+ * r < 0：整段失败，err 为 errno（ESRCH 表示进程退出，条目停写）；
+ * 0 <= r < len：短写，只有区间完全落在 [0, r) 内的条目算成功，其余记 EIO；
+ * r == len：全部成功。 */
+void freeze_apply_write_result(gg_freeze_entry_t *entries, size_t count, const uint16_t *run_of,
+                               uint16_t run, ssize_t r, int err);
 
 /* ---- 冻结表持久化（agentd 重启后恢复冻结）----
  *

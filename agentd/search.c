@@ -22,7 +22,18 @@
 
 /* 并行搜索: region 分片, 每 worker 扫一段 region 子集 + 本地结果缓冲。
  * driver_read 为独立 ioctl, 线程安全; handler 级 g_eng.mtx 已保证搜索互斥。 */
-#define GG_SEARCH_NTHREADS 4
+#define GG_SEARCH_NTHREADS_MAX 8
+/* 线程数在运行时按核数定（见 gg_search_nthreads），这个宏只是数组上限。 */
+static int gg_search_nthreads(void) {
+#ifdef _SC_NPROCESSORS_ONLN
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 2) return 2;
+    if (n > GG_SEARCH_NTHREADS_MAX) return GG_SEARCH_NTHREADS_MAX;
+    return (int)n;
+#else
+    return 4; /* 主机单测（Windows）没有 sysconf，保持原值 */
+#endif
+}
 
 /* 实现在 main.c。这里给 weak 默认实现：单测常常只链接 search.c、没有
  * main.c，否则每个测试都得补一份 shim。产品构建里 main.c 的强符号会覆盖它。 */
@@ -345,7 +356,7 @@ static void *search_worker_main(void *arg) {
  * SIGSEGV），一次 EAGAIN 能把整个守护进程带崩。 */
 static uint64_t search_run_parallel(search_worker_t *ws, pthread_t *ths, size_t nt, gg_results_t *r,
                                     int *err, int *worker_fail) {
-    int started[GG_SEARCH_NTHREADS];
+    int started[GG_SEARCH_NTHREADS_MAX];
     int nfail = 0;
     int first_errno = 0;
     for (size_t i = 0; i < nt; i++) {
@@ -621,9 +632,10 @@ int64_t search_exact(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, uint
 
     uint64_t total = 0;
     if (nreg > 0) {
-        size_t nt = nreg < GG_SEARCH_NTHREADS ? nreg : GG_SEARCH_NTHREADS;
-        search_worker_t ws[GG_SEARCH_NTHREADS];
-        pthread_t ths[GG_SEARCH_NTHREADS];
+        size_t want = (size_t)gg_search_nthreads();
+        size_t nt = nreg < want ? nreg : want;
+        search_worker_t ws[GG_SEARCH_NTHREADS_MAX];
+        pthread_t ths[GG_SEARCH_NTHREADS_MAX];
         for (size_t i = 0; i < nt; i++) {
             memset(&ws[i], 0, sizeof(ws[i]));
             ws[i].d = d;
@@ -900,9 +912,10 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r, const uint8_t *pa
 
     uint64_t total = 0;
     if (nreg > 0) {
-        size_t nt = nreg < GG_SEARCH_NTHREADS ? nreg : GG_SEARCH_NTHREADS;
-        search_worker_t ws[GG_SEARCH_NTHREADS];
-        pthread_t ths[GG_SEARCH_NTHREADS];
+        size_t want = (size_t)gg_search_nthreads();
+        size_t nt = nreg < want ? nreg : want;
+        search_worker_t ws[GG_SEARCH_NTHREADS_MAX];
+        pthread_t ths[GG_SEARCH_NTHREADS_MAX];
         for (size_t i = 0; i < nt; i++) {
             memset(&ws[i], 0, sizeof(ws[i]));
             ws[i].d = d;
@@ -981,9 +994,10 @@ int64_t search_range(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtype, doub
 
     uint64_t total = 0;
     if (nreg > 0) {
-        size_t nt = nreg < GG_SEARCH_NTHREADS ? nreg : GG_SEARCH_NTHREADS;
-        search_worker_t ws[GG_SEARCH_NTHREADS];
-        pthread_t ths[GG_SEARCH_NTHREADS];
+        size_t want = (size_t)gg_search_nthreads();
+        size_t nt = nreg < want ? nreg : want;
+        search_worker_t ws[GG_SEARCH_NTHREADS_MAX];
+        pthread_t ths[GG_SEARCH_NTHREADS_MAX];
         for (size_t i = 0; i < nt; i++) {
             memset(&ws[i], 0, sizeof(ws[i]));
             ws[i].d = d;

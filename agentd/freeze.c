@@ -35,6 +35,57 @@ int freeze_init(gg_freeze_t *f, gg_driver_t *drv) {
     return 0;
 }
 
+/* 按插入顺序切连续段。重叠判定用「addr < 段尾」而不是「addr != 段尾」：
+ * 同址、交叉都算重叠，都不能并段。 */
+size_t freeze_plan_runs(const gg_freeze_entry_t *entries, size_t count, size_t max_run,
+                        uint64_t *run_addr, uint16_t *run_len, uint16_t *run_of) {
+    size_t nrun = 0;
+    for (size_t i = 0; i < count; i++) {
+        const gg_freeze_entry_t *e = &entries[i];
+        if (!e->active || e->size == 0 || e->size > sizeof(e->value)) {
+            run_of[i] = GG_FREEZE_RUN_NONE;
+            continue;
+        }
+        if (nrun > 0) {
+            uint64_t end = run_addr[nrun - 1] + run_len[nrun - 1];
+            /* 地址回绕（end < addr）也走不并段分支：把回绕区当成一段写出去
+             * 没有意义，单独成段至少让驱动按它自己的校验报错 */
+            int adjacent = (e->addr == end) && (end >= run_addr[nrun - 1]);
+            size_t new_len = (size_t)run_len[nrun - 1] + e->size;
+            if (adjacent && new_len <= max_run) {
+                run_len[nrun - 1] = (uint16_t)new_len;
+                run_of[i] = (uint16_t)(nrun - 1);
+                continue;
+            }
+        }
+        run_addr[nrun] = e->addr;
+        run_len[nrun] = e->size;
+        run_of[i] = (uint16_t)nrun;
+        nrun++;
+    }
+    return nrun;
+}
+
+void freeze_apply_write_result(gg_freeze_entry_t *entries, size_t count, const uint16_t *run_of,
+                               uint16_t run, ssize_t r, int err) {
+    size_t off = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (run_of[i] != run) continue;
+        gg_freeze_entry_t *e = &entries[i];
+        if (r < 0) {
+            /* 驱动失败分支不一定设 errno，调用方已用 EIO 兜底；last_err=0
+             * 会被展示端当成「冻结正常」 */
+            e->last_err = err;
+            if (err == ESRCH) e->active = 0;
+        } else if ((size_t)r >= off + e->size) {
+            e->last_err = 0;
+        } else {
+            e->last_err = EIO; /* 短写：锁定值没完整落进目标 */
+        }
+        off += e->size;
+    }
+}
+
 static void *freeze_loop(void *arg) {
     gg_freeze_t *f = (gg_freeze_t *)arg;
     while (atomic_load(&f->running)) {
@@ -70,21 +121,26 @@ static void *freeze_loop(void *arg) {
             break;
         }
         pthread_mutex_lock((pthread_mutex_t *)f->mtx);
-        for (size_t i = 0; i < f->count; i++) {
-            gg_freeze_entry_t *e = &f->entries[i];
-            if (!e->active) continue;
-            errno = 0;
-            ssize_t r = driver_write(f->drv, f->pid, e->addr, e->value, e->size);
-            if (r < 0) {
-                /* 驱动失败分支不一定设 errno（如"节点未打开"），用 EIO 兜底，
-                 * 否则 last_err=0 会被展示端当成"冻结正常" */
-                e->last_err = errno ? errno : EIO;
-                if (e->last_err == ESRCH) e->active = 0; /* 进程退出 */
-            } else if (r != (ssize_t)e->size) {
-                e->last_err = EIO; /* 短写：锁定值没完整落进目标 */
-            } else {
-                e->last_err = 0;
+        /* 按连续段合并写：先 plan（纯函数），再逐段拼缓冲、一次 driver_write，
+         * 最后按段回填每条的 last_err。缓冲上限 GG_FREEZE_RUN_MAX 是静态的
+         * 最坏情形，栈上分配即可。 */
+        uint64_t run_addr[GG_FREEZE_MAX];
+        uint16_t run_len[GG_FREEZE_MAX];
+        uint16_t run_of[GG_FREEZE_MAX];
+        uint8_t run_buf[GG_FREEZE_RUN_MAX];
+        size_t nrun =
+            freeze_plan_runs(f->entries, f->count, GG_FREEZE_RUN_MAX, run_addr, run_len, run_of);
+        for (uint16_t ri = 0; ri < nrun; ri++) {
+            size_t off = 0;
+            for (size_t i = 0; i < f->count; i++) {
+                if (run_of[i] != ri) continue;
+                memcpy(run_buf + off, f->entries[i].value, f->entries[i].size);
+                off += f->entries[i].size;
             }
+            errno = 0;
+            ssize_t w = driver_write(f->drv, f->pid, run_addr[ri], run_buf, run_len[ri]);
+            int werr = errno;
+            freeze_apply_write_result(f->entries, f->count, run_of, ri, w, werr ? werr : EIO);
         }
         pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
         usleep(GG_FREEZE_INTERVAL_MS * 1000);
