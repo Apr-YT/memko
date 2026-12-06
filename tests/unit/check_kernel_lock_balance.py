@@ -207,8 +207,8 @@ def find_functions(lines):
 def analyze(body, base):
     """base 是函数首行（{ 所在行）在文件里的行号。返回违规描述列表。"""
     fails = []
-    held = []      # [(读/写, 加锁编号)]，后加的排在后面
-    exempt = {}    # 加锁编号 -> 该锁并未持有的「加锁失败」分支区间
+    held = []  # [(读/写, 加锁编号)]，后加的排在后面
+    exempt = {}  # 加锁编号 -> 该锁并未持有的「加锁失败」分支区间
     counter = 0
     for m in TOKEN.finditer(body):
         kind = m.lastgroup
