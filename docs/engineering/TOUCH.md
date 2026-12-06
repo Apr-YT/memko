@@ -209,8 +209,11 @@ GGCMD_GHOST_SWIPE {"p":{"x1":100,"y1":600,"x2":2400,"y2":600,"ms":400}}
 | `x1,y1,x2,y2` | int | — | 起点 / 终点 |
 | `ms` | int | 300 | 滑动总时长 |
 
-已知缺口：schema 层没钳制坐标范围（`cmd_touch.c` 顶部有注释）。要加上界的话，
-PC 端 `schema.cpp` 与 `cmd_touch.c` 的兜底判断必须一起改，只改一边等于没改。
+参数校验（2026-12-07 补）：坐标与时长在 schema 里带 `minimum` / `maximum`，PC 端
+`tool_ghost_tap/swipe` 与 `cmd_touch.c` 用同一组上限兜底（`shared/wire_protocol.h` 的
+`GG_TOUCH_COORD_MAX = 16383`、`GG_TOUCH_MS_MAX = 60000`，不按机型写死分辨率）。负数、NaN、
+超限一律 BAD_REQUEST —— 原来负数直接强转 uint32 是未定义行为。stdio 直调不经过 schema，
+所以两端都要判。合法坐标的注入路径在这次改动后没有再上真机复测（见 [OPT_REVIEW.md](OPT_REVIEW.md) §3.6）。
 
 失败语义沿用全局规则：驱动不可用 → `GGERR_DEGRADED` + `last_error` 原文透出，
 不进重放队列（重放只对 `ConnectFailed` 生效）。
@@ -332,7 +335,7 @@ Unicorn 模拟必须精确还原寄存器与内存环境，先用真实进程内
 4. `getevent -pl` 见设备 → `dumpsys input` 识别 TOUCH|TOUCH_MT → `ghost_tap` / `ghost_swipe`
    返回 `ok:1` → `getevent -lt` 抓到完整事件流。
 
-**仍可做（非阻塞）**：坐标范围 schema 钳制（§5 缺口）、四角坐标精度与多点手势实测。
+**仍可做（非阻塞）**：坐标范围校验加上后复测一次合法坐标的注入、四角坐标精度与多点手势实测。
 
 ### 9.1 第二版：零设备注入（2026-12-06）
 

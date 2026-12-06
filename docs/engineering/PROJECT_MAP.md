@@ -10,14 +10,14 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（29,489 行，不含测试与第三方）
+## 2. 进程边界与代码量（29,619 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,323 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,358 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,748 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,372 |
-| 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 254 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,459 |
+| 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 262 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,792 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
@@ -46,13 +46,13 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（13 文件 / 4,323 行）
+### PC 侧 `server/`（13 文件 / 4,358 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `session.cpp` | 1530 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
+| `session.cpp` | 1559 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
 | `device/agent_client.cpp` | 809 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
-| `mcp/schema.cpp` | 690 | 工具 schema，与 handler 的单一对齐点 |
+| `mcp/schema.cpp` | 696 | 工具 schema，与 handler 的单一对齐点 |
 | `main.cpp` | 259 | 入口、配置校验、stdio/HTTP 双传输 |
 | `annotations.cpp` | 181 | 标注库（纯本地，不经设备） |
 | `shared_ctx.h` | 174 | UI ↔ AI 共享上下文的文件通道（header-only） |
@@ -60,22 +60,22 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `net_guard.h` | 147 | 监听地址白名单（header-only，可单测） |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 12,372 行）
+### 设备侧 `agentd/`（32 文件 / 12,459 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `search.c` | 2,379 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
+| `search.c` | 2,405 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
 | `driver.c` | 1,168 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
 | `cmd_analyze.c` | 839 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
 | `main.c` | 908 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
-| `cmd_search.c` | 859 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
-| `cmd_mem.c` | 715 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
+| `cmd_search.c` | 861 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
+| `cmd_mem.c` | 724 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
 | `watch.c` | 576 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
 | `dump.c` | 476 | 区域快照纯函数层：32B 头、流式 FNV、分块循环、diff 状态机 |
-| `process.c` | 484 | 进程枚举、maps 解析与 4 槽缓存、`process_starttime()` |
+| `process.c` | 481 | 进程枚举、maps 解析与 4 槽缓存、`process_starttime()` |
 | `cmd_view.c` | 356 | 结构化查看内存 / 符号解析 / 指针链 |
 | `cmd_proc.c` | 327 | 会话域（attach/detach/session_guard） |
-| `freeze.c` | 379 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
+| `freeze.c` | 409 | 冻结注册表 + 100ms 全量重写 + pid 复用守卫 |
 | `elfsym.c` | 260 | ELF `.dynsym`/`.symtab` 最近符号（有界读取） |
 | `wire_io.c` | 246 | 出站帧 + 分片 + 全局发送锁 + frag 注册表 |
 | `screen.c` | 237 | screencap raw → ROI 灰度降采样（不做 OCR） |
@@ -84,8 +84,8 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `cmd_status.c` | 156 | kernel_status / device_info / module_unhide / 快速通道 |
 | `ko_version.c` | 115 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 87 | Capstone ARM64 封装 + 注释启发式 |
-| `cmd_touch.c` | 65 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
-| 头文件 11 个 | 1,386 | `search.h` 296 / `agentd_internal.h` 242 / `driver.h` 232 / `dump.h` 138 / `watch.h` 145 / 其余 6 个（314） |
+| `cmd_touch.c` | 85 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
+| 头文件 11 个 | 1,389 | `search.h` 296 / `agentd_internal.h` 242 / `driver.h` 232 / `dump.h` 138 / `watch.h` 145 / 其余 6 个（314） |
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
@@ -214,7 +214,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
-| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,533 行 |
+| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,619 行 |
 | 结构护栏 | ✅ | 19 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 快速预检 | ✅ | `scripts\check_fast.ps1`：秒级复跑上面那批 Python 护栏（不编译 C），清单与 `run_tests.bat` 强制同步；`-FixDocs` 机械对齐 PROJECT_MAP 数字并复核 |
 | 单测单跑 | ✅ | `scripts\run_one_test.ps1 <测试名>`：gcc 命令从 `run_tests.bat` 解析（flags 不漂移），退出码按 32 位解码，`-Diagnose` 以 `-g -O0` 重编译并给 gdb 回溯 |
