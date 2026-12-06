@@ -110,8 +110,9 @@ void session_drop(const char *reason) {
     watch_stop(&g_watch);
     freeze_stop(&g_eng.freeze);
     /* 结果集必须一起清：里面存的都是**旧进程**的地址，留着会被当成新会话的
-     * 结果直接拿去读写（正是要防的错进程写）。 */
-    results_clear(&g_eng.results);
+     * 结果直接拿去读写（正是要防的错进程写）。结果集按连接记账，所以是逐个
+     * 连接清 —— 只清当前这条会留下别的连接对着旧进程的地址。 */
+    for (gg_conn_t *c = g_eng.conns; c; c = c->next) results_clear(&c->results);
     maps_cache_invalidate();
     /* 把驱动侧的进程句柄还回去。不还的话，目标活着时没人关它，只能等下一次换 pid
      * 或 agentd 退出；而 64 格的句柄表每格都值钱，漏到 -EMFILE 就再也 attach 不上
@@ -159,14 +160,32 @@ void h_attach(int fd, uint32_t seq, cJSON *p) {
                  "32-bit target not supported (previous session cleared)");
         return;
     }
+    /* 重复 attach 同一个目标是幂等的：不清会话、不清任何连接的结果集。
+     * UI 每次连上都会 attach 一次，原来这里无条件 session_drop，AI 刚建立的
+     * 模糊基线（候选 + 快照）被瞬间清空，表现为 refine 报 search first?。
+     * 判据是「pid 相同且 starttime 相同」—— pid 复用（starttime 变了）必须
+     * 当成新进程重来；pid 1 这类 stat 读不到的目标 st=0，此时按 pid 认。 */
+    uint64_t st = process_starttime(pid);
+    if (g_eng.session_pid == pid && (st == 0 || g_eng.session_starttime == st)) {
+        log_msg("attach: pid %d already attached, session kept (results=%zu)", (int)pid,
+                g_eng.results->count);
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddNumberToObject(r, "pid", pid);
+        cJSON_AddStringToObject(r, "name", g_eng.session_name);
+        cJSON_AddNumberToObject(r, "arch", 64);
+        cJSON_AddNumberToObject(r, "drv_state", g_eng.drv.state);
+        send_ok(fd, GGCMD_ATTACH, seq, r);
+        cJSON_Delete(r);
+        return;
+    }
     /* 清理旧会话。必须走 session_drop —— 它同时归还驱动侧进程句柄；
      * 这里原来手写一套，句柄就漏了（attach 换目标本来会关旧开新兜住，
      * 但 detach 之后再没人碰过它，那一格到模块卸载才还）。 */
     session_drop("attach_switch");
-    results_init(&g_eng.results, g_eng.result_cap);
+    results_init(g_eng.results, g_eng.result_cap);
 
     g_eng.session_pid = pid;
-    g_eng.session_starttime = process_starttime(pid);
+    g_eng.session_starttime = st;
     snprintf(g_eng.session_name, sizeof(g_eng.session_name), "%d", (int)pid);
     size_t n = 0;
     gg_proc_entry_t *arr = process_list(&n, NULL);

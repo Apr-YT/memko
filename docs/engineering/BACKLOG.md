@@ -406,11 +406,20 @@ key 也因此不能随机化。
 缩小、末端偏内约 1%。改为 `MEMKO_TOUCH_RAW_PER_PX=100` 乘后钳位到 raw 上限，
 `x=1200 → 119999` 精确命中边缘。细节见 [TOUCH.md](TOUCH.md) §3.3。
 
-## P2 · 多结果集（多客户端各看各的）
+## 已闭环 · 多结果集：结果集按连接记账（2026-12-07）
 
-现状 `g_eng` 单例：UI 一 attach 就把 AI 的模糊基线 `session_drop` 掉，
-AI 侧表现为 `refine failed (search first?)`。要支持需要把结果集按连接记账，
-属于引擎层改造。目前靠"用之前先跟人说别在 UI 里 attach"规避。
+原来结果集挂在 `g_eng` 单例上，UI 一 attach 就把 AI 的模糊基线 `session_drop` 掉，
+AI 侧表现为 `refine failed (search first?)`，只能靠"用之前先跟人说别在 UI 里 attach"规避。
+
+改法（agentd 侧，UI 端未动）：每条连接自带一份结果集（`gg_conn_t`；模糊位图 / 快照 / undo 栈
+都在 `gg_results_t` 里，所以自然也各一份），`dispatch` 进锁后把 `g_eng.results` 指向当前连接。
+attach 同一目标（pid 与 starttime 都相同）是幂等的，不再清会话。换目标或目标退出时所有连接
+的结果集一起清 —— attach 目标、freeze、watch 仍是全局一份，旧进程的地址不能留给任何连接。
+连接断开即释放它那一份（模糊快照最大 256 MB）。
+
+真机验证（`tests\integration\two_clients.py`，两个 MCP 服务器进程 = 两条连接）：A 模糊初始化
+271.8 万候选 → B attach 同一目标 → A refine 仍剩 271.8 万；B 自己的结果集为 0、精确搜索
+2,559 命中，不影响 A；A 换目标后两边都清零；B 断开后 A 仍正常。itest ALL PASS，句柄仍为 1。
 
 ## 已闭环（留一行，细节见归档）
 

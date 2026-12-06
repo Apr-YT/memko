@@ -256,8 +256,8 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     /* 模糊搜索结果在 addrs 里是物化后的候选地址；不物化就冻结一批过期的候选 */
-    if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
-    if (!g_eng.results.addrs || g_eng.results.count == 0) {
+    if (g_eng.results->fuzzy_active) results_materialize(g_eng.results);
+    if (!g_eng.results->addrs || g_eng.results->count == 0) {
         send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, "no results (search first)");
         return;
     }
@@ -265,7 +265,7 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
      * 不能默认成 VT_DWORD：qword 结果集会被写成半个值。 */
     int type = parse_vt(p, 0);
     if (type == 0) {
-        type = g_eng.results.exact_vt > 0 ? g_eng.results.exact_vt : g_eng.results.fuzzy_vt;
+        type = g_eng.results->exact_vt > 0 ? g_eng.results->exact_vt : g_eng.results->fuzzy_vt;
     }
     if (type < 0) {
         send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, "invalid " VT_HINT);
@@ -306,10 +306,10 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
         }
         offset = (uint64_t)jo->valuedouble;
         /* 越界宁可报错：静默冻 0 条会被当成"已经冻过了"，排查成本比明确失败高。 */
-        if (offset >= (uint64_t)g_eng.results.count) {
+        if (offset >= (uint64_t)g_eng.results->count) {
             char msg[112];
             snprintf(msg, sizeof(msg), "offset out of range (offset=%llu, total=%zu)",
-                     (unsigned long long)offset, g_eng.results.count);
+                     (unsigned long long)offset, g_eng.results->count);
             send_err(fd, GGCMD_FREEZE_RESULTS, seq, GGERR_BAD_REQUEST, msg);
             return;
         }
@@ -318,7 +318,7 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
     const cJSON *jl = cJSON_GetObjectItem(p, "limit");
     if (jl && jl->valuedouble >= 1) limit = (size_t)jl->valuedouble;
     size_t start = 0;
-    size_t want = results_batch_range(g_eng.results.count, offset, limit, &start);
+    size_t want = results_batch_range(g_eng.results->count, offset, limit, &start);
 
     size_t room = freeze_count(&g_eng.freeze) < GG_FREEZE_MAX
                       ? GG_FREEZE_MAX - freeze_count(&g_eng.freeze)
@@ -329,7 +329,7 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
             truncated = want - i;
             break;
         }
-        uint64_t addr = g_eng.results.addrs[start + i];
+        uint64_t addr = g_eng.results->addrs[start + i];
         if (!fixed) {
             ssize_t got = driver_read(&g_eng.drv, g_eng.session_pid, addr, buf, (size_t)sz);
             if (got != (ssize_t)sz) {
@@ -352,7 +352,7 @@ void h_freeze_results(int fd, uint32_t seq, cJSON *p) {
     /* 只有请求带了 offset 才回显：老客户端的响应保持原样（字段级逐字节一致）。 */
     if (jo) {
         cJSON_AddNumberToObject(r, "offset", (double)start);
-        cJSON_AddNumberToObject(r, "total", (double)g_eng.results.count);
+        cJSON_AddNumberToObject(r, "total", (double)g_eng.results->count);
     }
     send_ok(fd, GGCMD_FREEZE_RESULTS, seq, r);
     cJSON_Delete(r);

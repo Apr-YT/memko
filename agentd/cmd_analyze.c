@@ -337,7 +337,7 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
      * 而 malloc 失败后原代码仍把 NULL 交给 pointer_scan 和下面的解引用。 */
     if (cap == 0) cap = 5000;
     if (cap > 100000) cap = 100000;
-    if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
+    if (g_eng.results->fuzzy_active) results_materialize(g_eng.results);
 
     /* lookback：指针指向"对象首址"而目标在对象内部时精确匹配必然搜不到（C++ 对象
      * 普遍如此）。给一个回看范围，命中条件放宽成 [目标-lookback, 目标+lookback]。
@@ -370,8 +370,8 @@ void h_pointer_scan(int fd, uint32_t seq, cJSON *p) {
      * 目标附近"的指针全算进来，目标一多就彻底稀释 —— 想判断"有没有指针指向这个对象"
      * 时根本看不清。CE / ptrscan 都是对单个地址做扫描。 */
     uint64_t single = 0;
-    const uint64_t *tg = g_eng.results.addrs;
-    size_t nt = g_eng.results.count;
+    const uint64_t *tg = g_eng.results->addrs;
+    size_t nt = g_eng.results->count;
     cJSON *jaddr = cJSON_GetObjectItem(p, "addr");
     if (jaddr) {
         if (!j_addr_u64(jaddr, &single)) {
@@ -731,7 +731,7 @@ void h_aob_resolve(int fd, uint32_t seq, cJSON *p) {
         return;
     }
 
-    gg_results_t *r = &g_eng.results;
+    gg_results_t *r = g_eng.results;
     int64_t found = search_aob(&g_eng.drv, g_eng.session_pid, r, pat, mask, (size_t)plen,
                                REGION_WRITABLE, NULL);
     if (found < 0) {

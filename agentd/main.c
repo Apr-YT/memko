@@ -216,7 +216,9 @@ int j_addr_u64(cJSON *node, uint64_t *out) {
  * 都在对应的 cmd_*.c 里（声明见 agentd_internal.h）。本文件只剩 dispatch
  * 与连接生命周期。 */
 
-static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *authed) {
+static void dispatch(gg_conn_t *c, gg_wire_header_t *h, const char *payload) {
+    int fd = c->fd;
+    int *authed = &c->authed;
     uint32_t seq = h->seq;
     cJSON *root = cJSON_Parse(payload);
     cJSON *p = NULL;
@@ -338,6 +340,8 @@ static void dispatch(int fd, gg_wire_header_t *h, const char *payload, int *auth
     }
 
     pthread_mutex_lock(&g_eng.mtx); /* 串行化全部引擎操作（含静态搜索缓冲） */
+    /* 本连接的结果集：以下所有 handler 都经 g_eng.results 访问，各连接互不可见。 */
+    g_eng.results = &c->results;
     /* 会话自愈：目标已退出 / pid 被复用就在这里清掉会话。放锁内是因为要改 session_*
      * 并停 freeze 线程；放分发前是为了让所有依赖会话的 handler 都受保护。
      * 清掉后 handler 自己回 GG_NO_SESSION，与"从未 attach"同一条路径。 */
@@ -546,7 +550,16 @@ void conn_arm_idle_timeout(int fd) {
 
 static void *conn_thread(void *arg) {
     int fd = (int)(intptr_t)arg;
-    int authed = 0; /* 本连接是否已通过 GGCMD_AUTH；未认证只放行 PING/AUTH */
+    /* 本连接自己的结果集：挂在 conn_thread 栈上，随连接生灭。链入 g_eng.conns 后
+     * session_drop（换目标 / 目标退出）才能一并清掉它 —— 里面的地址属于旧进程。 */
+    gg_conn_t conn;
+    memset(&conn, 0, sizeof(conn));
+    conn.fd = fd;
+    results_init(&conn.results, g_eng.result_cap);
+    pthread_mutex_lock(&g_eng.mtx);
+    conn.next = g_eng.conns;
+    g_eng.conns = &conn;
+    pthread_mutex_unlock(&g_eng.mtx);
     struct timeval tv = {.tv_sec = GG_CONN_PREAUTH_TIMEOUT_SEC, .tv_usec = 0};
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     tv.tv_sec = 5; /* 发送超时收紧: 事件广播 best-effort, 慢客户端最多拖 5s */
@@ -588,10 +601,21 @@ static void *conn_thread(void *arg) {
         /* 请求负载解密（客户端若开 GGWF_ENC 则 XOR; 未开保持明文, 向后兼容） */
         if ((h.flags & GGWF_ENC) && h.payload_len)
             gg_xor_payload((unsigned char *)payload, h.payload_len);
-        dispatch(fd, &h, payload, &authed);
+        dispatch(&conn, &h, payload);
         free(payload);
     }
     clients_unregister(fd);
+    /* 摘链并释放本连接的结果集（模糊快照最大 256 MB，连接断了必须马上还）。 */
+    pthread_mutex_lock(&g_eng.mtx);
+    for (gg_conn_t **pp = &g_eng.conns; *pp; pp = &(*pp)->next) {
+        if (*pp == &conn) {
+            *pp = conn.next;
+            break;
+        }
+    }
+    if (g_eng.results == &conn.results) g_eng.results = NULL;
+    results_clear(&conn.results);
+    pthread_mutex_unlock(&g_eng.mtx);
     close(fd);
     atomic_fetch_sub(&g_active_clients, 1);
     return NULL;
@@ -806,7 +830,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[FATAL] freeze_init: cannot allocate freeze table mutex/thread (oom)\n");
         return 1;
     }
-    results_init(&g_eng.results, g_eng.result_cap);
+    /* 结果集没有全局一份：每条连接自带一份（见 conn_thread），这里无需初始化。 */
 
     /* 对接 KO：模块由 install_ko.sh 预先 insmod，这里只做节点发现 + 打开。
      * 不在 agentd 里 insmod —— 该模块 hide_by_default，重复 insmod 会 EEXIST。 */
@@ -878,7 +902,7 @@ int main(int argc, char **argv) {
     }
     close(sfd);
     freeze_stop(&g_eng.freeze);
-    results_clear(&g_eng.results);
+    for (gg_conn_t *c = g_eng.conns; c; c = c->next) results_clear(&c->results);
     driver_close(&g_eng.drv);
     return 0;
 }

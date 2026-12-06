@@ -118,7 +118,7 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
                      "group search needs at least 2 values (v1;v2;...)");
             return;
         }
-        found = search_group(&g_eng.drv, g_eng.session_pid, &g_eng.results, vals, nvals, type, span,
+        found = search_group(&g_eng.drv, g_eng.session_pid, g_eng.results, vals, nvals, type, span,
                              region, module);
         if (found < 0) {
             send_err(fd, GGCMD_SEARCH, seq, GGERR_INTERNAL, "group search failed");
@@ -159,7 +159,7 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
                 return;
             }
         }
-        found = search_aob(&g_eng.drv, g_eng.session_pid, &g_eng.results, pat, mask, (size_t)plen,
+        found = search_aob(&g_eng.drv, g_eng.session_pid, g_eng.results, pat, mask, (size_t)plen,
                            region, module);
         if (found < 0) {
             send_err(fd, GGCMD_SEARCH, seq, GGERR_INTERNAL, "aob search failed");
@@ -172,8 +172,8 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
             send_err(fd, GGCMD_SEARCH, seq, GGERR_BAD_REQUEST, "bad value");
             return;
         }
-        found = search_exact(&g_eng.drv, g_eng.session_pid, &g_eng.results, type, value, region,
-                             module);
+        found =
+            search_exact(&g_eng.drv, g_eng.session_pid, g_eng.results, type, value, region, module);
         if (found < 0) {
             send_err(fd, GGCMD_SEARCH, seq, GGERR_INTERNAL, "search failed");
             return;
@@ -182,22 +182,22 @@ void h_search(int fd, uint32_t seq, cJSON *p) {
 
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "count", (double)found);
-    cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results.cap);
+    cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results->cap);
     /* 覆盖不全有两个来源，都要标 degraded：worker 没起来，或 pagemap 判 absent
      * 跳过了一段（页被换出时正是如此）。不标出来调用方会把 count 当完整结果。 */
     cJSON_AddBoolToObject(r, "degraded",
-                          (g_eng.results.worker_fail > 0 ||
-                           g_eng.results.pagemap_skipped_bytes > 0 ||
-                           g_eng.results.read_failed_bytes > 0)
+                          (g_eng.results->worker_fail > 0 ||
+                           g_eng.results->pagemap_skipped_bytes > 0 ||
+                           g_eng.results->read_failed_bytes > 0)
                               ? 1
                               : 0);
-    if (g_eng.results.worker_fail > 0)
-        cJSON_AddNumberToObject(r, "worker_fail", g_eng.results.worker_fail);
-    if (g_eng.results.pagemap_skipped_bytes > 0)
+    if (g_eng.results->worker_fail > 0)
+        cJSON_AddNumberToObject(r, "worker_fail", g_eng.results->worker_fail);
+    if (g_eng.results->pagemap_skipped_bytes > 0)
         cJSON_AddNumberToObject(r, "pagemap_skipped_bytes",
-                                (double)g_eng.results.pagemap_skipped_bytes);
-    if (g_eng.results.read_failed_bytes > 0)
-        cJSON_AddNumberToObject(r, "read_failed_bytes", (double)g_eng.results.read_failed_bytes);
+                                (double)g_eng.results->pagemap_skipped_bytes);
+    if (g_eng.results->read_failed_bytes > 0)
+        cJSON_AddNumberToObject(r, "read_failed_bytes", (double)g_eng.results->read_failed_bytes);
     send_ok(fd, GGCMD_SEARCH, seq, r);
     cJSON_Delete(r);
 }
@@ -229,7 +229,7 @@ void h_search_range(int fd, uint32_t seq, cJSON *p) {
         else if (cJSON_IsNumber(ja))
             aligned = ja->valueint ? 1 : 0;
     }
-    int64_t found = search_range(&g_eng.drv, g_eng.session_pid, &g_eng.results, type, vmin, vmax,
+    int64_t found = search_range(&g_eng.drv, g_eng.session_pid, g_eng.results, type, vmin, vmax,
                                  region, aligned, get_module(p));
     if (found < 0) {
         send_err(fd, GGCMD_SEARCH_RANGE, seq, GGERR_INTERNAL, "range search failed");
@@ -237,21 +237,21 @@ void h_search_range(int fd, uint32_t seq, cJSON *p) {
     }
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "count", (double)found);
-    cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results.cap);
+    cJSON_AddBoolToObject(r, "truncated", found >= (int64_t)g_eng.results->cap);
     /* 同 h_search：worker 创建失败或 pagemap 跳过一段，都算覆盖不全，必须显式降级 */
     cJSON_AddBoolToObject(r, "degraded",
-                          (g_eng.results.worker_fail > 0 ||
-                           g_eng.results.pagemap_skipped_bytes > 0 ||
-                           g_eng.results.read_failed_bytes > 0)
+                          (g_eng.results->worker_fail > 0 ||
+                           g_eng.results->pagemap_skipped_bytes > 0 ||
+                           g_eng.results->read_failed_bytes > 0)
                               ? 1
                               : 0);
-    if (g_eng.results.worker_fail > 0)
-        cJSON_AddNumberToObject(r, "worker_fail", g_eng.results.worker_fail);
-    if (g_eng.results.pagemap_skipped_bytes > 0)
+    if (g_eng.results->worker_fail > 0)
+        cJSON_AddNumberToObject(r, "worker_fail", g_eng.results->worker_fail);
+    if (g_eng.results->pagemap_skipped_bytes > 0)
         cJSON_AddNumberToObject(r, "pagemap_skipped_bytes",
-                                (double)g_eng.results.pagemap_skipped_bytes);
-    if (g_eng.results.read_failed_bytes > 0)
-        cJSON_AddNumberToObject(r, "read_failed_bytes", (double)g_eng.results.read_failed_bytes);
+                                (double)g_eng.results->pagemap_skipped_bytes);
+    if (g_eng.results->read_failed_bytes > 0)
+        cJSON_AddNumberToObject(r, "read_failed_bytes", (double)g_eng.results->read_failed_bytes);
     send_ok(fd, GGCMD_SEARCH_RANGE, seq, r);
     cJSON_Delete(r);
 }
@@ -271,7 +271,7 @@ void h_unknown_init(int fd, uint32_t seq, cJSON *p) {
         send_err(fd, GGCMD_SEARCH_UNKNOWN_INIT, seq, GGERR_BAD_REQUEST, "invalid " REGION_HINT);
         return;
     }
-    int64_t elems = search_unknown_init(&g_eng.drv, g_eng.session_pid, &g_eng.results, type, region,
+    int64_t elems = search_unknown_init(&g_eng.drv, g_eng.session_pid, g_eng.results, type, region,
                                         get_module(p));
     if (elems < 0) {
         send_err(fd, GGCMD_SEARCH_UNKNOWN_INIT, seq, GGERR_INTERNAL, "unknown-init failed");
@@ -281,15 +281,15 @@ void h_unknown_init(int fd, uint32_t seq, cJSON *p) {
     cJSON_AddNumberToObject(r, "elements", (double)elems);
     /* 快照上限截断报告：>0 时模糊搜索没扫到这部分内存，"搜不到"可能只是
      * "没扫"——必须让调用方知道边界在哪（P1-10）。 */
-    if (g_eng.results.fuzzy_skipped_bytes > 0) {
+    if (g_eng.results->fuzzy_skipped_bytes > 0) {
         char from[32];
         snprintf(from, sizeof(from), "0x%llx",
-                 (unsigned long long)g_eng.results.fuzzy_skipped_from);
-        cJSON_AddNumberToObject(r, "skipped_bytes", (double)g_eng.results.fuzzy_skipped_bytes);
+                 (unsigned long long)g_eng.results->fuzzy_skipped_from);
+        cJSON_AddNumberToObject(r, "skipped_bytes", (double)g_eng.results->fuzzy_skipped_bytes);
         cJSON_AddStringToObject(r, "skipped_from", from);
         char warn[160];
         snprintf(warn, sizeof(warn), "snapshot cap reached: %llu bytes beyond 0x%s not scanned",
-                 (unsigned long long)g_eng.results.fuzzy_skipped_bytes, from);
+                 (unsigned long long)g_eng.results->fuzzy_skipped_bytes, from);
         cJSON_AddStringToObject(r, "warning", warn);
     }
     send_ok(fd, GGCMD_SEARCH_UNKNOWN_INIT, seq, r);
@@ -350,8 +350,8 @@ void h_refine(int fd, uint32_t seq, cJSON *p) {
     }
     if (op == 0) {
         /* 撤销上一步 refine：模糊搜索回退位图，精确/区间搜索回退地址数组。 */
-        int64_t back = search_refine_undo(&g_eng.results);
-        if (back < 0) back = search_refine_undo_exact(&g_eng.results);
+        int64_t back = search_refine_undo(g_eng.results);
+        if (back < 0) back = search_refine_undo_exact(g_eng.results);
         if (back < 0) {
             send_err(fd, GGCMD_SEARCH_REFINE, seq, GGERR_BAD_REQUEST,
                      "nothing to undo (no refine step on record)");
@@ -365,11 +365,11 @@ void h_refine(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     int64_t rem;
-    if (g_eng.results.fuzzy_active) {
-        rem = search_refine_by(&g_eng.drv, g_eng.session_pid, &g_eng.results, op, by);
+    if (g_eng.results->fuzzy_active) {
+        rem = search_refine_by(&g_eng.drv, g_eng.session_pid, g_eng.results, op, by);
     } else {
         /* 精确/区间搜索结果: 按"当前值 vs 搜索时快照" refine（GG 标准流程） */
-        rem = search_refine_exact_by(&g_eng.drv, g_eng.session_pid, &g_eng.results, op, by);
+        rem = search_refine_exact_by(&g_eng.drv, g_eng.session_pid, g_eng.results, op, by);
     }
     if (rem < 0) {
         send_err(fd, GGCMD_SEARCH_REFINE, seq, GGERR_INTERNAL, "refine failed (search first?)");
@@ -396,9 +396,9 @@ void h_results_save(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     /* fuzzy 先物化：位图+快照可达 256MB，不落盘；保存的是地址+最近值 */
-    if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
-    int vt = g_eng.results.exact_vt > 0 ? g_eng.results.exact_vt : VT_DWORD;
-    char *json_t = results_serialize(&g_eng.results, vt);
+    if (g_eng.results->fuzzy_active) results_materialize(g_eng.results);
+    int vt = g_eng.results->exact_vt > 0 ? g_eng.results->exact_vt : VT_DWORD;
+    char *json_t = results_serialize(g_eng.results, vt);
     if (!json_t) {
         send_err(fd, GGCMD_RESULTS_SAVE, seq, GGERR_BAD_REQUEST, "result set empty");
         return;
@@ -424,7 +424,7 @@ void h_results_save(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddNumberToObject(r, "saved", (double)g_eng.results.count);
+    cJSON_AddNumberToObject(r, "saved", (double)g_eng.results->count);
     cJSON_AddStringToObject(r, "path", path);
     send_ok(fd, GGCMD_RESULTS_SAVE, seq, r);
     cJSON_Delete(r);
@@ -466,7 +466,7 @@ void h_results_load(int fd, uint32_t seq, cJSON *p) {
     size_t got = fread(buf, 1, (size_t)sz, f);
     fclose(f);
     buf[got] = '\0';
-    int64_t n = results_deserialize(&g_eng.results, buf);
+    int64_t n = results_deserialize(g_eng.results, buf);
     free(buf);
     if (n < 0) {
         send_err(fd, GGCMD_RESULTS_LOAD, seq, GGERR_BAD_REQUEST, "corrupt saved set");
@@ -486,12 +486,12 @@ void h_results_refresh(int fd, uint32_t seq, cJSON *p) {
         send_err(fd, GGCMD_RESULTS_REFRESH, seq, GGERR_NO_SESSION, "no session");
         return;
     }
-    if (g_eng.results.count == 0) {
+    if (g_eng.results->count == 0) {
         send_err(fd, GGCMD_RESULTS_REFRESH, seq, GGERR_BAD_REQUEST, "result set empty");
         return;
     }
     size_t dropped = 0;
-    int64_t changed = results_refresh(&g_eng.drv, g_eng.session_pid, &g_eng.results, &dropped);
+    int64_t changed = results_refresh(&g_eng.drv, g_eng.session_pid, g_eng.results, &dropped);
     if (changed < 0) {
         send_err(fd, GGCMD_RESULTS_REFRESH, seq, GGERR_BAD_REQUEST,
                  "refresh failed (bad vtype or oom)");
@@ -500,40 +500,40 @@ void h_results_refresh(int fd, uint32_t seq, cJSON *p) {
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "changed", (double)changed);
     cJSON_AddNumberToObject(r, "dropped", (double)dropped);
-    cJSON_AddNumberToObject(r, "count", (double)g_eng.results.count);
+    cJSON_AddNumberToObject(r, "count", (double)g_eng.results->count);
     send_ok(fd, GGCMD_RESULTS_REFRESH, seq, r);
     cJSON_Delete(r);
 }
 
 void h_result_count(int fd, uint32_t seq, cJSON *p) {
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddNumberToObject(r, "count", (double)g_eng.results.count);
-    cJSON_AddNumberToObject(r, "cap", (double)g_eng.results.cap);
-    cJSON_AddBoolToObject(r, "fuzzy_active", g_eng.results.fuzzy_active ? 1 : 0);
-    if (g_eng.results.fuzzy_active) {
-        cJSON_AddNumberToObject(r, "fuzzy_candidates", (double)results_fuzzy_count(&g_eng.results));
+    cJSON_AddNumberToObject(r, "count", (double)g_eng.results->count);
+    cJSON_AddNumberToObject(r, "cap", (double)g_eng.results->cap);
+    cJSON_AddBoolToObject(r, "fuzzy_active", g_eng.results->fuzzy_active ? 1 : 0);
+    if (g_eng.results->fuzzy_active) {
+        cJSON_AddNumberToObject(r, "fuzzy_candidates", (double)results_fuzzy_count(g_eng.results));
     }
     /* summary=true：附带值分布 top-8，要读一遍全量候选（约 20ms / 3 万条），所以不默认开。
      * 模糊态不做：候选是"未知初值"，分布没有意义；物化代价也不可控。 */
     cJSON *js = cJSON_GetObjectItem(p, "summary");
     int want = js && (cJSON_IsBool(js) ? cJSON_IsTrue(js) : js->valuedouble != 0);
     if (want) {
-        if (g_eng.results.fuzzy_active) {
+        if (g_eng.results->fuzzy_active) {
             cJSON_AddStringToObject(r, "summary_unavailable", "fuzzy_active");
         } else if (g_eng.session_pid <= 0) {
             cJSON_AddStringToObject(r, "summary_unavailable", "no_session");
-        } else if (!g_eng.results.addrs || g_eng.results.count == 0) {
+        } else if (!g_eng.results->addrs || g_eng.results->count == 0) {
             cJSON_AddStringToObject(r, "summary_unavailable", "no_results");
         } else {
             gg_hist_bin_t bins[8];
             int exact = 0;
-            size_t nb = results_value_histogram(&g_eng.drv, g_eng.session_pid, &g_eng.results, bins,
+            size_t nb = results_value_histogram(&g_eng.drv, g_eng.session_pid, g_eng.results, bins,
                                                 8, &exact);
             if (nb == (size_t)-1) {
                 cJSON_AddStringToObject(r, "summary_unavailable", "read_failed");
             } else {
                 int vt =
-                    g_eng.results.exact_vt > 0 ? g_eng.results.exact_vt : g_eng.results.fuzzy_vt;
+                    g_eng.results->exact_vt > 0 ? g_eng.results->exact_vt : g_eng.results->fuzzy_vt;
                 cJSON *top = cJSON_AddArrayToObject(r, "top_values");
                 for (size_t i = 0; i < nb; i++) {
                     char buf[48];
@@ -579,10 +579,10 @@ void h_get_results(int fd, uint32_t seq, cJSON *p) {
     /* 值类型以结果集自身为准（精确搜索 exact_vt / 模糊物化 fuzzy_vt），调用方 type 仅兜底：
        避免类型不匹配读错字节数/错值（2026-08-18 CF 实测：带 type 偶发串旧 buffer） */
     int type = VT_DWORD;
-    if (g_eng.results.exact_vt > 0)
-        type = g_eng.results.exact_vt;
-    else if (g_eng.results.fuzzy_vt > 0)
-        type = g_eng.results.fuzzy_vt;
+    if (g_eng.results->exact_vt > 0)
+        type = g_eng.results->exact_vt;
+    else if (g_eng.results->fuzzy_vt > 0)
+        type = g_eng.results->fuzzy_vt;
     if (limit > 10000) limit = 10000;
 
     uint64_t *addrs = malloc(limit * sizeof(uint64_t));
@@ -596,7 +596,7 @@ void h_get_results(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     size_t got = 0;
-    if (results_get_page(&g_eng.drv, g_eng.session_pid, &g_eng.results, offset, limit, addrs, vals,
+    if (results_get_page(&g_eng.drv, g_eng.session_pid, g_eng.results, offset, limit, addrs, vals,
                          type, &got) != 0) {
         free(addrs);
         free(vals);
@@ -616,7 +616,7 @@ void h_get_results(int fd, uint32_t seq, cJSON *p) {
         cJSON_AddStringToObject(o, "value_hex", vhex);
         cJSON_AddItemToArray(items, o);
     }
-    cJSON_AddNumberToObject(r, "total", (double)g_eng.results.count);
+    cJSON_AddNumberToObject(r, "total", (double)g_eng.results->count);
     free(addrs);
     free(vals);
     send_ok(fd, GGCMD_GET_RESULTS, seq, r);
@@ -624,8 +624,8 @@ void h_get_results(int fd, uint32_t seq, cJSON *p) {
 }
 
 void h_clear_results(int fd, uint32_t seq, cJSON *p) {
-    results_clear(&g_eng.results);
-    results_init(&g_eng.results, g_eng.result_cap);
+    results_clear(g_eng.results);
+    results_init(g_eng.results, g_eng.result_cap);
     cJSON *r = cJSON_CreateObject();
     cJSON_AddBoolToObject(r, "ok", 1);
     send_ok(fd, GGCMD_CLEAR_RESULTS, seq, r);
@@ -660,7 +660,7 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     if (all && type == 0) {
-        type = g_eng.results.exact_vt > 0 ? g_eng.results.exact_vt : g_eng.results.fuzzy_vt;
+        type = g_eng.results->exact_vt > 0 ? g_eng.results->exact_vt : g_eng.results->fuzzy_vt;
         if (type <= 0) {
             send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_BAD_REQUEST,
                      "type required (no search result type on record)");
@@ -675,7 +675,7 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
                  "type bytes not supported for set_results");
         return;
     }
-    if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
+    if (g_eng.results->fuzzy_active) results_materialize(g_eng.results);
 
     if (all) {
         const cJSON *jv = cJSON_GetObjectItem(p, "value");
@@ -704,10 +704,10 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
                 return;
             }
             offset = (uint64_t)jo->valuedouble;
-            if (offset >= (uint64_t)g_eng.results.count) {
+            if (offset >= (uint64_t)g_eng.results->count) {
                 char msg[112];
                 snprintf(msg, sizeof(msg), "offset out of range (offset=%llu, total=%zu)",
-                         (unsigned long long)offset, g_eng.results.count);
+                         (unsigned long long)offset, g_eng.results->count);
                 send_err(fd, GGCMD_SET_RESULTS, seq, GGERR_BAD_REQUEST, msg);
                 return;
             }
@@ -716,10 +716,10 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
         const cJSON *jl = cJSON_GetObjectItem(p, "limit");
         if (jl && jl->valuedouble >= 1) limit = (size_t)jl->valuedouble;
         size_t start = 0;
-        size_t want = results_batch_range(g_eng.results.count, offset, limit, &start);
+        size_t want = results_batch_range(g_eng.results->count, offset, limit, &start);
         size_t written = 0, skipped = 0;
         for (size_t i = 0; i < want; i++) {
-            if (driver_write(&g_eng.drv, g_eng.session_pid, g_eng.results.addrs[start + i], buf,
+            if (driver_write(&g_eng.drv, g_eng.session_pid, g_eng.results->addrs[start + i], buf,
                              (size_t)isz) == (ssize_t)isz)
                 written++;
             else
@@ -728,7 +728,7 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
         cJSON *r = cJSON_CreateObject();
         cJSON_AddNumberToObject(r, "written", (double)written);
         cJSON_AddNumberToObject(r, "skipped", (double)skipped);
-        cJSON_AddNumberToObject(r, "total", (double)g_eng.results.count);
+        cJSON_AddNumberToObject(r, "total", (double)g_eng.results->count);
         if (jo || jl) {
             cJSON_AddNumberToObject(r, "offset", (double)start);
             cJSON_AddNumberToObject(r, "processed", (double)want);
@@ -769,8 +769,8 @@ void h_set_results(int fd, uint32_t seq, cJSON *p) {
                 continue;
             }
         } else if (idxj && cJSON_IsNumber(idxj) && idxj->valuedouble >= 0 &&
-                   (size_t)idxj->valuedouble < g_eng.results.count) {
-            addr = g_eng.results.addrs[(size_t)idxj->valuedouble];
+                   (size_t)idxj->valuedouble < g_eng.results->count) {
+            addr = g_eng.results->addrs[(size_t)idxj->valuedouble];
         } else {
             skipped++;
             continue;
@@ -799,8 +799,8 @@ void h_filter_results(int fd, uint32_t seq, cJSON *p) {
         send_err(fd, GGCMD_FILTER_RESULTS, seq, GGERR_NO_SESSION, "no session");
         return;
     }
-    if (g_eng.results.fuzzy_active) results_materialize(&g_eng.results);
-    if (!g_eng.results.addrs || g_eng.results.count == 0) {
+    if (g_eng.results->fuzzy_active) results_materialize(g_eng.results);
+    if (!g_eng.results->addrs || g_eng.results->count == 0) {
         send_err(fd, GGCMD_FILTER_RESULTS, seq, GGERR_BAD_REQUEST, "no results (search first)");
         return;
     }
@@ -843,8 +843,8 @@ void h_filter_results(int fd, uint32_t seq, cJSON *p) {
         send_err(fd, GGCMD_FILTER_RESULTS, seq, GGERR_BAD_REQUEST, "min > max");
         return;
     }
-    size_t before = g_eng.results.count;
-    int64_t rem = search_filter_exact(&g_eng.drv, g_eng.session_pid, &g_eng.results, has_min, vmin,
+    size_t before = g_eng.results->count;
+    int64_t rem = search_filter_exact(&g_eng.drv, g_eng.session_pid, g_eng.results, has_min, vmin,
                                       has_max, vmax, exclude_nan, nonzero);
     if (rem < 0) {
         send_err(fd, GGCMD_FILTER_RESULTS, seq, GGERR_INTERNAL, "filter failed");

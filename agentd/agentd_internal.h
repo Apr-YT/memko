@@ -32,6 +32,17 @@
 
 /* ---------------- 引擎单例（定义在 main.c） ---------------- */
 
+/* 一条客户端连接自带的上下文。结果集按连接记账：UI 与 MCP 服务器各开一条连接，
+ * 各看各的结果 / 模糊快照 / undo 栈，谁 attach 同一个目标都不会清掉对方的。
+ * attach 目标仍然是全局唯一的（驱动句柄、freeze、watch 都是单例），所以换目标或
+ * 目标退出时，所有连接的结果集一起清 —— 它们里面的地址都属于旧进程。 */
+typedef struct gg_conn {
+    int fd;
+    int authed; /* 本连接是否已通过 GGCMD_AUTH；未认证只放行 PING/AUTH */
+    gg_results_t results;
+    struct gg_conn *next;
+} gg_conn_t;
+
 typedef struct gg_engine {
     gg_driver_t drv;
     gg_freeze_t freeze;
@@ -40,7 +51,10 @@ typedef struct gg_engine {
      * 目标退出后 pid 会被回收再分配，session_pid 仍"有效"却已指向别的进程。 */
     uint64_t session_starttime;
     char session_name[256];
-    gg_results_t results;
+    /* 当前正在处理请求的那条连接的结果集。只在持有 mtx 时有效（dispatch 进锁后
+     * 指向该连接）；handler 里一律通过它访问，不自己记连接。 */
+    gg_results_t *results;
+    gg_conn_t *conns; /* 活跃连接链表，session_drop 换目标时逐个清结果集 */
     size_t result_cap;
     int safe_mode; /* 只读会话 */
     int shell_enabled;
