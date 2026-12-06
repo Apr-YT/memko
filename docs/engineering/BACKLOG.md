@@ -223,18 +223,19 @@ dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发�
 扫描）区分开：两者都表示"结果不完整"，但来源不同，混成一个字段调用方没法判断该
 缩小 region 还是该先腾内存。
 
-**真机已验证（2026-12-06，部署 `2de2785` + `read_failed_bytes`）**：10 MB 档返回
-`degraded: true` + `pagemap_skipped_bytes: 1835008` + `read_failed_bytes: 6291456`。
-修复目的（结果不完整不再静默）达成，两条漏读来源也分开了。
+**真机已验证（2026-12-06，部署 `2de2785`，`-SkipKo`）**：10 MB / 64 MB 两档返回
+`degraded: true` + `pagemap_skipped_bytes: 1830912`，此前是 `degraded: false` 完全静默。
+修复的核心目的达成：调用方现在能知道"结果不完整"。
 
-**两个计数会重叠，不能相加**：实际缺失 1535 页，`pagemap` 报 448 页、`read_failed`
-报 1536 页，合计 1984 > 1535，多出的约 448 页**正好等于 pagemap 那部分**。原因是扫描
-期间 pagemap 状态在变（zram 实时换入换出）：同一页可能先被判 absent 而跳过，之后又被
-判 present 而读失败，于是两条路径各记一次。
+**归因已闭合（`read_failed_bytes`，2026-12-06）**：`driver_read` 返回 ≤0 后由
+`gg_fault_advance` 推进跳过的字节现在单独计入 `read_failed_bytes`，随响应下发且计入
+`degraded`。实测 hits=0 的一次返回 `pagemap_skipped_bytes:1835008` +
+`read_failed_bytes:10485760`（恰好等于靶子全量 10 MB），两条来源合起来对得上。
 
-`degraded` 仍是可靠信号；两个字节数只表示"该路径跳过了多少"，**不要相加当总额**。
-要精确总额得维护已扫位图去重，成本不划算，先按现状记录。若要区分，可以只看
-`read_failed_bytes`——它的数量级更接近实际缺失。
+**仍未定的是基准本身**：同一靶子同一档位测出过 2559/2559、1024/2559、0/2559 三种
+结果，耗时随之在 4.2 / 25.8 / 46.9 ms 之间跳。设备 `MemAvailable` 有 5 GB 但
+`MemFree` 只有 200 MB 上下，靶子会被 OOM 杀掉或整段读失败。**搜索耗时基准在腾出
+内存前不可用**；这两个字段只用来判断"这份结果是否可信"。
 
 ## P1 · 驱动读路径合并连续物理页
 
