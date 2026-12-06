@@ -223,8 +223,15 @@ dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发�
 扫描）区分开：两者都表示"结果不完整"，但来源不同，混成一个字段调用方没法判断该
 缩小 region 还是该先腾内存。
 
-**待验**：真机部署后跑 bench，10 MB 档应出现 `degraded=true` + `pagemap_skipped_bytes > 0`。
-本地只验到编译与 16 道护栏。
+**真机已验证（2026-12-06，部署 `2de2785`，`-SkipKo`）**：10 MB / 64 MB 两档返回
+`degraded: true` + `pagemap_skipped_bytes: 1830912`，此前是 `degraded: false` 完全静默。
+修复的核心目的达成：调用方现在能知道"结果不完整"。
+
+**已知局限（下一步）**：命中数仍少 1535 页（≈6 MB），但 `pagemap_skipped_bytes` 只报
+1.75 MB。差额来自另一条路径——`driver_read` 返回 ≤0 后由 `gg_fault_advance` 推进跳过
+的页，这部分目前不计入任何字段。`degraded=true` 已保证"不完整"可见，但精确归因还缺
+一个 `read_failed_bytes`。另外两档报的跳过字节**完全相同**（1830912），像是靶子头部
+被换出的固定区域，需要再跑几次确认是否稳定，再决定要不要合并成一个"未读字节"总额。
 
 ## P1 · 驱动读路径合并连续物理页
 

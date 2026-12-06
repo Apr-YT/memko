@@ -55,11 +55,11 @@ NDK 缺失时只跳过搜索并明确打印原因，不静默略过。
 - `memko_list_processes` 的 36 ms 主要花在遍历 `/proc` 与读每个进程的 `cmdline`，
   与本机进程数正相关。设备上有 400+ 进程时属正常范围。
 - 搜索 1 MB 的 1.7 ms 是**可信基线**：命中数 255/255，靶子全部驻留。
-- 10/64 MB 两档**不能用于对比**：设备当时 `MemFree` 仅 212 MB、zram 已用 1.8 GB，
-  靶子页被换出。`search.c` 按 `pagemap` 判"页 absent"就直接跳过，被换出的页正是
-  absent，于是命中数变少而 `degraded` 仍为 `false`——**静默漏读**，耗时也随之偏低。
-  靶子试过 `mlock`，但设备 `ulimit -l` 硬限制 64 KB，锁不住（`VmLck: 0 kB`）。
-  要测 10/100 MB，得先让设备空出内存；在此之前这两行只当"环境不可用"的记录。
+- 10/64 MB 两档**不能用于对比**：设备 `MemFree` 长期只有几百 MB、zram 已用 1.8 GB，
+  靶子页被换出。部署 `2de2785` 后这两档的响应从 `degraded:false` 变成
+  `degraded:true` + `pagemap_skipped_bytes:1830912`，调用方终于能看出"没扫全"；
+  但跳过字节只覆盖 `pagemap` 明确判 absent 的部分，读失败推进的那部分还没归因，
+  详见 BACKLOG 同名条目。
 
 ## 4. 已知缺口（没测，不假装测过）
 
