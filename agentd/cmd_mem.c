@@ -12,6 +12,7 @@
 #include "agentd_internal.h"
 #include "freeze.h"
 #include "dump.h"
+#include "process.h"
 
 #include <signal.h>
 #include <stdlib.h>
@@ -528,9 +529,14 @@ void h_region_dump(int fd, uint32_t seq, cJSON *p) {
     mkdir(ddir, 0700);
     char path[128];
     region_dump_path(path, sizeof(path), jn->valuestring);
+    /* 来源进程名写进头部：restore 侧据此拦"拿 A 的备份写进 B"。用 comm 而不是
+     * cmdline 全路径 —— comm 稳定（重启同名仍同名）、短、不含参数；
+     * 按 pid/starttime 拦会挡掉"重启游戏后还原到新进程"这一合理用法。 */
+    char pname[GG_DUMP_PNAME_MAX];
+    if (process_comm(g_eng.session_pid, pname, sizeof(pname)) != 0) pname[0] = '\0';
     char err[192];
-    if (gg_region_dump_to_file(&g_eng.drv, g_eng.session_pid, addr, len, path, err, sizeof(err)) !=
-        0) {
+    if (gg_region_dump_to_file(&g_eng.drv, g_eng.session_pid, addr, len, path, pname, err,
+                               sizeof(err)) != 0) {
         send_err(fd, cmd, seq, GGERR_INTERNAL, err);
         return;
     }
@@ -541,6 +547,7 @@ void h_region_dump(int fd, uint32_t seq, cJSON *p) {
     snprintf(abuf, sizeof(abuf), "0x%llx", (unsigned long long)addr);
     cJSON_AddStringToObject(r, "addr", abuf);
     cJSON_AddStringToObject(r, "path", path);
+    if (pname[0]) cJSON_AddStringToObject(r, "process", pname);
     send_ok(fd, cmd, seq, r);
     cJSON_Delete(r);
 }
@@ -570,20 +577,43 @@ void h_region_restore(int fd, uint32_t seq, cJSON *p) {
     }
     char path[128];
     region_dump_path(path, sizeof(path), jn->valuestring);
-    uint64_t out_addr = 0, out_len = 0;
+    /* force：备份来自别的进程也照写。默认拒绝 —— 长度与 FNV 全合法的错写
+     * 只有来源进程能拦，而拦错方向（该拦没拦）代价是覆盖别人的内存。 */
+    int force = 0;
+    const cJSON *jf = cJSON_GetObjectItem(p, "force");
+    if (jf) {
+        if (cJSON_IsBool(jf)) {
+            force = cJSON_IsTrue(jf) ? 1 : 0;
+        } else if (cJSON_IsNumber(jf)) {
+            force = jf->valuedouble != 0;
+        } else {
+            send_err(fd, cmd, seq, GGERR_BAD_REQUEST, "force must be boolean");
+            return;
+        }
+    }
+    char pname[GG_DUMP_PNAME_MAX];
+    if (process_comm(g_eng.session_pid, pname, sizeof(pname)) != 0) pname[0] = '\0';
+    gg_dump_hdr_t h;
     char err[192];
-    if (gg_region_restore_from_file(&g_eng.drv, g_eng.session_pid, path, addr, &out_addr, &out_len,
+    if (gg_region_restore_from_file(&g_eng.drv, g_eng.session_pid, path, addr, pname, force, &h,
                                     err, sizeof(err)) != 0) {
         send_err(fd, cmd, seq, GGERR_BAD_REQUEST, err);
         return;
     }
 
+    uint64_t out_addr = addr ? addr : h.orig_addr;
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddNumberToObject(r, "bytes", (double)out_len);
+    cJSON_AddNumberToObject(r, "bytes", (double)h.payload_len);
     char abuf[32];
     snprintf(abuf, sizeof(abuf), "0x%llx", (unsigned long long)out_addr);
     cJSON_AddStringToObject(r, "addr", abuf);
     cJSON_AddStringToObject(r, "source", path);
+    /* 来源可追溯：备份来自哪个进程、和当前目标对没对上。
+     * 空串 = v1 旧备份（核对不了，restore 按旧行为放行）。 */
+    if (h.pname[0]) cJSON_AddStringToObject(r, "dump_process", h.pname);
+    if (h.pname[0] && pname[0])
+        cJSON_AddStringToObject(r, "process_match",
+                                strcmp(h.pname, pname) == 0 ? "same" : "forced");
     send_ok(fd, cmd, seq, r);
     cJSON_Delete(r);
 }
@@ -613,6 +643,7 @@ void h_dump_list(int fd, uint32_t seq, cJSON *p) {
         cJSON_AddStringToObject(e, "orig_addr", abuf);
         cJSON_AddNumberToObject(e, "bytes", (double)ents[i].payload_len);
         cJSON_AddNumberToObject(e, "checksum", (double)ents[i].checksum);
+        if (ents[i].pname[0]) cJSON_AddStringToObject(e, "process", ents[i].pname);
         cJSON_AddItemToArray(arr, e);
     }
     cJSON_AddItemToObject(r, "dumps", arr);

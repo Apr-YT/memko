@@ -1,12 +1,23 @@
 /* dump.h — 内存区域快照（dump/restore）的纯函数层
  *
- * 文件格式（<deploy>/dumps/<name>.bin），头部定长 32 字节、小端：
+ * 文件格式（<deploy>/dumps/<name>.bin），头部定长、小端，数据区紧随其后：
+ *
+ *   v2（当前写入格式，64 字节）
  *   0   u32 magic = GG_DUMP_MAGIC（"GGRD"）
- *   4   u32 version = 1
+ *   4   u32 version = 2
  *   8   u64 orig_addr    dump 时的起始地址（restore 缺省 addr 时写回这里）
  *   16  u64 payload_len  数据区字节数
  *   24  u32 checksum     数据区 FNV-1a（流式，seed=0）
- *   28  u32 reserved = 0
+ *   28  u32 pname_len    来源进程名字节数（0..31）
+ *   32  char pname[32]   来源进程 comm（空串 = 未知；restore 据此拦"拿 A 的备份
+ *                        写进 B"）
+ *   64  数据区起点
+ *
+ *   v1（旧版，32 字节头，仍可读）
+ *   0..31 同上，但 28 为保留 0、无 pname；数据区从 32 起。
+ *
+ * v1 文件继续可读（pname 视为未知 → restore 不做来源校验），新写的文件一律
+ * v2：跨版本兼容只朝"新读旧"一个方向走，不为了兼容旧读新而回退写 v1。
  *
  * ARM64 与 x86_64 同为小端，不做字节序转换；头部自身不参与校验和
  * （restore 先验 magic/len，再流式校验数据）。 */
@@ -15,24 +26,46 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>     /* gg_dump_read_header 收 FILE* */
 #include <sys/types.h> /* pid_t */
 
 #include "driver.h"
 
 #define GG_DUMP_MAGIC 0x47475244u /* "GGRD" */
-#define GG_DUMP_VERSION 1u
-#define GG_DUMP_HEADER_LEN 32u
+#define GG_DUMP_VERSION_LEGACY 1u
+#define GG_DUMP_VERSION 2u
+#define GG_DUMP_HEADER_LEN_LEGACY 32u
+/* 进程名上限。内核 task comm 最长 15 字节，留到 32 是给将来写全路径预留；
+ * 打包时超长直接截断到 31（比对是 strcmp，截断只影响展示不影响拦截）。 */
+#define GG_DUMP_PNAME_MAX 32u
+#define GG_DUMP_HEADER_LEN (GG_DUMP_HEADER_LEN_LEGACY + GG_DUMP_PNAME_MAX) /* 64 */
 /* 单次 dump/restore 数据上限。典型用途是备份一个模块/堆区（几 MB~几十 MB），
  * 64MB 既覆盖场景又防 wire 请求里的 len 异常值把 /data 分区写爆。 */
 #define GG_DUMP_MAX_BYTES (64u * 1024u * 1024u)
 
-/* 头部打包（out 需 ≥ GG_DUMP_HEADER_LEN）。 */
-void gg_dump_header_pack(uint8_t *out, uint64_t orig_addr, uint64_t payload_len, uint32_t checksum);
+/* 解析后的头部（字段全是宿主机字节序）。 */
+typedef struct gg_dump_hdr {
+    uint32_t version;
+    uint64_t orig_addr;
+    uint64_t payload_len;
+    uint32_t checksum;
+    char pname[GG_DUMP_PNAME_MAX]; /* 空串 = 来源未知（v1 旧备份） */
+    size_t hdr_len;                /* 数据区起始偏移：32（v1）或 64（v2） */
+} gg_dump_hdr_t;
 
-/* 头部解析。返回 0 成功；-1 = magic/version/payload_len 任一非法。
+/* 按 h->version 打包头部（写文件一律传 GG_DUMP_VERSION）。
+ * out 需 ≥ GG_DUMP_HEADER_LEN。 */
+void gg_dump_header_pack(uint8_t *out, const gg_dump_hdr_t *h);
+
+/* 头部解析。返回 0 成功并填 *h（含 hdr_len）；
+ * -1 = magic/version/payload_len/pname_len 任一非法，或 bufsz 不够该版本的头。
  * payload_len 超过 GG_DUMP_MAX_BYTES 也判非法：restore 侧不依赖调用方先做上限检查。 */
-int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz, uint64_t *orig_addr,
-                          uint64_t *payload_len, uint32_t *checksum);
+int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz, gg_dump_hdr_t *h);
+
+/* 从已打开的只读文件流读头部并按版本解析（内部按 magic/version 决定读 32 还是
+ * 64 字节）。成功后文件位置**停在数据区起点**，调用方可直接顺序读数据。
+ * 返回 0 成功；-1 失败并把原因写进 err。 */
+int gg_dump_read_header(FILE *f, gg_dump_hdr_t *h, char *err, size_t errsz);
 
 /* FNV-1a 流式校验和：首次调用 seed 传 GG_FNV_OFFSET_BASIS，跨块续算传上一块返回值。
  * 与标准 FNV-1a 全兼容 —— dump 文件可被 PC 侧任何现成 FNV 实现独立校验。
@@ -50,18 +83,26 @@ uint32_t gg_fnv1a32(const uint8_t *data, size_t len, uint32_t seed);
  * 约定：成功返回 0；失败返回 -1 并把原因写进 err（可 NULL）。中途失败一律
  * remove(path)，不留半成品。 */
 
-/* 读 [addr, addr+len) 分块落盘 path（含 32B 头部）。len 上限 GG_DUMP_MAX_BYTES。
+/* 读 [addr, addr+len) 分块落盘 path（含头部）。len 上限 GG_DUMP_MAX_BYTES。
+ * pname 记来源进程 comm（可 NULL/空 = 未知），restore 侧据此拦错进程写回。
  * 短读（页被回收/is_force=0 读不了）即失败删文件 —— 不补 0：补零备份恢复时
  * 会把假数据写回目标进程。force 恒为 0（is_force_read 在这台内核 panic）。 */
 int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t len, const char *path,
-                           char *err, size_t errsz);
+                           const char *pname, char *err, size_t errsz);
 
 /* 校验 path（头部 + 全量 FNV）后分块写回。
  * addr_override != 0 时写到该地址，否则写回头部记录的原址（注意：原址恰为 0
  * 的 dump 无法区分两种语义 —— 地址 0 本身不可写，无实际影响）。
- * 成功时 out_addr/out_len 回填实际写回位置（均可为 NULL）。 */
+ *
+ * target_pname = 当前 attach 目标的 comm（可 NULL/空 = 未知）。备份头里记了
+ * 来源进程且与目标不同时**拒绝写回**：拿 A 游戏的备份写进 B 进程是静默的
+ * 数据破坏（长度/校验和都合法，写坏了才发现）。allow_foreign=1 才放行。
+ * 校验发生在 FNV 全量读之前 —— 拒绝要快，别先花几十毫秒读 64MB。
+ *
+ * out_hdr 可 NULL：成功时回填实际使用的头部（orig_addr/payload_len/checksum/pname）。 */
 int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uint64_t addr_override,
-                                uint64_t *out_addr, uint64_t *out_len, char *err, size_t errsz);
+                                const char *target_pname, int allow_foreign, gg_dump_hdr_t *out_hdr,
+                                char *err, size_t errsz);
 
 /* dumps 目录条目（memko_dump_list 用）：name 去掉 .bin 后缀。 */
 typedef struct gg_dump_entry {
@@ -69,6 +110,7 @@ typedef struct gg_dump_entry {
     uint64_t orig_addr;
     uint64_t payload_len;
     uint32_t checksum;
+    char pname[GG_DUMP_PNAME_MAX]; /* 来源进程（v1 旧备份为空串） */
 } gg_dump_entry_t;
 
 /* 枚举 dir 下所有 *.bin 并解析头部，按目录顺序填 out（上限 cap）。

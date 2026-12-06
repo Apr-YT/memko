@@ -479,3 +479,9 @@ int process_uid(pid_t pid) {
     if (stat(path, &st) != 0) return -1;
     return (int)st.st_uid;
 }
+
+int process_comm(pid_t pid, char *out, size_t outsz) {
+    if (!out || outsz < 2) return -1;
+    read_comm(pid, out, outsz); /* 内部已去尾换行；读不到时置空串 */
+    return out[0] ? 0 : -1;
+}

@@ -20,29 +20,72 @@ static void set_err(char *err, size_t errsz, const char *fmt, ...) {
     va_end(ap);
 }
 
-void gg_dump_header_pack(uint8_t *out, uint64_t orig_addr, uint64_t payload_len,
-                         uint32_t checksum) {
+void gg_dump_header_pack(uint8_t *out, const gg_dump_hdr_t *h) {
     memset(out, 0, GG_DUMP_HEADER_LEN);
-    uint32_t magic = GG_DUMP_MAGIC, ver = GG_DUMP_VERSION;
+    uint32_t magic = GG_DUMP_MAGIC, ver = h->version;
     memcpy(out + 0, &magic, 4);
     memcpy(out + 4, &ver, 4);
-    memcpy(out + 8, &orig_addr, 8);
-    memcpy(out + 16, &payload_len, 8);
-    memcpy(out + 24, &checksum, 4);
-    /* 偏移 28 reserved 已由 memset 清零 */
+    memcpy(out + 8, &h->orig_addr, 8);
+    memcpy(out + 16, &h->payload_len, 8);
+    memcpy(out + 24, &h->checksum, 4);
+    if (ver != GG_DUMP_VERSION) return; /* v1：28..31 保留 0（memset 已置零） */
+    size_t nl = strlen(h->pname);
+    if (nl >= GG_DUMP_PNAME_MAX) nl = GG_DUMP_PNAME_MAX - 1;
+    uint32_t nl32 = (uint32_t)nl;
+    memcpy(out + 28, &nl32, 4);
+    if (nl) memcpy(out + GG_DUMP_HEADER_LEN_LEGACY, h->pname, nl);
 }
 
-int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz, uint64_t *orig_addr,
-                          uint64_t *payload_len, uint32_t *checksum) {
-    if (bufsz < GG_DUMP_HEADER_LEN) return -1;
+int gg_dump_header_unpack(const uint8_t *buf, size_t bufsz, gg_dump_hdr_t *h) {
+    if (bufsz < GG_DUMP_HEADER_LEN_LEGACY) return -1;
     uint32_t magic, ver;
     memcpy(&magic, buf + 0, 4);
     memcpy(&ver, buf + 4, 4);
-    if (magic != GG_DUMP_MAGIC || ver != GG_DUMP_VERSION) return -1;
-    memcpy(orig_addr, buf + 8, 8);
-    memcpy(payload_len, buf + 16, 8);
-    memcpy(checksum, buf + 24, 4);
-    if (*payload_len == 0 || *payload_len > GG_DUMP_MAX_BYTES) return -1;
+    if (magic != GG_DUMP_MAGIC) return -1;
+    memset(h, 0, sizeof(*h));
+    h->version = ver;
+    memcpy(&h->orig_addr, buf + 8, 8);
+    memcpy(&h->payload_len, buf + 16, 8);
+    memcpy(&h->checksum, buf + 24, 4);
+    if (ver == GG_DUMP_VERSION_LEGACY) {
+        h->hdr_len = GG_DUMP_HEADER_LEN_LEGACY;
+    } else if (ver == GG_DUMP_VERSION) {
+        if (bufsz < GG_DUMP_HEADER_LEN) return -1;
+        uint32_t nl = 0;
+        memcpy(&nl, buf + 28, 4);
+        /* pname_len 越界即坏文件：按它 memcpy 会读出缓冲外或丢掉结尾 NUL */
+        if (nl >= GG_DUMP_PNAME_MAX) return -1;
+        memcpy(h->pname, buf + GG_DUMP_HEADER_LEN_LEGACY, nl);
+        h->pname[nl] = '\0';
+        h->hdr_len = GG_DUMP_HEADER_LEN;
+    } else {
+        return -1;
+    }
+    if (h->payload_len == 0 || h->payload_len > GG_DUMP_MAX_BYTES) return -1;
+    return 0;
+}
+
+int gg_dump_read_header(FILE *f, gg_dump_hdr_t *h, char *err, size_t errsz) {
+    uint8_t buf[GG_DUMP_HEADER_LEN];
+    /* 先读 v1 的 32 字节（v2 的 0..31 与之同构，version 也在 4..7），
+     * 按 version 决定是否再读 32 字节 pname —— 这样 v1 旧文件不会被多读的
+     * 32 字节数据区"污染"，v2 也不用两次 fopen。 */
+    if (fread(buf, 1, GG_DUMP_HEADER_LEN_LEGACY, f) != GG_DUMP_HEADER_LEN_LEGACY) {
+        set_err(err, errsz, "corrupt dump (short header)");
+        return -1;
+    }
+    uint32_t ver;
+    memcpy(&ver, buf + 4, 4);
+    if (ver == GG_DUMP_VERSION &&
+        fread(buf + GG_DUMP_HEADER_LEN_LEGACY, 1, GG_DUMP_PNAME_MAX, f) != GG_DUMP_PNAME_MAX) {
+        set_err(err, errsz, "corrupt dump (short header)");
+        return -1;
+    }
+    size_t bufsz = ver == GG_DUMP_VERSION ? GG_DUMP_HEADER_LEN : GG_DUMP_HEADER_LEN_LEGACY;
+    if (gg_dump_header_unpack(buf, bufsz, h) != 0) {
+        set_err(err, errsz, "corrupt dump (bad header)");
+        return -1;
+    }
     return 0;
 }
 
@@ -59,7 +102,7 @@ uint32_t gg_fnv1a32(const uint8_t *data, size_t len, uint32_t seed) {
 /* ------------------------------------------------------------------ */
 
 int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t len, const char *path,
-                           char *err, size_t errsz) {
+                           const char *pname, char *err, size_t errsz) {
     if (len < 1 || len > GG_DUMP_MAX_BYTES) {
         set_err(err, errsz, "len must be 1..%u bytes", GG_DUMP_MAX_BYTES);
         return -1;
@@ -81,7 +124,14 @@ int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t le
 
     int io_failed = 0;
     uint8_t hdr[GG_DUMP_HEADER_LEN];
-    gg_dump_header_pack(hdr, addr, len, 0);
+    gg_dump_hdr_t h;
+    memset(&h, 0, sizeof(h));
+    h.version = GG_DUMP_VERSION;
+    h.orig_addr = addr;
+    h.payload_len = len;
+    h.hdr_len = GG_DUMP_HEADER_LEN;
+    if (pname) snprintf(h.pname, sizeof(h.pname), "%s", pname);
+    gg_dump_header_pack(hdr, &h);
     if (fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) io_failed = 1;
 
     uint32_t sum = GG_FNV_OFFSET_BASIS;
@@ -109,7 +159,8 @@ int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t le
     }
 
     if (!io_failed) {
-        gg_dump_header_pack(hdr, addr, len, sum);
+        h.checksum = sum;
+        gg_dump_header_pack(hdr, &h);
         if (fseek(f, 0, SEEK_SET) != 0 || fwrite(hdr, 1, sizeof(hdr), f) != sizeof(hdr))
             io_failed = 1;
     }
@@ -124,7 +175,8 @@ int gg_region_dump_to_file(gg_driver_t *d, pid_t pid, uint64_t addr, uint64_t le
 }
 
 int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uint64_t addr_override,
-                                uint64_t *out_addr, uint64_t *out_len, char *err, size_t errsz) {
+                                const char *target_pname, int allow_foreign, gg_dump_hdr_t *out_hdr,
+                                char *err, size_t errsz) {
     FILE *f = fopen(path, "rb");
     if (!f) {
         set_err(err, errsz, "no such dump");
@@ -133,19 +185,28 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uin
 
     /* 第一遍：读头部 + 全量 FNV 校验。文件在设备上可能躺了几天，
      * 写回前不校验就是把潜在的坏数据直接灌进目标进程。 */
-    uint8_t hdr[GG_DUMP_HEADER_LEN];
-    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
+    gg_dump_hdr_t h;
+    if (gg_dump_read_header(f, &h, err, errsz) != 0) {
         fclose(f);
-        set_err(err, errsz, "corrupt dump (short header)");
         return -1;
     }
-    uint64_t orig_addr, len;
-    uint32_t want_sum;
-    if (gg_dump_header_unpack(hdr, sizeof(hdr), &orig_addr, &len, &want_sum) != 0) {
-        fclose(f);
-        set_err(err, errsz, "corrupt dump (bad header)");
-        return -1;
+    uint64_t orig_addr = h.orig_addr, len = h.payload_len;
+    uint32_t want_sum = h.checksum;
+
+    /* 来源进程校验放在 FNV 之前：拒绝要快，别先读几十 MB 才发现不该写。
+     * 只在"备份记了来源 + 当前目标名可解析"时比较 —— 拿 A 的备份写进 B 的
+     * 进程，长度与校验和全都合法，靠 FNV 永远发现不了这种错。 */
+    if (h.pname[0] && target_pname && target_pname[0] && strcmp(h.pname, target_pname) != 0) {
+        if (!allow_foreign) {
+            fclose(f);
+            set_err(err, errsz,
+                    "dump belongs to process '%s', but the attached target is '%s': refusing to "
+                    "write it here (pass force=true only if you really mean to overwrite '%s')",
+                    h.pname, target_pname, target_pname);
+            return -1;
+        }
     }
+
     uint8_t *chunk = malloc(GG_DUMP_CHUNK);
     if (!chunk) {
         fclose(f);
@@ -175,8 +236,9 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uin
     uint64_t addr = addr_override ? addr_override : orig_addr;
 
     /* 第二遍：rewind 越过头部，分块写回。短写必须报错并带上进度 ——
-     * 此时内存已写了一半，调用方需要知道断点才能决定重试还是放弃。 */
-    if (fseek(f, GG_DUMP_HEADER_LEN, SEEK_SET) != 0) {
+     * 此时内存已写了一半，调用方需要知道断点才能决定重试还是放弃。
+     * 偏移取 h.hdr_len 而非当前版本常量：v1 旧备份的数据区从 32 开始。 */
+    if (fseek(f, (long)h.hdr_len, SEEK_SET) != 0) {
         free(chunk);
         fclose(f);
         set_err(err, errsz, "seek failed");
@@ -204,8 +266,7 @@ int gg_region_restore_from_file(gg_driver_t *d, pid_t pid, const char *path, uin
     }
     free(chunk);
     fclose(f);
-    if (out_addr) *out_addr = addr;
-    if (out_len) *out_len = len;
+    if (out_hdr) *out_hdr = h;
     return 0;
 }
 
@@ -224,13 +285,16 @@ int memko_dump_list(const char *dir, gg_dump_entry_t *out, size_t cap) {
         if (pl < 0 || (size_t)pl >= sizeof(path)) continue;
         FILE *f = fopen(path, "rb");
         if (!f) continue;
-        uint8_t hdr[GG_DUMP_HEADER_LEN];
-        size_t got = fread(hdr, 1, sizeof(hdr), f);
+        gg_dump_hdr_t h;
+        int ok = gg_dump_read_header(f, &h, NULL, 0) == 0;
         fclose(f);
-        gg_dump_entry_t *e = &out[n];
         /* 头部非法的文件跳过（见 dump.h 注释：坏文件留给 restore 的 FNV 挡） */
-        if (gg_dump_header_unpack(hdr, got, &e->orig_addr, &e->payload_len, &e->checksum) != 0)
-            continue;
+        if (!ok) continue;
+        gg_dump_entry_t *e = &out[n];
+        e->orig_addr = h.orig_addr;
+        e->payload_len = h.payload_len;
+        e->checksum = h.checksum;
+        snprintf(e->pname, sizeof(e->pname), "%s", h.pname);
         memcpy(e->name, fn, fl - 4);
         e->name[fl - 4] = '\0';
         n++;
@@ -296,16 +360,11 @@ size_t gg_diff_finish(gg_diff_state_t *st, gg_diff_cb cb, void *ud) {
     return st->regions;
 }
 
-/* 读一个 dump 的头部并校验。成功 0。 */
-static int read_dump_header(FILE *f, const char *path, uint64_t *addr, uint64_t *len, uint32_t *sum,
-                            char *err, size_t errsz) {
-    uint8_t hdr[GG_DUMP_HEADER_LEN];
-    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
-        set_err(err, errsz, "%s: corrupt dump (short header)", path);
-        return -1;
-    }
-    if (gg_dump_header_unpack(hdr, sizeof(hdr), addr, len, sum) != 0) {
-        set_err(err, errsz, "%s: corrupt dump (bad header)", path);
+/* 读一个 dump 的头部并校验。成功 0，文件位置停在数据区起点（v1/v2 都适用）。 */
+static int read_dump_header(FILE *f, const char *path, gg_dump_hdr_t *h, char *err, size_t errsz) {
+    char tmp[160];
+    if (gg_dump_read_header(f, h, tmp, sizeof(tmp)) != 0) {
+        set_err(err, errsz, "%s: %s", path, tmp);
         return -1;
     }
     return 0;
@@ -349,12 +408,19 @@ int gg_region_diff_files(const char *path_a, const char *path_b, size_t gap_merg
 
     uint64_t addr_a = 0, len_a = 0, addr_b = 0, len_b = 0;
     uint32_t want_a = 0, want_b = 0;
-    if (read_dump_header(fa, path_a, &addr_a, &len_a, &want_a, err, errsz) != 0 ||
-        read_dump_header(fb, path_b, &addr_b, &len_b, &want_b, err, errsz) != 0) {
+    gg_dump_hdr_t ha, hb;
+    if (read_dump_header(fa, path_a, &ha, err, errsz) != 0 ||
+        read_dump_header(fb, path_b, &hb, err, errsz) != 0) {
         fclose(fa);
         fclose(fb);
         return -1;
     }
+    addr_a = ha.orig_addr;
+    len_a = ha.payload_len;
+    addr_b = hb.orig_addr;
+    len_b = hb.payload_len;
+    want_a = ha.checksum;
+    want_b = hb.checksum;
     /* 原址与长度都必须一致：不同长度说明两次快照覆盖的范围都变了，
      * 逐字节对齐比较会得出"整段都变了"的假结论。 */
     if (addr_a != addr_b || len_a != len_b) {
@@ -421,10 +487,14 @@ int gg_region_diff_live(gg_driver_t *d, pid_t pid, const char *path_a, size_t ga
     }
     uint64_t addr = 0, len = 0;
     uint32_t want_sum = 0;
-    if (read_dump_header(fa, path_a, &addr, &len, &want_sum, err, errsz) != 0) {
+    gg_dump_hdr_t h;
+    if (read_dump_header(fa, path_a, &h, err, errsz) != 0) {
         fclose(fa);
         return -1;
     }
+    addr = h.orig_addr;
+    len = h.payload_len;
+    want_sum = h.checksum;
 
     uint8_t *ba = malloc(GG_DUMP_CHUNK);
     uint8_t *bb = malloc(GG_DUMP_CHUNK);

@@ -11,8 +11,8 @@
  *   6. unfreeze → 等待 150ms → 读回 != 0x99999999（自增恢复）
  * 任何路径都 kill 子进程, 避免孤儿进程悬挂 adb 管道。
  *
- * 编译: aarch64-linux-android28-clang -O2 -I<root> itest.c agentd 下全部 .c + third_party/cJSON.c -pie
- * 运行: adb shell su -c '/data/local/tmp/ggmcp/itest'
+ * 编译: aarch64-linux-android28-clang -O2 -I<root> itest.c agentd 下全部 .c + third_party/cJSON.c
+ * -pie 运行: adb shell su -c '/data/local/tmp/ggmcp/itest'
  */
 #include "../../agentd/driver.h"
 #include "../../agentd/dump.h"
@@ -51,13 +51,21 @@ int g_ring_enabled = 0;
 
 static int fails = 0;
 static pid_t g_child = -1;
-#define CHECK(cond, msg) do { \
-    if (!(cond)) { printf("FAIL: %s\n", msg); fails++; } \
-    else { printf("ok  : %s\n", msg); } \
-} while (0)
+#define CHECK(cond, msg)                                                                           \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            printf("FAIL: %s\n", msg);                                                             \
+            fails++;                                                                               \
+        } else {                                                                                   \
+            printf("ok  : %s\n", msg);                                                             \
+        }                                                                                          \
+    } while (0)
 
 static volatile int g_start = 0;
-static void on_sigusr1(int s) { (void)s; g_start = 1; }
+static void on_sigusr1(int s) {
+    (void)s;
+    g_start = 1;
+}
 
 /* 用例 12/13 的靶子：必须落在 itest 模块的文件映射段（.data），
  * 匿名 mmap 里的值测不了 module 过滤与锚点判定。
@@ -70,14 +78,14 @@ static volatile uint32_t g_mod_marker = 0x5AFE0001u;
  * 命中一份副本 —— 真机实测第二命中落在 0x7fd0... 栈范围，"恰好 1 次"恒失败。
  * 现在改成子进程只 fault-in 页面、父进程经驱动把 pattern 写进去，
  * 整个进程里只有 mmap 中那一份。 */
-#define STR_A_OFF  8192u
-#define STR_B_OFF  8256u
-#define STR_BYTES  64u
+#define STR_A_OFF 8192u
+#define STR_B_OFF 8256u
+#define STR_BYTES 64u
 
 /* 用例 16（批量 offset 语义）的靶区：8 个同值 dword。
  * 与其它靶点错开（4096/8192/12288/16384/20480/24576/28672/32768）。 */
-#define BATCH_OFF  40960u
-#define BATCH_N    8
+#define BATCH_OFF 40960u
+#define BATCH_N 8
 
 /* 用例 15（区域差异）的区间收集：diff 回调在扫描热循环里被调用，
  * 这里只记录地址与跨度，避免在回调里做任何 IO。 */
@@ -88,9 +96,12 @@ typedef struct {
 static idiff_rec_t g_drecs[16];
 static int g_ndrecs;
 
-static void idiff_cb(void *ud, uint64_t addr, uint64_t span,
-                     const uint8_t *a, const uint8_t *b, size_t pre) {
-    (void)ud; (void)a; (void)b; (void)pre;
+static void idiff_cb(void *ud, uint64_t addr, uint64_t span, const uint8_t *a, const uint8_t *b,
+                     size_t pre) {
+    (void)ud;
+    (void)a;
+    (void)b;
+    (void)pre;
     if (g_ndrecs < (int)(sizeof(g_drecs) / sizeof(g_drecs[0]))) {
         g_drecs[g_ndrecs].addr = addr;
         g_drecs[g_ndrecs].span = span;
@@ -148,7 +159,7 @@ static long raw_call_n(gg_driver_t *d, char cmd, uint64_t p1, uint64_t buf_size,
 }
 
 int main(void) {
-    setvbuf(stdout, NULL, _IONBF, 0);   /* 无缓冲, 崩溃时保留进度输出 */
+    setvbuf(stdout, NULL, _IONBF, 0); /* 无缓冲, 崩溃时保留进度输出 */
     atexit(cleanup);
     printf("== itest: GG-MCP 引擎集成测试 ==\n");
 
@@ -159,12 +170,13 @@ int main(void) {
         setsid();
         int devnull = open("/dev/null", O_RDWR);
         if (devnull >= 0) {
-            dup2(devnull, 0); dup2(devnull, 1); dup2(devnull, 2);
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
             if (devnull > 2) close(devnull);
         }
         signal(SIGUSR1, on_sigusr1);
-        void *p = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void *p = mmap(NULL, 1 << 20, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) _exit(2);
         volatile uint32_t *v = (volatile uint32_t *)((char *)p + 4096);
         *v = 0x12345678u;
@@ -177,10 +189,12 @@ int main(void) {
         memset((char *)p + STR_A_OFF, 0, STR_BYTES);
         {
             volatile uint32_t *g3 = (volatile uint32_t *)((char *)p + 12288);
-            g3[0] = 0x1111AAAAu; g3[1] = 0x2222BBBBu; g3[2] = 0x3333CCCCu;
+            g3[0] = 0x1111AAAAu;
+            g3[1] = 0x2222BBBBu;
+            g3[2] = 0x3333CCCCu;
         }
-        *(volatile uint32_t *)((char *)p + 16384) = 0x0D15EA5Eu;  /* refine 靶 */
-        *(volatile uint32_t *)((char *)p + 28672) = 0xF00DFACEu;  /* refresh 靶（用例 14） */
+        *(volatile uint32_t *)((char *)p + 16384) = 0x0D15EA5Eu; /* refine 靶 */
+        *(volatile uint32_t *)((char *)p + 28672) = 0xF00DFACEu; /* refresh 靶（用例 14） */
         /* 用例 15 的 diff 页必须由子进程自己先 fault-in：rwproc 写是按物理地址
          * 直接落盘的，页未驻留时 get_proc_phy_addr 返回 0 → 驱动 break 返回 0
          * （不报错），父进程的整页种子写会静默变成 0 字节。 */
@@ -192,13 +206,16 @@ int main(void) {
         *(volatile uint64_t *)((char *)p + 20480) = (uint64_t)(uintptr_t)((char *)p + 24576);
         *(volatile uint64_t *)((char *)p + 24576) = 0x7E57C0DEull;
         g_chain_anchor = (uint64_t)(uintptr_t)((char *)p + 20480);
-        while (!g_start) usleep(10000);       /* 等 SIGUSR1 */
+        while (!g_start) usleep(10000); /* 等 SIGUSR1 */
         for (;;) {
-            *v = *v + 1u;                     /* 每 50ms 自增 */
+            *v = *v + 1u; /* 每 50ms 自增 */
             usleep(50000);
         }
     }
-    if (g_child < 0) { printf("FATAL: fork failed\n"); return 1; }
+    if (g_child < 0) {
+        printf("FATAL: fork failed\n");
+        return 1;
+    }
     usleep(200000);
 
     /* 2) 驱动初始化 + 自检（仅 KO 通道；hook/dev/qx 三型已于 2026-10-21 删除）
@@ -240,11 +257,11 @@ int main(void) {
     uint8_t buf[8];
     CHECK(driver_read(&drv, g_child, addr, buf, 4) == 4, "read 4 bytes");
     CHECK(read_bits(buf, VT_DWORD) == 0x12345678u, "read value matches");
-    uint8_t wbuf[8];   /* encode_value_local 契约: 缓冲区 ≥ 8 字节 */
+    uint8_t wbuf[8]; /* encode_value_local 契约: 缓冲区 ≥ 8 字节 */
     encode_value_local(VT_DWORD, 0x99999999u, wbuf);
     CHECK(driver_write(&drv, g_child, addr, wbuf, 4) == 4, "write 4 bytes");
-    CHECK(driver_read(&drv, g_child, addr, buf, 4) == 4 &&
-          read_bits(buf, VT_DWORD) == 0x99999999u, "write took effect");
+    CHECK(driver_read(&drv, g_child, addr, buf, 4) == 4 && read_bits(buf, VT_DWORD) == 0x99999999u,
+          "write took effect");
 
     /* 5) 冻结: 先让子进程开始自增（每 50ms 一次） */
     kill(g_child, SIGUSR1);
@@ -264,11 +281,13 @@ int main(void) {
     uint8_t fb[8];
     uint32_t fval = 0;
     int frozen_ok = 0;
-    for (int i = 0; i < 100; i++) {   /* 最多等 5s（50 个 100ms 写回周期） */
+    for (int i = 0; i < 100; i++) { /* 最多等 5s（50 个 100ms 写回周期） */
         fval = 0;
-        if (driver_read(&drv, g_child, addr, fb, 4) == 4)
-            fval = (uint32_t)read_bits(fb, VT_DWORD);
-        if (fval == 0x99999999u) { frozen_ok = 1; break; }
+        if (driver_read(&drv, g_child, addr, fb, 4) == 4) fval = (uint32_t)read_bits(fb, VT_DWORD);
+        if (fval == 0x99999999u) {
+            frozen_ok = 1;
+            break;
+        }
         usleep(50000);
     }
     printf("  frozen value (target stopped): 0x%x, reached=%d\n", fval, frozen_ok);
@@ -277,11 +296,9 @@ int main(void) {
     /* 子进程仍停着：再等 3 个写回周期，值必须仍是锁定值 */
     usleep(300000);
     uint32_t fval2 = 0;
-    if (driver_read(&drv, g_child, addr, fb, 4) == 4)
-        fval2 = (uint32_t)read_bits(fb, VT_DWORD);
+    if (driver_read(&drv, g_child, addr, fb, 4) == 4) fval2 = (uint32_t)read_bits(fb, VT_DWORD);
     printf("  frozen value after 300ms: 0x%x\n", fval2);
-    CHECK(frozen_ok && fval2 == 0x99999999u,
-          "freeze holds value (self-increment suppressed)");
+    CHECK(frozen_ok && fval2 == 0x99999999u, "freeze holds value (self-increment suppressed)");
 
     /* 6) 解冻: 恢复子进程自增, 值必须在有界时间内离开冻结值 */
     freeze_remove(&fz, addr);
@@ -289,10 +306,12 @@ int main(void) {
     uint8_t b8[8];
     uint32_t after = 0x99999999u;
     int drift_ok = 0;
-    for (int i = 0; i < 100; i++) {   /* 最多等 5s */
-        if (driver_read(&drv, g_child, addr, b8, 4) == 4)
-            after = (uint32_t)read_bits(b8, VT_DWORD);
-        if (after != 0x99999999u) { drift_ok = 1; break; }
+    for (int i = 0; i < 100; i++) { /* 最多等 5s */
+        if (driver_read(&drv, g_child, addr, b8, 4) == 4) after = (uint32_t)read_bits(b8, VT_DWORD);
+        if (after != 0x99999999u) {
+            drift_ok = 1;
+            break;
+        }
         usleep(50000);
     }
     printf("  value after unfreeze: 0x%x\n", after);
@@ -363,8 +382,7 @@ int main(void) {
         const uint32_t SENT = 0xA5A5C3C3u, SENT2 = 0x5A5A3C3Cu;
         uint8_t sb[8];
         encode_value_local(VT_DWORD, SENT, sb);
-        CHECK(driver_write(&drv, g_child, addr + 8, sb, 4) == 4,
-              "dump: seed sentinel before dump");
+        CHECK(driver_write(&drv, g_child, addr + 8, sb, 4) == 4, "dump: seed sentinel before dump");
         uint8_t rb[8];
         uint32_t s0 = 0;
         if (driver_read(&drv, g_child, addr + 8, rb, 4) == 4)
@@ -375,10 +393,14 @@ int main(void) {
             CHECK(0, "dump: pre-read failed");
         } else {
             uint32_t v1 = (uint32_t)read_bits(pre, VT_DWORD);
-            CHECK(gg_region_dump_to_file(&drv, g_child, addr, 4096, dpath,
-                                         derr, sizeof(derr)) == 0,
+            /* 来源进程名走真实 process_comm（下面 restore 用同名 → 必须放行） */
+            char pname[GG_DUMP_PNAME_MAX] = {0};
+            CHECK(process_comm(g_child, pname, sizeof(pname)) == 0 && pname[0],
+                  "process_comm resolves child comm");
+            CHECK(gg_region_dump_to_file(&drv, g_child, addr, 4096, dpath, pname, derr,
+                                         sizeof(derr)) == 0,
                   "dump 4096 bytes ok");
-            usleep(200000);   /* 等 ≥4 个自增周期，值必然已离开 v1 */
+            usleep(200000); /* 等 ≥4 个自增周期，值必然已离开 v1 */
             uint8_t cur[8];
             uint32_t v2 = 0;
             if (driver_read(&drv, g_child, addr, cur, 4) == 4)
@@ -394,11 +416,23 @@ int main(void) {
                 s1 = (uint32_t)read_bits(rb, VT_DWORD);
             CHECK(s1 == SENT2, "restore: sentinel change visible");
 
-            uint64_t ra = 0, rl = 0;
-            CHECK(gg_region_restore_from_file(&drv, g_child, dpath, 0,
-                                              &ra, &rl, derr, sizeof(derr)) == 0,
+            /* 跨进程拦截要在正常 restore 之前做（此时哨兵还是 SENT2）：
+             * 拒绝必须发生在任何写之前，哨兵不动。 */
+            CHECK(gg_region_restore_from_file(&drv, g_child, dpath, 0, "itest_other_name", 0, NULL,
+                                              derr, sizeof(derr)) != 0,
+                  "foreign process name refused");
+            CHECK(strstr(derr, pname) != NULL, "refusal names the dump source process");
+            uint32_t s1b = 0;
+            if (driver_read(&drv, g_child, addr + 8, rb, 4) == 4)
+                s1b = (uint32_t)read_bits(rb, VT_DWORD);
+            CHECK(s1b == SENT2, "refusal wrote nothing (sentinel still SENT2)");
+
+            gg_dump_hdr_t rh;
+            CHECK(gg_region_restore_from_file(&drv, g_child, dpath, 0, pname, 0, &rh, derr,
+                                              sizeof(derr)) == 0,
                   "restore ok");
-            CHECK(ra == addr && rl == 4096, "restore returns orig addr/len");
+            CHECK(rh.orig_addr == addr && rh.payload_len == 4096, "restore returns orig addr/len");
+            CHECK(strcmp(rh.pname, pname) == 0, "restore reports dump source process");
 
             /* 确定性判据：哨兵回到 dump 时的值。子进程不写 addr+8，
              * 所以这里不存在"读得太晚"的竞态。 */
@@ -407,25 +441,35 @@ int main(void) {
                 s2 = (uint32_t)read_bits(rb, VT_DWORD);
             CHECK(s2 == SENT, "restore wrote back the dumped value");
 
+            /* 显式 force：异名目标放行（内容与刚恢复的一致，哨兵仍是 SENT） */
+            CHECK(gg_region_restore_from_file(&drv, g_child, dpath, 0, "itest_other_name", 1, NULL,
+                                              derr, sizeof(derr)) == 0,
+                  "force=true allows foreign restore");
+
             /* 计数器仍应继续漂移（restore 确实落到了这一页） */
-            usleep(150000);   /* >2 个自增周期：值应再次离开 v1 */
+            usleep(150000); /* >2 个自增周期：值应再次离开 v1 */
             uint8_t post[8];
             uint32_t v4 = v1;
             if (driver_read(&drv, g_child, addr, post, 4) == 4)
                 v4 = (uint32_t)read_bits(post, VT_DWORD);
             CHECK(v4 != v1, "post-restore value drifts again (restore was real)");
 
-            /* 坏文件必须被拒：翻数据区一个字节，FNV 兜底 */
+            /* 坏文件必须被拒：翻数据区一个字节，FNV 兜底。数据区偏移按头部版本取
+             * （v2 = 64），别用常量 —— 将来再加字段这里不该跟着改。 */
             FILE *df = fopen(dpath, "r+b");
             if (df) {
-                fseek(df, GG_DUMP_HEADER_LEN, SEEK_SET);
+                gg_dump_hdr_t fh;
+                CHECK(gg_dump_read_header(df, &fh, derr, sizeof(derr)) == 0,
+                      "read_header on dump file");
+                fseek(df, (long)fh.hdr_len, SEEK_SET);
                 int byte = fgetc(df);
-                fseek(df, GG_DUMP_HEADER_LEN, SEEK_SET);
+                fseek(df, (long)fh.hdr_len, SEEK_SET);
                 fputc(byte ^ 0x01, df);
                 fclose(df);
-                int rc = gg_region_restore_from_file(&drv, g_child, dpath, 0,
-                                                     NULL, NULL, derr, sizeof(derr));
+                int rc = gg_region_restore_from_file(&drv, g_child, dpath, 0, pname, 0, NULL, derr,
+                                                     sizeof(derr));
                 CHECK(rc != 0, "corrupted dump rejected by checksum");
+                CHECK(strstr(derr, "checksum") != NULL, "corruption reported as checksum mismatch");
             } else {
                 CHECK(0, "cannot reopen dump file for corruption test");
             }
@@ -435,8 +479,8 @@ int main(void) {
             int n = memko_dump_list("/data/local/tmp/ggmcp", ents, 8);
             int found = 0;
             for (int i = 0; i < n; i++)
-                if (strcmp(ents[i].name, "itest_dump") == 0 &&
-                    ents[i].orig_addr == addr && ents[i].payload_len == 4096)
+                if (strcmp(ents[i].name, "itest_dump") == 0 && ents[i].orig_addr == addr &&
+                    ents[i].payload_len == 4096)
                     found = 1;
             CHECK(found, "dump_list finds the entry with correct metadata");
             remove(dpath);
@@ -455,8 +499,7 @@ int main(void) {
         CHECK(pl == 16, "str_to_pattern utf-8: 15 chars + NUL");
         CHECK(driver_write(&drv, g_child, base + STR_A_OFF, pat, (size_t)pl) == pl,
               "utf-8 pattern seeded");
-        int64_t n = search_aob(&drv, g_child, &rs, pat, NULL, (size_t)pl,
-                               REGION_ANONYMOUS, NULL);
+        int64_t n = search_aob(&drv, g_child, &rs, pat, NULL, (size_t)pl, REGION_ANONYMOUS, NULL);
         printf("  aob utf-8 hits: %lld\n", (long long)n);
         for (int i = 0; i < (int)n && i < 4; i++)
             printf("    utf-8 hit[%d] = 0x%llx\n", i, (unsigned long long)rs.addrs[i]);
@@ -464,7 +507,7 @@ int main(void) {
         if (n == 1) {
             uint8_t vb[16];
             CHECK(driver_read(&drv, g_child, rs.addrs[0], vb, 16) == 16 &&
-                  memcmp(vb, "gg-findme-ascii", 16) == 0,
+                      memcmp(vb, "gg-findme-ascii", 16) == 0,
                   "utf-8 hit address reads back the string");
         }
         results_clear(&rs);
@@ -474,8 +517,7 @@ int main(void) {
         CHECK(pl == 16, "str_to_pattern utf-16: 7 BMP chars + NUL = 16 bytes");
         CHECK(driver_write(&drv, g_child, base + STR_B_OFF, pat, (size_t)pl) == pl,
               "utf-16 pattern seeded");
-        n = search_aob(&drv, g_child, &rs, pat, NULL, (size_t)pl,
-                       REGION_ANONYMOUS, NULL);
+        n = search_aob(&drv, g_child, &rs, pat, NULL, (size_t)pl, REGION_ANONYMOUS, NULL);
         printf("  aob utf-16 hits: %lld\n", (long long)n);
         for (int i = 0; i < (int)n && i < 4; i++)
             printf("    utf-16 hit[%d] = 0x%llx\n", i, (unsigned long long)rs.addrs[i]);
@@ -488,13 +530,12 @@ int main(void) {
         gg_results_t rs;
         results_init(&rs, 100000);
         uint64_t vals[3] = {0x1111AAAAull, 0x2222BBBBull, 0x3333CCCCull};
-        int64_t n = search_group(&drv, g_child, &rs, vals, 3, VT_DWORD, 64,
-                                 REGION_ANONYMOUS, NULL);
+        int64_t n = search_group(&drv, g_child, &rs, vals, 3, VT_DWORD, 64, REGION_ANONYMOUS, NULL);
         CHECK(n == 1, "group search finds the trio exactly once");
         if (n == 1) {
             uint8_t vb[4];
             CHECK(driver_read(&drv, g_child, rs.addrs[0], vb, 4) == 4 &&
-                  read_bits(vb, VT_DWORD) == 0x1111AAAAull,
+                      read_bits(vb, VT_DWORD) == 0x1111AAAAull,
                   "group anchor address holds vals[0]");
         }
         results_clear(&rs);
@@ -502,13 +543,12 @@ int main(void) {
         /* 顺序打乱：锚点应换到 rev[0] 所在地址（顺序无关的实证） */
         results_init(&rs, 100000);
         uint64_t rev[3] = {0x3333CCCCull, 0x2222BBBBull, 0x1111AAAAull};
-        n = search_group(&drv, g_child, &rs, rev, 3, VT_DWORD, 64,
-                         REGION_ANONYMOUS, NULL);
+        n = search_group(&drv, g_child, &rs, rev, 3, VT_DWORD, 64, REGION_ANONYMOUS, NULL);
         CHECK(n == 1, "group search is order-independent");
         if (n == 1) {
             uint8_t vb[4];
             CHECK(driver_read(&drv, g_child, rs.addrs[0], vb, 4) == 4 &&
-                  read_bits(vb, VT_DWORD) == 0x3333CCCCull,
+                      read_bits(vb, VT_DWORD) == 0x3333CCCCull,
                   "reversed order anchors at rev[0]");
         }
         results_clear(&rs);
@@ -519,20 +559,17 @@ int main(void) {
     {
         gg_results_t rs;
         results_init(&rs, 100000);
-        int64_t n = search_exact(&drv, g_child, &rs, VT_DWORD, 0x0D15EA5Eull,
-                                 REGION_ANONYMOUS, NULL);
+        int64_t n =
+            search_exact(&drv, g_child, &rs, VT_DWORD, 0x0D15EA5Eull, REGION_ANONYMOUS, NULL);
         CHECK(n == 1, "refine target found exactly once");
         if (n == 1) {
             uint64_t a11 = rs.addrs[0];
             uint8_t wb[8];
             encode_value_local(VT_DWORD, 0x0D15EA5Eull + 25, wb);
-            CHECK(driver_write(&drv, g_child, a11, wb, 4) == 4,
-                  "bump target value by 25");
-            int64_t rem = search_refine_exact_by(&drv, g_child, &rs,
-                                                 REFINE_INCREASED_BY, 25);
+            CHECK(driver_write(&drv, g_child, a11, wb, 4) == 4, "bump target value by 25");
+            int64_t rem = search_refine_exact_by(&drv, g_child, &rs, REFINE_INCREASED_BY, 25);
             CHECK(rem == 1, "increased_by 25 keeps exactly the bumped one");
-            rem = search_refine_exact_by(&drv, g_child, &rs,
-                                         REFINE_INCREASED_BY, 24);
+            rem = search_refine_exact_by(&drv, g_child, &rs, REFINE_INCREASED_BY, 24);
             CHECK(rem == 0, "increased_by 24 (wrong delta) clears all");
         }
         results_clear(&rs);
@@ -544,19 +581,18 @@ int main(void) {
         CHECK(g_mod_marker == 0x5AFE0001u, "mod marker alive in .data");
         gg_results_t rs;
         results_init(&rs, 100000);
-        int64_t n_all = search_exact(&drv, g_child, &rs, VT_DWORD, 0x5AFE0001ull,
-                                     REGION_ALL, NULL);
+        int64_t n_all = search_exact(&drv, g_child, &rs, VT_DWORD, 0x5AFE0001ull, REGION_ALL, NULL);
         results_clear(&rs);
         results_init(&rs, 100000);
-        int64_t n_mod = search_exact(&drv, g_child, &rs, VT_DWORD, 0x5AFE0001ull,
-                                     REGION_ALL, "itest");
+        int64_t n_mod =
+            search_exact(&drv, g_child, &rs, VT_DWORD, 0x5AFE0001ull, REGION_ALL, "itest");
         results_clear(&rs);
         results_init(&rs, 100000);
-        int64_t n_no = search_exact(&drv, g_child, &rs, VT_DWORD, 0x5AFE0001ull,
-                                    REGION_ALL, "no_such_module_xyz");
+        int64_t n_no = search_exact(&drv, g_child, &rs, VT_DWORD, 0x5AFE0001ull, REGION_ALL,
+                                    "no_such_module_xyz");
         results_clear(&rs);
-        printf("  module filter: all=%lld itest=%lld none=%lld\n",
-               (long long)n_all, (long long)n_mod, (long long)n_no);
+        printf("  module filter: all=%lld itest=%lld none=%lld\n", (long long)n_all,
+               (long long)n_mod, (long long)n_no);
         CHECK(n_mod >= 1, "module=itest finds the .data marker");
         CHECK(n_mod <= n_all, "module filter narrows (never widens)");
         CHECK(n_no == 0, "unknown module filters everything out");
@@ -570,8 +606,8 @@ int main(void) {
     {
         gg_results_t rs;
         results_init(&rs, 100000);
-        int64_t n = search_exact(&drv, g_child, &rs, VT_QWORD, 0x7E57C0DEull,
-                                 REGION_ANONYMOUS, NULL);
+        int64_t n =
+            search_exact(&drv, g_child, &rs, VT_QWORD, 0x7E57C0DEull, REGION_ANONYMOUS, NULL);
         CHECK(n == 1, "chain target value found exactly once");
         if (n == 1) {
             uint64_t t = rs.addrs[0];
@@ -585,8 +621,8 @@ int main(void) {
             printf("  %zu of %zu regions are file-mapped anchors\n", na, nmaps);
 
             gg_pointer_chain_t chains[16];
-            size_t nc = pointer_chain_scan(&drv, g_child, t, VT_QWORD, 3, 0,
-                                           anchors, na, chains, 16);
+            size_t nc =
+                pointer_chain_scan(&drv, g_child, t, VT_QWORD, 3, 0, anchors, na, chains, 16);
             printf("  pointer_chain_scan -> %zu chains\n", nc);
             CHECK(nc >= 1, "chain scan finds >=1 anchored chain");
             int found = 0;
@@ -594,8 +630,7 @@ int main(void) {
                 if (chains[i].depth == 2 &&
                     chains[i].nodes[0].addr == (uint64_t)(uintptr_t)&g_chain_anchor &&
                     chains[i].nodes[1].addr == chains[i].nodes[0].value &&
-                    chains[i].nodes[1].value == t &&
-                    chains[i].nodes[0].offset == 0 &&
+                    chains[i].nodes[1].value == t && chains[i].nodes[0].offset == 0 &&
                     chains[i].nodes[1].offset == 0)
                     found = 1;
             }
@@ -615,8 +650,7 @@ int main(void) {
     {
         gg_results_t rs;
         results_init(&rs, 100000);
-        int64_t n = search_exact(&drv, g_child, &rs, VT_DWORD, 0xF00DFACEu,
-                                 REGION_ANONYMOUS, NULL);
+        int64_t n = search_exact(&drv, g_child, &rs, VT_DWORD, 0xF00DFACEu, REGION_ANONYMOUS, NULL);
         CHECK(n == 1, "refresh target found exactly once");
         if (n == 1) {
             uint64_t t = rs.addrs[0];
@@ -624,12 +658,11 @@ int main(void) {
             CHECK(driver_write(&drv, g_child, t, &nv, 4) == 4, "write new value");
             size_t dropped = 99;
             int64_t changed = results_refresh(&drv, g_child, &rs, &dropped);
-            printf("  refresh -> changed=%lld dropped=%zu count=%zu\n",
-                   (long long)changed, dropped, rs.count);
+            printf("  refresh -> changed=%lld dropped=%zu count=%zu\n", (long long)changed, dropped,
+                   rs.count);
             CHECK(changed == 1, "refresh reports exactly 1 change");
             CHECK(dropped == 0, "refresh drops nothing (target readable)");
-            CHECK(rs.exact_vals_valid && rs.exact_vals &&
-                  rs.exact_vals[0] == 0xFEEDFACEu,
+            CHECK(rs.exact_vals_valid && rs.exact_vals && rs.exact_vals[0] == 0xFEEDFACEu,
                   "baseline now holds refreshed value");
 
             /* 值保持 0xFEEDFACE：只有基线被重置，UNCHANGED 才留得住它 */
@@ -638,10 +671,9 @@ int main(void) {
             CHECK(kept == 1, "refine compares against REFRESHED baseline");
 
             int64_t undo = search_refine_undo_exact(&rs);
-            printf("  undo -> count=%lld vals[0]=0x%llx\n",
-                   (long long)undo, rs.exact_vals ? (unsigned long long)rs.exact_vals[0] : 0ull);
-            CHECK(undo == 1 && rs.exact_vals &&
-                  rs.exact_vals[0] == 0xFEEDFACEu,
+            printf("  undo -> count=%lld vals[0]=0x%llx\n", (long long)undo,
+                   rs.exact_vals ? (unsigned long long)rs.exact_vals[0] : 0ull);
+            CHECK(undo == 1 && rs.exact_vals && rs.exact_vals[0] == 0xFEEDFACEu,
                   "undo restores post-refresh pre-refine state");
         }
         results_clear(&rs);
@@ -654,8 +686,9 @@ int main(void) {
     {
         const char *pa = "/data/local/tmp/ggmcp/itest_diff_a.bin";
         const char *pb = "/data/local/tmp/ggmcp/itest_diff_b.bin";
-        remove(pa); remove(pb);
-        const uint64_t daddr = (addr - 4096) + 32768;   /* addr = base+4096 */
+        remove(pa);
+        remove(pb);
+        const uint64_t daddr = (addr - 4096) + 32768; /* addr = base+4096 */
         const uint64_t dlen = 4096;
         char derr[192];
         uint8_t *page = malloc(dlen);
@@ -664,12 +697,12 @@ int main(void) {
         } else {
             memset(page, 0x5A, (size_t)dlen);
             ssize_t sw = driver_write(&drv, g_child, daddr, page, (size_t)dlen);
-            printf("  diff seed: daddr=0x%llx wr=%lld (%s)\n",
-                   (unsigned long long)daddr, (long long)sw, drv.last_error);
-            CHECK(sw == (ssize_t)dlen,
-                  "diff: seed page with 0x5A");
-            CHECK(gg_region_dump_to_file(&drv, g_child, daddr, dlen, pa,
-                                         derr, sizeof(derr)) == 0, "diff: dump A");
+            printf("  diff seed: daddr=0x%llx wr=%lld (%s)\n", (unsigned long long)daddr,
+                   (long long)sw, drv.last_error);
+            CHECK(sw == (ssize_t)dlen, "diff: seed page with 0x5A");
+            CHECK(gg_region_dump_to_file(&drv, g_child, daddr, dlen, pa, "itest_diff", derr,
+                                         sizeof(derr)) == 0,
+                  "diff: dump A");
             uint32_t nv = 0xDEADBEEFu;
             CHECK(driver_write(&drv, g_child, daddr + 100, &nv, 4) == 4,
                   "diff: modify 4 bytes at +100");
@@ -677,28 +710,27 @@ int main(void) {
             uint64_t regions = 0, dbytes = 0;
             int trunc = 0;
             g_ndrecs = 0;
-            int rc = gg_region_diff_live(&drv, g_child, pa, 0, 0, idiff_cb, NULL,
-                                         &regions, &dbytes, &trunc, derr, sizeof(derr));
+            int rc = gg_region_diff_live(&drv, g_child, pa, 0, 0, idiff_cb, NULL, &regions, &dbytes,
+                                         &trunc, derr, sizeof(derr));
             CHECK(rc == 0, "diff vs live ok");
             CHECK(regions == 1 && g_ndrecs == 1, "diff vs live: exactly 1 region");
-            CHECK(g_ndrecs == 1 && g_drecs[0].addr == daddr + 100 &&
-                  g_drecs[0].span == 4, "diff vs live pinpoints +100 span 4");
+            CHECK(g_ndrecs == 1 && g_drecs[0].addr == daddr + 100 && g_drecs[0].span == 4,
+                  "diff vs live pinpoints +100 span 4");
             CHECK(dbytes == 4, "diff vs live: 4 changed bytes");
 
-            CHECK(gg_region_dump_to_file(&drv, g_child, daddr, dlen, pb,
-                                         derr, sizeof(derr)) == 0, "diff: dump B");
+            CHECK(gg_region_dump_to_file(&drv, g_child, daddr, dlen, pb, "itest_diff", derr,
+                                         sizeof(derr)) == 0,
+                  "diff: dump B");
             g_ndrecs = 0;
-            rc = gg_region_diff_files(pa, pb, 0, 0, idiff_cb, NULL,
-                                      &regions, &dbytes, &trunc, derr, sizeof(derr));
-            CHECK(rc == 0 && regions == 1 && g_ndrecs == 1,
-                  "diff two dumps: exactly 1 region");
-            CHECK(g_ndrecs == 1 && g_drecs[0].addr == daddr + 100 &&
-                  g_drecs[0].span == 4, "diff two dumps: same location");
+            rc = gg_region_diff_files(pa, pb, 0, 0, idiff_cb, NULL, &regions, &dbytes, &trunc, derr,
+                                      sizeof(derr));
+            CHECK(rc == 0 && regions == 1 && g_ndrecs == 1, "diff two dumps: exactly 1 region");
+            CHECK(g_ndrecs == 1 && g_drecs[0].addr == daddr + 100 && g_drecs[0].span == 4,
+                  "diff two dumps: same location");
 
             /* 不同区域的两份 dump 必须被拒（长度/原址一致才可比） */
-            rc = gg_region_diff_files(pa, "/data/local/tmp/ggmcp/no_such_dump.bin",
-                                      0, 0, idiff_cb, NULL, &regions, &dbytes,
-                                      &trunc, derr, sizeof(derr));
+            rc = gg_region_diff_files(pa, "/data/local/tmp/ggmcp/no_such_dump.bin", 0, 0, idiff_cb,
+                                      NULL, &regions, &dbytes, &trunc, derr, sizeof(derr));
             CHECK(rc != 0, "diff with missing file rejected");
 
             /* 改回原值 → diff 归零（diff 反映实际内容，不是缓存） */
@@ -706,13 +738,14 @@ int main(void) {
             CHECK(driver_write(&drv, g_child, daddr + 100, &ov, 4) == 4,
                   "diff: restore original bytes");
             g_ndrecs = 0;
-            rc = gg_region_diff_live(&drv, g_child, pa, 0, 0, idiff_cb, NULL,
-                                     &regions, &dbytes, &trunc, derr, sizeof(derr));
+            rc = gg_region_diff_live(&drv, g_child, pa, 0, 0, idiff_cb, NULL, &regions, &dbytes,
+                                     &trunc, derr, sizeof(derr));
             CHECK(rc == 0 && regions == 0 && dbytes == 0,
                   "diff vs live back to zero after restoring bytes");
 
             free(page);
-            remove(pa); remove(pb);
+            remove(pa);
+            remove(pb);
         }
     }
 
@@ -725,29 +758,31 @@ int main(void) {
     {
         gg_results_t brs;
         results_init(&brs, 100000);
-        const uint64_t bbase = addr - 4096;          /* 匿名 mmap 基址 */
+        const uint64_t bbase = addr - 4096; /* 匿名 mmap 基址 */
         const uint64_t btarget = bbase + BATCH_OFF;
         uint32_t seed[BATCH_N];
         for (int i = 0; i < BATCH_N; i++) seed[i] = 0x0BADF00Du;
         ssize_t bw = driver_write(&drv, g_child, btarget, seed, sizeof(seed));
-        printf("  batch seed: 0x%llx wr=%lld (%s)\n",
-               (unsigned long long)btarget, (long long)bw, drv.last_error);
+        printf("  batch seed: 0x%llx wr=%lld (%s)\n", (unsigned long long)btarget, (long long)bw,
+               drv.last_error);
         CHECK(bw == (ssize_t)sizeof(seed), "batch: seed 8 identical dwords");
 
-        int64_t bn = search_exact(&drv, g_child, &brs, VT_DWORD, 0x0BADF00Du,
-                                  REGION_ANONYMOUS, NULL);
+        int64_t bn =
+            search_exact(&drv, g_child, &brs, VT_DWORD, 0x0BADF00Du, REGION_ANONYMOUS, NULL);
         printf("  batch search 0x0BADF00D -> %lld hits\n", (long long)bn);
         CHECK(bn == BATCH_N, "batch: exactly 8 hits");
         size_t first = (size_t)-1;
         for (size_t i = 0; i < brs.count; i++)
-            if (brs.addrs[i] == btarget) { first = i; break; }
+            if (brs.addrs[i] == btarget) {
+                first = i;
+                break;
+            }
         CHECK(first != (size_t)-1, "batch: result set contains the target array base");
 
         if (bn == BATCH_N && first != (size_t)-1) {
             size_t start = 0;
             size_t win = results_batch_range(brs.count, (uint64_t)first + 4, 2, &start);
-            printf("  batch range: start=%zu n=%zu (total=%zu)\n",
-                   start, win, brs.count);
+            printf("  batch range: start=%zu n=%zu (total=%zu)\n", start, win, brs.count);
             CHECK(start == first + 4 && win == 2,
                   "batch: offset=first+4 / limit=2 selects exactly the page-2 pair");
 
@@ -781,13 +816,16 @@ int main(void) {
             int untouched = 0, wrong = 0;
             for (size_t i = 0; i < brs.count; i++) {
                 if (i >= start && i < start + win) continue;
-                if (driver_read(&drv, g_child, brs.addrs[i], rb, 4) != 4) { wrong++; continue; }
+                if (driver_read(&drv, g_child, brs.addrs[i], rb, 4) != 4) {
+                    wrong++;
+                    continue;
+                }
                 if (read_bits(rb, VT_DWORD) == 0x0BADF00Du) {
                     untouched++;
                 } else {
                     wrong++;
-                    printf("  batch: unexpected value at index %zu (0x%llx)\n",
-                           i, (unsigned long long)brs.addrs[i]);
+                    printf("  batch: unexpected value at index %zu (0x%llx)\n", i,
+                           (unsigned long long)brs.addrs[i]);
                 }
             }
             printf("  batch: untouched=%d wrong=%d\n", untouched, wrong);
@@ -813,8 +851,14 @@ int main(void) {
         uint64_t first = h;
         for (int i = 0; i < 100 && cyc_ok; i++) {
             uint64_t h2 = 0;
-            if (rwproc_close_process(&drv, h) != 0) { cyc_ok = 0; break; }
-            if (rwproc_open_process(&drv, g_child, &h2) != 0) { cyc_ok = 0; break; }
+            if (rwproc_close_process(&drv, h) != 0) {
+                cyc_ok = 0;
+                break;
+            }
+            if (rwproc_open_process(&drv, g_child, &h2) != 0) {
+                cyc_ok = 0;
+                break;
+            }
             if (h2 != first) cyc_ok = 0;
             h = h2;
         }
@@ -838,7 +882,10 @@ int main(void) {
         for (int i = 0; i < 96; i++) {
             uint64_t id = 0;
             long r = raw_call(&drv, MC_OPEN_PROCESS, (uint64_t)g_child, &id, sizeof(id));
-            if (r < 0) { last = r; break; }
+            if (r < 0) {
+                last = r;
+                break;
+            }
             ids[n_ok++] = id;
         }
         printf("  open until full: ok=%d last=%ld\n", n_ok, last);
@@ -880,11 +927,13 @@ int main(void) {
             /* c) L-3：匿名通道 ioctl 自报 cmd=头长、却带 buf_size=8。旧实现照样放行，
              *    现在必须与 /proc 通道一样回 -EINVAL。只在匿名 fd 可用时测。 */
             if (drv.rwproc_anon_fd >= 0) {
-                long rc_short = raw_call_n(&drv, MC_PID_LIST, 0, 8, NULL, 0, sizeof(rwproc_request_t));
-                long rc_full = raw_call_n(&drv, MC_PID_LIST, 0, 8, out, 8,
-                                          sizeof(rwproc_request_t) + 8);
+                long rc_short =
+                    raw_call_n(&drv, MC_PID_LIST, 0, 8, NULL, 0, sizeof(rwproc_request_t));
+                long rc_full =
+                    raw_call_n(&drv, MC_PID_LIST, 0, 8, out, 8, sizeof(rwproc_request_t) + 8);
                 printf("  anon ioctl cmd=33 buf_size=8 -> %ld; cmd=41 -> %ld\n", rc_short, rc_full);
-                CHECK(rc_short == -EINVAL, "anon ioctl rejects buf_size beyond the declared length");
+                CHECK(rc_short == -EINVAL,
+                      "anon ioctl rejects buf_size beyond the declared length");
                 CHECK(rc_full > 0, "anon ioctl accepts a consistent length (control)");
             } else {
                 printf("  anon fd unavailable, L-3 skipped\n");

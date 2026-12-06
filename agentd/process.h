@@ -72,6 +72,12 @@ uint64_t process_starttime(pid_t pid);
 int process_is_64bit(pid_t pid); /* 1=64 位, 0=32 位, -1=未知 */
 int process_uid(pid_t pid);      /* -1=未知 */
 
+/* 读 /proc/<pid>/comm 取进程短名（内核 task comm，≤15 字节，不含参数）。
+ * 成功 0 并写 out（已去尾部换行）；-1 = 读不到（进程已退出/无权限）。
+ * 与 process_list 里的 comm 字段同源；dump 头记来源进程用它 —— 短、稳定、
+ * 重启同名仍同名，比 cmdline 全路径更适合做"是不是同一个应用"的粗校验。 */
+int process_comm(pid_t pid, char *out, size_t outsz);
+
 #ifdef __cplusplus
 }
 #endif

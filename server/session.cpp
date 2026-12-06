@@ -774,6 +774,12 @@ json_t tool_region_restore(session_t::call_ctx_t &c, const json_t &a) {
         if (!put_addr_param(a, c.params))
             return c.fail(GGERR_BAD_REQUEST, "addr must be a non-negative integer or hex string");
     }
+    // force：允许跨进程写回（dump 来源进程 ≠ 当前目标）。缺省 false，由 agentd 比对
+    // 备份头里的进程名决定；这里只做类型校验，不在 PC 侧判断（目标名在设备端）
+    if (a.contains("force")) {
+        if (!a["force"].is_boolean()) return c.fail(GGERR_BAD_REQUEST, "force must be a boolean");
+        c.params["force"] = a["force"];
+    }
     c.params["name"] = a["name"];
     return c.send(GGCMD_REGION_RESTORE);
 }

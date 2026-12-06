@@ -272,10 +272,15 @@ static const std::vector<tool_def_t> &build() {
              "把 memko_region_dump 存的区域快照写回内存。缺省写回 dump 时的原址；"
              "显式给 addr 可写到别处（把备份对照到另一块内存）。\n"
              "写回前先完整校验 FNV：文件在设备上损坏（重启/写穿/手工编辑）会拒绝写回，"
-             "把坏数据灌进目标进程比不恢复更危险。写操作，safe_mode 下被拒绝",
+             "把坏数据灌进目标进程比不恢复更危险。\n"
+             "来源进程校验：dump 头里记了来源进程名，与当前 attach 的目标不同则拒绝写回"
+             "（拿 A 游戏的备份写进 B 进程，长度与校验和全都合法，只能靠进程名拦）。"
+             "确认要跨进程写才传 force=true；v1 旧备份没有进程名，按旧行为放行。\n"
+             "写操作，safe_mode 下被拒绝",
              json_t{
                  {"name", prop("string", "备份名")},
                  {"addr", prop("string", "写回起始地址（可选，缺省 = dump 原址）")},
+                 {"force", prop("boolean", "备份来自别的进程也照写（默认 false = 拒绝）")},
              },
              json_t{"name"}),
         tool("memko_dump_list",
