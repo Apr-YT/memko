@@ -283,7 +283,14 @@ static inline size_t fast_read_paddr(size_t phy_addr, void *dst, size_t size, bo
 		return 0;
 	}
 
-	/* 分页循环：与 AFEI swap_*_page_direct 的 "偏移+长度不跨页" 校验对应 */
+	/* 分页循环：与 AFEI swap_*_page_direct 的 "偏移+长度不跨页" 校验对应。
+	 *
+	 * 【P1 2026-12-06 实测结论】试过把整段直接交给 fast_read_linear 做跨页
+	 * memcpy，真机上 64MB 搜索从 31ms 恶化到 75ms、read_failed 23MB：跨页
+	 * copy_to_user 一旦遇到短拷就整段中止，上层再逐页补读等于同一段读两遍。
+	 * 收益上限本身也只有 1.3~1.4×（见 BENCH.md §3.1），不值得这个失败面，
+	 * 因此保留按页循环。要再动这条路，先把「物理读」与「拷回用户」分开：
+	 * 内核 bounce 里跨页 memcpy，最后一次性 copy_to_user。 */
 	while (realRead < size) {
 		size_t sz = size_inside_page(phy_addr, size - realRead);
 		void *kv = (void *)__va(phy_addr);

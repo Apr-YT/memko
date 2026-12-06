@@ -916,6 +916,10 @@ int driver_self_test(gg_driver_t *d) {
             int ok1 = (r1 == (ssize_t)sizeof(back) && back == 0x12345678u);
             int ok2 = (r2 == (ssize_t)sizeof(back2) && back2 == 0x5a5a1234u);
             if (ok1 && ok2) {
+                /* 【2026-12-06】自检开出来的句柄必须还回去。原来这里直接 return，
+                 * 64 槽的句柄表永久少一格：itest 的「表满 64」用例实测只能开到
+                 * 63 个（open until full: ok=63 last=-24），真机可用句柄也少一个。 */
+                rwproc_close_process(d, h);
                 d->state = ST_DRIVER;
                 d->ko_loaded = 1;
                 return 1;
@@ -925,6 +929,7 @@ int driver_self_test(gg_driver_t *d) {
                         "(data r=%zd 0x%x, stack r=%zd 0x%x) — 驱动读自身进程有缺陷，"
                         "跨进程读不受影响；通道按可用处理",
                         r1, (unsigned)back, r2, (unsigned)back2);
+                rwproc_close_process(d, h); /* 同 OK 分支：句柄不还就是少一格 */
                 d->state = ST_DRIVER;
                 d->ko_loaded = 1;
                 return 1;
@@ -936,6 +941,7 @@ int driver_self_test(gg_driver_t *d) {
              * 正常。判死它会让 state 变 UNAVAILABLE、启动日志与部署断言
              * 一起判失败；2026-12-06 实测因此走到「模块停隐藏态、rmmod
              * 找不到、只能 reboot」。判死只留给 open_process 失败。 */
+            rwproc_close_process(d, h); /* 三条出口都还句柄，别让自检吃掉一格 */
             d->state = ST_DRIVER;
             d->ko_loaded = 1;
             return 1;

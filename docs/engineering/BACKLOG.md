@@ -251,7 +251,14 @@ dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发�
 `MemFree` 只有 200 MB 上下，靶子会被 OOM 杀掉或整段读失败。**搜索耗时基准在腾出
 内存前不可用**；这两个字段只用来判断"这份结果是否可信"。
 
-## P1 · 驱动读路径合并连续物理页
+## P1 · 驱动读路径合并连续物理页（2026-12-06 尝试，已回退）
+
+**实测结果见 [BENCH.md](BENCH.md) §3.2**：按"整段交给 `fast_read_linear` 跨页 `copy_to_user`"
+实现后，64 MB 搜索出现 6–23 MB `read_failed`、耗时从 31 ms 恶化到 45–75 ms；回退到原实现后，
+同一窗口里 10 MB 靶子整体读不出来（设备重启后 `loadavg` 5.97），拿不到可比的 A/B。
+结论：收益上限只有 1.3–1.4×，而现有架构下"跨页拷回用户"一遇短拷就放大成整段失败，
+代码已回到 `9BF480C5…`。再做的前提是把物理读与拷回用户拆开（内核 bounce 跨页 `memcpy`，
+最后一次性 `copy_to_user`），并等设备静置到 10 MB 档 `hits=2559/2559` 再测。
 
 现状：`fast_read_linear` 每页一次 `kmap_local_page` + `memcpy`，物理读部分 559ns/页。
 pagemap 在本机能读到真实 pfn（未被屏蔽）。

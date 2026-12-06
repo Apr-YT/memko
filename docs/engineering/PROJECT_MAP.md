@@ -10,18 +10,18 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（29,220 行，不含测试与第三方）
+## 2. 进程边界与代码量（29,233 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
 | PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,323 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,748 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,142 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,148 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 254 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,753 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,760 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧 9,753 行里 `brk_driver.c`（1,471）与 `phy_mem*.h`（848）占大头。
+内核侧 9,760 行里 `brk_driver.c`（1,471）与 `phy_mem*.h`（857）占大头。
 
 ## 3. 通信链路
 
@@ -60,12 +60,12 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `net_guard.h` | 147 | 监听地址白名单（header-only，可单测） |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 12,142 行）
+### 设备侧 `agentd/`（32 文件 / 12,148 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
 | `search.c` | 2271 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
-| `driver.c` | 1111 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
+| `driver.c` | 1117 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
 | `cmd_analyze.c` | 839 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
 | `main.c` | 884 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
 | `cmd_search.c` | 859 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
@@ -89,7 +89,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（39 文件 / 9,753 行）
+### 内核侧 `ko/`（39 文件 / 9,760 行）
 
 下表只列主要文件，全量文件数与行数以 §2 为准。
 
