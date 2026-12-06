@@ -59,7 +59,16 @@ void h_read(int fd, uint32_t seq, cJSON *p) {
         return;
     }
     cJSON *r = cJSON_CreateObject();
-    cJSON_AddNumberToObject(r, "value", (double)read_bits(buf, type));
+    uint64_t raw = read_bits(buf, type);
+    cJSON_AddNumberToObject(r, "value", (double)raw);
+    /* 整数类型另给精确十六进制：value 走 JSON double，qword ≥ 2^53 会丢低位
+     * （0xFFFFFFFFFFFFFFF0 回成 18446744073709552000）。与 get_results 的 value_hex 对齐，
+     * value 仍保留数字类型，现有调用方不受影响（2026-12-07 审查补）。 */
+    if (type == VT_BYTE || type == VT_WORD || type == VT_DWORD || type == VT_QWORD) {
+        char vhex[24];
+        snprintf(vhex, sizeof(vhex), "0x%llx", (unsigned long long)raw);
+        cJSON_AddStringToObject(r, "value_hex", vhex);
+    }
     cJSON_AddNumberToObject(r, "bytes", (double)got);
     send_ok(fd, GGCMD_READ, seq, r);
     cJSON_Delete(r);
