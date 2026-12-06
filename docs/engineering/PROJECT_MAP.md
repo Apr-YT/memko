@@ -10,13 +10,13 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（29,265 行，不含测试与第三方）
+## 2. 进程边界与代码量（29,374 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
 | PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,323 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 2,748 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,148 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,257 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 254 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,792 |
 
@@ -60,11 +60,11 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `net_guard.h` | 147 | 监听地址白名单（header-only，可单测） |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 12,148 行）
+### 设备侧 `agentd/`（32 文件 / 12,257 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `search.c` | 2271 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
+| `search.c` | 2376 | 精确/区间/AoB/模糊搜索，位图 + 快照 + 两套 undo 栈 + 过滤 + 指针扫描 |
 | `driver.c` | 1117 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
 | `cmd_analyze.c` | 839 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
 | `main.c` | 884 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
@@ -85,7 +85,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `ko_version.c` | 115 | 版本族匹配、KO 文件名版本提取 |
 | `disasm.c` | 87 | Capstone ARM64 封装 + 注释启发式 |
 | `cmd_touch.c` | 65 | 触摸域 handler（驱动已实现，见 TOUCH.md） |
-| 头文件 11 个 | 1,363 | `search.h` 292 / `agentd_internal.h` 242 / `driver.h` 232 / `dump.h` 138 / `watch.h` 145 / 其余 6 个（314） |
+| 头文件 11 个 | 1,367 | `search.h` 296 / `agentd_internal.h` 242 / `driver.h` 232 / `dump.h` 138 / `watch.h` 145 / 其余 6 个（314） |
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
@@ -214,11 +214,11 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
-| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,455 行 |
+| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,511 行 |
 | 结构护栏 | ✅ | 19 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 真机集成 | ✅ | `tests\integration\run_itest.ps1` |
 | 隐蔽性自检 | ✅ | `scripts\check_stealth.sh`（当前 30 项，随 ko 包数量浮动） |
-| 性能基准 | ✅ | `scripts\benchmark.bat` 转调 `tests\bench\bench_mcp.py`（端到端延迟）。搜索/冻结/指针链类指标仍未测 |
+| 性能基准 | ✅ | `scripts\benchmark.bat` 转调 `tests\bench\bench_mcp.py`（端到端延迟）；模糊 refine 用 `tests\bench\bench_fuzzy.py`。冻结/指针链类指标仍未测 |
 | MCP 冒烟 | ✅ | `tests\regression\test_stdio_smoke.py` |
 
 工具数取 `python tests\unit\check_dispatch_consistency.py` 的输出；命令数取
