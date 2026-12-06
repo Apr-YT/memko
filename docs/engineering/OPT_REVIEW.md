@@ -140,4 +140,5 @@ pwsh -NoProfile -File scripts\run_one_test.ps1 test_session          # d3 undo�
 ```
 
 本轮结果：itest ALL PASS（句柄 = 1）；全量单测各二进制全部通过；`check_fast` 代码类护栏全过。
-设备端 `check_stealth.sh` 本轮未跑（见交付说明）。
+设备端 `check_stealth.sh` 本轮未跑：这条 `adb shell su` 命令在无人值守下需要人工点一次授权，
+没有执行。下次在电脑前时跑一遍即可（agentd 本轮改过并已重新部署）。
