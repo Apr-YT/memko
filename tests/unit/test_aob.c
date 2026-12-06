@@ -118,6 +118,28 @@ int main(void) {
     CHECK(n == 1 && r.count == 1 && r.addrs[0] == p3, "短 pattern 跨块命中");
     results_clear(&r);
 
+    /* 最长 pattern（512 字节）：一个跨 256KB 块边界，一个跨扫描单元切点（2MB 处）。
+     * 每个只能命中一次 —— 切点两侧都读了重叠字节，不能因此变成两条。
+     * 512 字节的 pattern 跨块时 carry 有 511 字节，读缓冲必须留够。 */
+    mem_reset();
+    static uint8_t big[GG_AOB_PAT_MAX];
+    for (int i = 0; i < GG_AOB_PAT_MAX; i++) big[i] = (uint8_t)(i * 7 + 3);
+    uint64_t p_big1 = TEST_MEM_BASE + 0x40000 - 300;   /* 跨第一块边界 */
+    uint64_t p_big2 = TEST_MEM_BASE + 0x200000 - 300;  /* 跨第一个单元切点 */
+    memcpy(g_mem + (p_big1 - TEST_MEM_BASE), big, sizeof(big));
+    memcpy(g_mem + (p_big2 - TEST_MEM_BASE), big, sizeof(big));
+    region_add(TEST_MEM_BASE, TEST_MEM_BASE + TEST_MEM_SZ);
+    results_init(&r, 100000);
+    n = search_aob(&drv, 1, &r, big, NULL, sizeof(big), REGION_ANONYMOUS, NULL);
+    CHECK(n == 2 && r.count == 2, "512 字节 pattern 跨块/跨切点共 2 条，无重复");
+    int h1 = 0, h2 = 0;
+    for (size_t i = 0; i < r.count; i++) {
+        if (r.addrs[i] == p_big1) h1++;
+        if (r.addrs[i] == p_big2) h2++;
+    }
+    CHECK(h1 == 1 && h2 == 1, "两条命中地址正确，各出现一次");
+    results_clear(&r);
+
     /* === 通配符：解析 + 匹配 ===
      * 社区签名（frida / UE4 系列的 GNames、GUObjectArray）大量使用半字节通配，
      * 不支持通配等于一个签名都用不了。这里覆盖三种写法。 */

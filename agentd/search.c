@@ -188,7 +188,10 @@ static void *search_worker_main(void *arg) {
     gg_driver_t *d = w->d;
     int sz = vt_size(w->vtype);
     if (sz <= 0) return NULL;
-    uint8_t *chunk = malloc(GG_SEARCH_CHUNK + 256);
+    /* 块尾最多要留 (pattern 长度 - 1) 字节给下一块做跨块匹配，上限是 GG_AOB_PAT_MAX(512)。
+     * 原来固定多给 256：特征超过 257 字节时 carry 把块尾写出缓冲区（堆损坏），
+     * 单测 test_aob 的 512 字节特征用例在原缓冲上直接崩。 */
+    uint8_t *chunk = malloc(GG_SEARCH_CHUNK + GG_AOB_PAT_MAX);
     if (!chunk) return NULL;
     int pmfd = pm_open(w->pid); /* <0 = pagemap 不可用，退回逐页探测 */
     uint64_t found = 0;
