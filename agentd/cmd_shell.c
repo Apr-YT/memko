@@ -14,6 +14,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/wait.h>
@@ -51,6 +52,18 @@ static int shell_execvp(char **argv, char *out, size_t outsz, int *rc) {
         dup2(fds[1], STDOUT_FILENO);
         if (fds[1] != STDOUT_FILENO) close(fds[1]);
         close(fds[0]);
+        /* 【审计 L-2 2026-12-06】子进程原先继承 agentd 全部 fd：监听 socket、
+         * 各客户端 fd、驱动 fd、日志 fd 都会跨 exec 存活到命令结束。白名单命令
+         * 不会滥用它们，但 ps/cat 期间持有 cfd 会让已断开的客户端 fd 延迟回收。
+         * close_range 一次收掉 3 以上全部 fd；内核 < 5.9 或 bionic 未定义
+         * 这个 syscall 时退回逐个 close。 */
+#ifdef __NR_close_range
+        if (syscall(__NR_close_range, 3u, ~0u, 0) != 0) {
+            for (int fd = 3; fd < 1024; fd++) close(fd);
+        }
+#else
+        for (int fd = 3; fd < 1024; fd++) close(fd);
+#endif
         execvp(argv[0], argv);
         _exit(127); /* exec 失败 */
     }

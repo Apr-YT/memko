@@ -759,12 +759,16 @@ int main(int argc, char **argv) {
             return 1;
         }
         g_wire_key_ephemeral = 1;
+        /* 【审计 H-2 2026-12-06】这里原先把 g_wire_key 的值直接打到 stderr，
+         * 与 wire_auth.c 文件头「绝不把密钥值写进日志」冲突。stderr 通常被
+         * deploy.ps1 / init 重定向进日志文件（权限不是 0600），拿到日志就拿到
+         * key，可直接 AUTH 调 SHELL / WRITE / GHOST_TAP。只打印路径。 */
         fprintf(stderr,
                 "[WARN] 未指定 --wire-key/--wire-key-file，"
-                "已使用临时密钥（非本次新生成的会复用 %s）：\n"
-                "    %s\n"
-                "  客户端 AUTH 需携带该值。正式部署请显式配置（deploy.ps1 会自动生成）。\n",
-                gg_ephemeral_key_path(), g_wire_key);
+                "已使用临时密钥（非本次新生成的会复用 %s）。\n"
+                "  AUTH 用的密钥从该文件读取（0600，仅 root 可读）；"
+                "正式部署请显式配置（deploy.ps1 会自动生成）。\n",
+                gg_ephemeral_key_path());
         log_msg("wire auth: EPHEMERAL key in use (no --wire-key given)");
     }
     fprintf(stderr, "wire auth: ENABLED (key %zu chars%s)\n", strlen(g_wire_key),
@@ -780,7 +784,10 @@ int main(int argc, char **argv) {
      * 否则 --shell / --safe / --hwbp 会被这里的 memset 抹掉。 */
     /* 日志里有节点路径/客户端行为等细节，不能是世界可读的 0644：
      * 用 open(0600) 建（不是先建 644 再 chmod），并对历史遗留文件 fchmod 收紧。 */
-    if (logpath) {
+    /* 【审计 M-6 2026-12-06】原条件是 `if (logpath)`，而 logpath 恒等于
+     * logpath_buf 的首地址（永远非 NULL），未指定 --log 时也会去 open("")
+     * —— 靠 ENOENT 才没有副作用。意图是"用户给了路径"。 */
+    if (logpath_buf[0]) {
         int lfd = open(logpath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
         if (lfd >= 0) {
             fchmod(lfd, 0600);

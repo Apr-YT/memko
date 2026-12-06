@@ -147,7 +147,10 @@ static int run_http(session_t &session, mcp_protocol_t &proto, const server_conf
         if (!cfg.http_token.empty()) {
             std::string auth = req.get_header_value("Authorization");
             std::string expect = "Bearer " + cfg.http_token;
-            if (auth != expect) {
+            /* 【审计 M-5 2026-12-06】原先是 `auth != expect`，std::string 在首个
+             * 不同字节处短路返回；http_host 对外可达时是可测的时序面。
+             * 换常量时间比较，与 wire_auth.c 的 ct_equal 同口径。 */
+            if (!ct_equal(auth, expect)) {
                 res.status = 401;
                 res.set_content("{\"error\":\"unauthorized\"}", "application/json");
                 return;

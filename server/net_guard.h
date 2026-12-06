@@ -133,4 +133,15 @@ inline bool origin_policy_ok(const std::string &origin, int local_port, bool tok
     return origin_allowed(origin, local_port);
 }
 
+// 常量时间字符串比较（只比长度与字节异或，不提前返回）。
+// 用于 Bearer token：std::string::operator!= 在首个不同字节处就返回，
+// token 面向网络时可按前缀逐字节计时猜出内容。与 wire_auth.c 的 ct_equal 同款。
+inline bool ct_equal(const std::string &a, const std::string &b) {
+    if (a.size() != b.size()) return false;
+    unsigned char diff = 0;
+    for (size_t i = 0; i < a.size(); ++i)
+        diff |= static_cast<unsigned char>(a[i]) ^ static_cast<unsigned char>(b[i]);
+    return diff == 0;
+}
+
 } // namespace gg
