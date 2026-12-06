@@ -373,9 +373,9 @@ echo === python: ruff format + lint ===
 if errorlevel 1 (
   echo [SKIP] ruff 未安装，Python 格式与 lint 未检查（python -m pip install ruff）
 ) else (
-  "%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit"
+  "%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
   if errorlevel 1 ( echo [FAIL] python format: run ruff format & exit /b 1 )
-  "%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit"
+  "%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
   if errorlevel 1 ( echo [FAIL] python lint: see output above & exit /b 1 )
 )
 

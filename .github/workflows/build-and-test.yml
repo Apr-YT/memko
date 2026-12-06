@@ -197,8 +197,8 @@ jobs:
 
       - name: Python format + lint
         run: |
-          python -m ruff format --check scripts tests/unit
-          python -m ruff check scripts tests/unit
+          python -m ruff format --check scripts tests/unit tests/bench
+          python -m ruff check scripts tests/unit tests/bench
 
       - name: Python script contract / swallowed errors / text encoding
         run: python scripts/check_py_rules.py

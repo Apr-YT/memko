@@ -293,7 +293,9 @@ def run_search_case(c, mb, iters):
         try:
             c.call("tools/call", {"name": "memko_detach", "arguments": {}}, timeout=30)
         except TimeoutError:
-            pass  # 会话已坏时 detach 也会超时，不能让它盖掉真正的失败原因
+            # 会话已坏时 detach 也会超时；真原因已记在返回值里，这里只保证靶子
+            # 一定被 kill，不能让它盖掉真正的失败原因。打一行留痕，不静默。
+            print("[bench] WARN: detach timed out, killing target anyway", file=sys.stderr)
         stop_target(pid)
     return {
         "n": len(lat),

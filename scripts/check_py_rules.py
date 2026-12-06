@@ -24,7 +24,7 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCAN_DIRS = ("scripts", "tests/unit")
+SCAN_DIRS = ("scripts", "tests/unit", "tests/bench")
 
 # 被当作库 import、不独立运行的文件。加进来要写明理由。
 NO_MAIN_OK = {
