@@ -62,6 +62,16 @@ pagemap 只跳确定为 absent 的页，因此不漏。
   这种页 —— 所以每页有一个新鲜标记（`fuzzy_snap_fresh`）：跳过时清、读到时置。标记为旧的页上
   这一轮只刷新快照、不比较、不剔除。去掉这个标记的后果是 undo 之后静默误删候选，
   表现是 `remaining` 变小而不是报错。精确搜索没有这个问题：它每个字节都要比较，没有可跳的页。
+- **会话句柄只有一份，开/关必须在 `rwproc_open_mtx` 内**。`rwproc_handle` 是懒开的，搜索有
+  4–8 个 worker 线程各自 `driver_read`，首次读会并发走到"还没开 → 开一个"。没锁的时候一次
+  10 MB 搜索会连开 3 个句柄，只有最后一个被记住，其余永久占住驱动侧 64 格里的格子
+  （2026-12-06 实测，见 BACKLOG）。读/写路径统一走 `rwproc_get_handle()`，不要直接读字段。
+- **会话结束必须走 `session_drop`**。`h_attach` / `h_detach` 里各写一套清理的写法会把驱动侧
+  进程句柄漏掉（只有下一次换 pid 或进程退出才还，而那时目标多半已经死了）。`session_drop`
+  里有一行 `rwproc_close_process`，新增"丢会话"的路径时别绕过它。
+- **自检用临时句柄**（`rwproc_open_temp` / `rwproc_close_temp`）。`memko_kernel_status` 走无锁
+  快速通道、搜索期间也会被调用，用会话句柄开自检会把搜索正在用的那个关掉再开一个，
+  中间的读请求随机失败、`hits` 悄悄变少。
 - **`memko_get_results` 会终结模糊状态**（物化成地址数组）。要在模糊流程里用精确搜索取地址，
   必须放在 `unknown_init` 之前。
 - **worker 读缓冲的块尾预留按特征上限算**（`GG_SEARCH_CHUNK + GG_AOB_PAT_MAX`）。块尾最多要留
