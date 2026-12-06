@@ -14,6 +14,8 @@ extern "C" {
 
 #define GG_FREEZE_MAX 256
 #define GG_FREEZE_INTERVAL_MS 100
+/* 轮间等待不轮询：线程在 cond 上做 100ms 定时等待，freeze_stop 广播把它立刻唤醒。
+ * （原来 usleep 整睡 100ms，stop 的 join 要等它睡醒：detach / 换目标多等一个间隔。） */
 /* 一次合并写最多携带的字节数。上限取自「全部 256 条都是 8 字节且全部相邻」
  * 这一极端情形，所以缓冲永远够用，不需要动态分配。 */
 #define GG_FREEZE_RUN_MAX (GG_FREEZE_MAX * 8u)
@@ -41,6 +43,7 @@ typedef struct memko_freeze {
     int thread_started; /* 线程确实创建成功才允许 join —— 否则会 join 一个未初始化的 pthread_t */
     void *mtx;          /* pthread_mutex_t* */
     void *thread;       /* pthread_t* */
+    void *cond;         /* pthread_cond_t*（CLOCK_MONOTONIC）：轮间定时等待，stop 时广播唤醒 */
 } gg_freeze_t;
 
 int freeze_init(gg_freeze_t *f, gg_driver_t *drv);

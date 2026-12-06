@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 int freeze_init(gg_freeze_t *f, gg_driver_t *drv) {
@@ -20,18 +21,27 @@ int freeze_init(gg_freeze_t *f, gg_driver_t *drv) {
     f->pid = -1;
     f->mtx = malloc(sizeof(pthread_mutex_t));
     f->thread = malloc(sizeof(pthread_t));
-    if (!f->mtx || !f->thread) {
+    f->cond = malloc(sizeof(pthread_cond_t));
+    if (!f->mtx || !f->thread || !f->cond) {
         /* 只成一半时必须回滚另一半：原实现直接 return -1，成功的那块没人释放；
          * 更要紧的是 f->mtx 可能为 NULL，而 freeze_add/freeze_count 等不做判空
          * （只有 freeze_start/freeze_stop 判），一旦被调用就是 lock(NULL) 崩溃。
          * 调用方（main）在这个返回码上直接拒启动，不会走到那些函数。 */
         free(f->mtx);
         free(f->thread);
+        free(f->cond);
         f->mtx = NULL;
         f->thread = NULL;
+        f->cond = NULL;
         return -1;
     }
     pthread_mutex_init((pthread_mutex_t *)f->mtx, NULL);
+    /* 条件变量用 CLOCK_MONOTONIC：定时等待不受系统对时 / 时钟跳变影响 */
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init((pthread_cond_t *)f->cond, &ca);
+    pthread_condattr_destroy(&ca);
     return 0;
 }
 
@@ -143,7 +153,24 @@ static void *freeze_loop(void *arg) {
             freeze_apply_write_result(f->entries, f->count, run_of, ri, w, werr ? werr : EIO);
         }
         pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
-        usleep(GG_FREEZE_INTERVAL_MS * 1000);
+        /* 轮间等待：在条件变量上定时等一个间隔，freeze_stop 会广播把它立刻唤醒。
+         * 原来一觉睡满 100ms，freeze_stop 的 pthread_join 要等这一觉睡醒才返回 ——
+         * detach 与换目标（attach 先 session_drop → freeze_stop）平白多等一个间隔
+         * （2026-12-07 全工具普查：detach p50 100.2ms）。绝对期限 + 循环重等：
+         * 虚假唤醒不会提前进入下一轮。 */
+        struct timespec until;
+        clock_gettime(CLOCK_MONOTONIC, &until);
+        until.tv_nsec += (long)GG_FREEZE_INTERVAL_MS * 1000000L;
+        if (until.tv_nsec >= 1000000000L) {
+            until.tv_sec += 1;
+            until.tv_nsec -= 1000000000L;
+        }
+        pthread_mutex_lock((pthread_mutex_t *)f->mtx);
+        int rc = 0;
+        while (rc != ETIMEDOUT && atomic_load(&f->running))
+            rc = pthread_cond_timedwait((pthread_cond_t *)f->cond, (pthread_mutex_t *)f->mtx,
+                                        &until);
+        pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
     }
     return NULL;
 }
@@ -177,6 +204,9 @@ void freeze_stop(gg_freeze_t *f) {
     pthread_mutex_lock((pthread_mutex_t *)f->mtx);
     atomic_store(&f->running, 0);
     started = f->thread_started;
+    /* 线程此刻多半在条件变量上等下一轮：置位后必须广播，否则它要等到本轮
+     * 100ms 期限才醒来检查 running。 */
+    if (f->cond) pthread_cond_broadcast((pthread_cond_t *)f->cond);
     pthread_mutex_unlock((pthread_mutex_t *)f->mtx);
     /* 只在确实创建过线程时 join。原实现无条件 join 一块 malloc 出来但从未
      * 初始化过的 pthread_t —— attach 流程在首次启动前就会调到这里。 */
