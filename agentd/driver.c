@@ -899,9 +899,10 @@ int driver_self_test(gg_driver_t *d) {
      * 搜索、冻结全废掉。
      *
      * 现在的口径：
-     *   读到期望值     → 通道 OK
-     *   读成功但值不对 → 按可用处理，留 WARN（真问题，别静默）
-     *   读失败/打不开  → 判不可用（那才是真不通）
+     *   读到期望值         → 通道 OK
+     *   读成功但值不对     → 按可用处理，留 WARN（真问题，别静默）
+     *   读失败但句柄能打开 → 按可用处理，留 WARN（读自身有已知缺陷）
+     *   open_process 失败  → 判不可用（那才是真不通）
      * 依据：节点能打开 + INIT_DEVICE_INFO 成功，attach 阶段已跑过 INIT。 */
     if (d->rwproc_mem_fd >= 0) {
         volatile uint32_t s_stack_magic = 0x5a5a1234u;
@@ -930,6 +931,14 @@ int driver_self_test(gg_driver_t *d) {
             }
             log_msg("self-test: both reads FAILED (handle=0x%llx data r=%zd, stack r=%zd)",
                     (unsigned long long)h, r1, r2);
+            /* 句柄已开、INIT 已过，失败只说明「目标 == 当前进程」这条
+             * 读路径不可靠，不说明 ioctl 通路不通 —— 同一时刻跨进程读
+             * 正常。判死它会让 state 变 UNAVAILABLE、启动日志与部署断言
+             * 一起判失败；2026-12-06 实测因此走到「模块停隐藏态、rmmod
+             * 找不到、只能 reboot」。判死只留给 open_process 失败。 */
+            d->state = ST_DRIVER;
+            d->ko_loaded = 1;
+            return 1;
         } else {
             log_msg("self-test: open_process(self=%d) failed: %s", (int)self, d->last_error);
         }

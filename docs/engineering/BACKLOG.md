@@ -147,11 +147,11 @@ hash 相同 → rc=0 放行。这条是被自己误拦一次之后补上的。
 
 另外记一条被证伪的方案：`-D` 传字符串走过弯路——内核 make 的 `KCFLAGS` 会把引号吃掉，`-DMEMKO_SRC_REV=a+b` 展开成非法 token。要用可以，得像 `clang -DMEMKO_SRC_REV="\"abc\""` 那样内联转义，或者生成头文件 + `-I`。
 
-## P0 · `driver_self_test` 把"读自身失败"当成"通道不通"
+## P0 · `driver_self_test` 把"读自身失败"当成"通道不通" ✅（2026-12-06 已改判定）
 
 这一条是上面那次实验的副产品，比新鲜度链严重。
 
-`agentd/driver.c:932` 之后：
+`agentd/driver.c` 的 `driver_self_test`（改前行号约 931）：
 
 ```c
 log_msg("self-test: both reads FAILED ...");
@@ -180,9 +180,20 @@ self-test FAILED → state=UNAVAILABLE → memko_module_unhide 下发不了
   → 只能 reboot
 ```
 
-逃生舱依赖被救对象。建议的改法：`both reads FAILED` 时按 `WARN self-read failed` 处理，
-把判死只留给 `rwproc_open_process` 失败和 attach 阶段；或者加一条"读自身失败但能读
-另一个存活进程"的旁证，用旁证决定 state。
+逃生舱依赖被救对象。
+
+**已改（2026-12-06）**：`both reads FAILED` 时按 WARN 处理，置 `state=ST_DRIVER`、
+`ko_loaded=1` 并返回 1；判死只留给 `rwproc_open_process` 失败。函数头注释的口径同步
+改成四档（读到值 / 值不对 / 读失败但句柄在 / 句柄打不开）。
+
+**为什么敢放过**：句柄已开、`INIT_DEVICE_INFO` 已过，说明 ioctl 通路在；失败只落在
+「目标 == 当前进程」这条读路径上，同一时刻跨进程读正常。这跟同函数里「读成功但值不对」
+按可用处理是同一个判断，之前只是漏了"读失败"这一支。
+
+**还没验证的**：`h_module_unhide` → `rwproc_module_unhide` 只检查 fd、不检查 `state`，
+dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发不了"这句在代码里
+找不到直接证据，实测那次死锁的具体环节没复现。改判定消除了触发条件，但真机部署后仍要
+确认 unhide 能下发、rmmod 能按名找到，才能说这条闭环。
 
 **未解**：那个 `.rodata` 字符串为什么会让读自身失败，没有查清。可能是段布局影响了
 某个偏移自适应扫描，也可能只是该 self-test 本身的脆弱性。查清之前别往 KO 里加符号。
