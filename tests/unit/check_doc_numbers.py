@@ -332,6 +332,10 @@ def main():
             if f in ko_size:
                 check("ko_size", f"PROJECT_MAP:{i}", f, want, ko_size[f])
             else:
+                # 断言在文档里定位到了，只是本机没有构建产物可比。自检统计的是
+                # 「文档断言还能否被正则找到」，不是「实际核对了几个数」；否则
+                # CI 干净 checkout 没有 build/ko_built，会把 0 处误判成正则失效。
+                hits["ko_size"] += 1
                 info.append(f"PROJECT_MAP:{i} {f} 无构建产物，跳过大小核对")
 
     # 11) 布局断言项数（scripts/ko_layout_assert.h 里宏调用的次数，减掉 #define 自身）

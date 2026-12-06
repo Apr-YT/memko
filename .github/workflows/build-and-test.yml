@@ -151,11 +151,13 @@ jobs:
           /tmp/t_wire_io
 
           echo "== test_results_page =="
-          gcc $SAN $C_INC tests/unit/test_results_page.c agentd/search.c -o /tmp/t_page
+          # search.c 用 cJSON 解析结果页，必须把实现一起链进来；此前只编译
+          # search.c，sanitizers job 一直报 undefined reference to cJSON_*。
+          gcc $SAN $C_INC tests/unit/test_results_page.c agentd/search.c third_party/cJSON.c -o /tmp/t_page
           /tmp/t_page
 
           echo "== test_search =="
-          gcc $SAN $C_INC tests/unit/test_search.c agentd/search.c -o /tmp/t_search
+          gcc $SAN $C_INC tests/unit/test_search.c agentd/search.c third_party/cJSON.c -o /tmp/t_search
           /tmp/t_search
 
   # Job 5: 规则护栏的快速反馈通道（Linux，不需要 MinGW / cppcheck / NDK）。
