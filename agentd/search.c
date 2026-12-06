@@ -1954,17 +1954,29 @@ size_t results_materialize(gg_results_t *r) {
 char *results_serialize(const gg_results_t *r, int vtype) {
     if (!r || r->count == 0 || !r->addrs) return NULL;
     if (r->fuzzy_active) return NULL; /* 调用方须先物化 */
-    size_t cap = 64 + r->count * 24;  /* "0x%llx",  足够 */
+    /* 每条的地址与值各占最多 "0x" + 16 位十六进制 + 引号 + 逗号 = 21 字符，两条数组
+     * 共 48。原来按每条 24 算，只够一条数组：2,559 条就把缓冲写满，循环在 cap-24 处
+     * 提前停住，落盘的是半截 JSON —— save 报成功、load 报 corrupt saved set
+     * （2026-12-07 全工具普查抓到）。放不下就返回 NULL，不再静默截断。 */
+    size_t cap = 64 + r->count * 48;
     char *s = malloc(cap);
     if (!s) return NULL;
     int off = snprintf(s, cap, "{\"vtype\":%d,\"count\":%zu,\"addrs\":[", vtype, r->count);
-    for (size_t i = 0; i < r->count && off > 0 && (size_t)off < cap - 24; i++) {
+    for (size_t i = 0; i < r->count; i++) {
+        if (off < 0 || (size_t)off + 48 >= cap) {
+            free(s);
+            return NULL;
+        }
         off += snprintf(s + off, cap - (size_t)off, "%s\"0x%llx\"", i ? "," : "",
                         (unsigned long long)r->addrs[i]);
     }
     off += snprintf(s + off, cap - (size_t)off, "],\"vals\":[");
-    for (size_t i = 0; i < r->count && off > 0 && (size_t)off < cap - 24; i++) {
+    for (size_t i = 0; i < r->count; i++) {
         uint64_t v = r->exact_vals ? r->exact_vals[i] : 0;
+        if (off < 0 || (size_t)off + 48 >= cap) {
+            free(s);
+            return NULL;
+        }
         off += snprintf(s + off, cap - (size_t)off, "%s\"0x%llx\"", i ? "," : "",
                         (unsigned long long)v);
     }

@@ -583,6 +583,32 @@ int main(void) {
         results_clear(&r2);
         results_clear(&r);
 
+        /* 14b) 大结果集 round-trip：缓冲按每条 24 字节算时 2,559 条就被截成半截 JSON
+         * （save 报成功、load 报 corrupt saved set）。3,000 条 12 位十六进制地址必须完整。 */
+        {
+            enum { N_BIG = 3000 };
+            results_init(&r, N_BIG);
+            r.cap = N_BIG;
+            r.addrs = malloc(N_BIG * sizeof(uint64_t));
+            r.exact_vals = malloc(N_BIG * sizeof(uint64_t));
+            check(r.addrs && r.exact_vals, "14b) 构造 3000 条结果集");
+            for (int i = 0; i < N_BIG; i++) {
+                r.addrs[i] = 0x72c7c00000ull + (uint64_t)i * 4096;
+                r.exact_vals[i] = 0x123456789abcull + (uint64_t)i;
+            }
+            r.count = N_BIG;
+            char *jb = results_serialize(&r, VT_QWORD);
+            check(jb != NULL, "14b) 3000 条 serialize 不返回 NULL");
+            gg_results_t rb; memset(&rb, 0, sizeof(rb));
+            int64_t nb = jb ? results_deserialize(&rb, jb) : -1;
+            check(nb == N_BIG, "14b) 3000 条完整恢复");
+            check(nb == N_BIG && rb.addrs[N_BIG - 1] == r.addrs[N_BIG - 1] &&
+                      rb.exact_vals[N_BIG - 1] == r.exact_vals[N_BIG - 1],
+                  "14b) 末条地址与值一致");
+            free(jb);
+            results_clear(&rb);
+            results_clear(&r);
+        }
         /* 坏输入必须拒绝（不许半边加载） */
         gg_results_t r3; memset(&r3, 0, sizeof(r3));
         check(results_deserialize(&r3, "{}") == -1, "14) 缺字段拒绝");
