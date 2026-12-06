@@ -175,7 +175,32 @@ int main(void) {
               "通配匹配: 命中真实值、跳过只差通配位的干扰");
         results_clear(&r);
 
-        /* 旧接口必须拒绝带通配的串（保持语义） */
+        /* 5b) 锚点不在 0 号字节：首字节整字节通配（??），锚点落到后面第一个确定字节。
+         * p4+1 起是 7f 40 b9 32 04（?2 位低半字节=2，命中）；p5+1 起是 7f 40 b9 33 04
+         * （低半字节=3，不命中）。 */
+        {
+            uint8_t ap[16], am[16];
+            int an = parse_hex_pattern_masked("?? 40 b9 ?2 04", ap, am, sizeof(ap));
+            CHECK(an == 5, "锚点用例: 解析 5 字节");
+            results_init(&r, 100000);
+            n = search_aob(&drv, 1, &r, ap, am, 5, REGION_ANONYMOUS, NULL);
+            CHECK(n == 1 && r.count == 1 && r.addrs[0] == p4 + 1,
+                  "锚点用例: 首字节通配时锚点后移，命中 1 条且地址正确");
+            results_clear(&r);
+        }
+
+        /* 5c) 没有任何整字节确定（全是半字节通配）：无锚点，退回逐位置比较。
+         * p4+4 起是 32 04 50 39 → ?2 ?4 ?0 ?9 命中；p5+4 起是 33 … 不命中。 */
+        {
+            uint8_t bp[8], bm[8];
+            int bn = parse_hex_pattern_masked("?2 ?4 ?0 ?9", bp, bm, sizeof(bp));
+            CHECK(bn == 4, "无锚点用例: 解析 4 字节");
+            results_init(&r, 100000);
+            n = search_aob(&drv, 1, &r, bp, bm, 4, REGION_ANONYMOUS, NULL);
+            CHECK(n == 1 && r.count == 1 && r.addrs[0] == p4 + 4,
+                  "无锚点用例: 全半字节通配仍正确命中");
+            results_clear(&r);
+        }
         CHECK(parse_hex_pattern("e1 ??", wp, sizeof(wp)) < 0,
               "旧接口 parse_hex_pattern 拒绝通配串");
     }

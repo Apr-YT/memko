@@ -55,9 +55,10 @@ typedef struct {
     uint8_t pat_mask[GG_AOB_PAT_MAX]; /* aob: 逐位掩码，1=比较该 bit；全 0xFF 表示无通配 */
     int pat_has_wild;                 /* aob: 1=含通配，走逐字节比较 */
     size_t pat_len;                   /* aob 用 */
-    uint64_t ilo, ihi;                /* range 整数边界 */
-    double dlo, dhi;                  /* range 浮点边界 */
-    int aligned;                      /* range: 1=只扫自然对齐位置（默认），0=逐字节 */
+    size_t pat_anchor; /* aob: 第一个整字节确定的位置（memchr 锚点）；SIZE_MAX=没有 */
+    uint64_t ilo, ihi; /* range 整数边界 */
+    double dlo, dhi;   /* range 浮点边界 */
+    int aligned;       /* range: 1=只扫自然对齐位置（默认），0=逐字节 */
     uint64_t *hits;
     size_t hits_n, hit_cap;
     uint64_t pagemap_skipped_bytes; /* pagemap 判 absent 而跳过的字节，汇总进 gg_results_t */
@@ -306,35 +307,40 @@ static void *search_worker_main(void *arg) {
                 if (keep) memmove(chunk, chunk + total - keep, keep);
                 carry = keep;
             } else {
-                /* AoB: carry 缓冲跨块匹配。无通配走 memcmp（快）；有通配逐字节
-                 * 比 —— 社区签名大量用半字节通配（"?8 ?? 08 01"），不支持等于都用不了。 */
                 size_t total = carry + rd;
-                if (!w->pat_has_wild) {
-                    for (size_t i = 0; i + w->pat_len <= total; i++) {
-                        if (memcmp(chunk + i, w->pat, w->pat_len) == 0) {
-                            if (w_push(w, addr + i - carry) < 0) {
-                                free(chunk);
-                                if (pmfd >= 0) close(pmfd);
-                                return NULL;
+                /* AoB: carry 缓冲跨块匹配。以第一个"整字节确定"的字节为锚点，用 memchr
+                 * （libc 的 NEON 实现）跳过绝大多数位置，锚点命中才做比较。
+                 * 原来每个字节位置调一次 memcmp：10MB 靶子 45ms，九成以上是调用开销
+                 * （2026-12-07 全工具普查）。社区签名常用半字节通配（"?8 ?? 08 01"），
+                 * 通配字节不当锚点；全是半字节通配的 pattern 退回逐位置比较。 */
+                size_t last = total >= w->pat_len ? total - w->pat_len + 1 : 0;
+                for (size_t i = 0; i < last; i++) {
+                    if (w->pat_anchor != SIZE_MAX) {
+                        const uint8_t *q =
+                            memchr(chunk + i + w->pat_anchor, w->pat[w->pat_anchor], last - i);
+                        if (!q) break;
+                        i = (size_t)(q - chunk) - w->pat_anchor;
+                    }
+                    int hit;
+                    if (!w->pat_has_wild) {
+                        hit = memcmp(chunk + i, w->pat, w->pat_len) == 0;
+                    } else {
+                        hit = 1;
+                        for (size_t j = 0; j < w->pat_len; j++) {
+                            uint8_t m = w->pat_mask[j];
+                            if (m && (chunk[i + j] & m) != w->pat[j]) {
+                                hit = 0;
+                                break;
                             }
-                            found++;
                         }
                     }
-                } else {
-                    for (size_t i = 0; i + w->pat_len <= total; i++) {
-                        size_t j = 0;
-                        for (; j < w->pat_len; j++) {
-                            uint8_t m = w->pat_mask[j];
-                            if (m && (chunk[i + j] & m) != w->pat[j]) break;
+                    if (hit) {
+                        if (w_push(w, addr + i - carry) < 0) {
+                            free(chunk);
+                            if (pmfd >= 0) close(pmfd);
+                            return NULL;
                         }
-                        if (j == w->pat_len) {
-                            if (w_push(w, addr + i - carry) < 0) {
-                                free(chunk);
-                                if (pmfd >= 0) close(pmfd);
-                                return NULL;
-                            }
-                            found++;
-                        }
+                        found++;
                     }
                 }
                 size_t keep = total >= w->pat_len - 1 ? w->pat_len - 1 : total;
@@ -982,6 +988,14 @@ int64_t search_aob(gg_driver_t *d, pid_t pid, gg_results_t *r, const uint8_t *pa
                 memset(ws[i].pat_mask, 0xFF, plen);
             ws[i].pat_has_wild = has_wild;
             ws[i].pat_len = plen;
+            /* 锚点 = 第一个整字节确定的位置；半字节通配（mask=0x0F/0xF0）不能当锚点 */
+            ws[i].pat_anchor = SIZE_MAX;
+            for (size_t j = 0; j < plen; j++) {
+                if (ws[i].pat_mask[j] == 0xFF) {
+                    ws[i].pat_anchor = j;
+                    break;
+                }
+            }
             ws[i].hit_cap = keep_cap;
         }
         search_split_regions(ws, nt, nreg);
