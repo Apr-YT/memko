@@ -22,10 +22,12 @@
 #include "../../agentd/ko_version.h"
 
 #include <fcntl.h>
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <uchar.h>
@@ -102,6 +104,47 @@ static void cleanup(void) {
         waitpid(g_child, NULL, 0);
         g_child = -1;
     }
+}
+
+/* 用例 17 专用：绕过 agentd 的单句柄缓存，直接向内存模块发一条无 payload 的
+ * 命令，拿驱动的原始结果（<0 时为 -errno）。agentd 的 rwproc_call_ex 是
+ * static，而且 rwproc_close_process 不回传驱动返回值，重复 close / 表满
+ * 这两条只能自己发。用自己的缓冲，不碰 driver.c 的共享区。 */
+static long raw_call(gg_driver_t *d, char cmd, uint64_t p1, void *out, size_t out_cap) {
+    uint8_t buf[sizeof(rwproc_request_t) + 8];
+    rwproc_request_t *req = (rwproc_request_t *)buf;
+    memset(buf, 0, sizeof(buf));
+    req->cmd = cmd;
+    req->param1 = p1;
+    ssize_t r;
+    if (d->rwproc_anon_fd >= 0)
+        r = ioctl(d->rwproc_anon_fd, (unsigned long)sizeof(buf), buf);
+    else
+        r = read(d->rwproc_mem_fd, buf, sizeof(buf));
+    if (r < 0) return -errno;
+    if (out) memcpy(out, buf + sizeof(rwproc_request_t), out_cap);
+    return (long)r;
+}
+
+/* raw_call 的带长度版本：自报 buf_size、读回 resp_cap 字节。count 是告诉驱动的
+ * 缓冲区总长，可以故意报小，用来打长度校验（审计 M-2 / M-3 / L-3）。 */
+static long raw_call_n(gg_driver_t *d, char cmd, uint64_t p1, uint64_t buf_size, void *out,
+                       size_t resp_cap, size_t count) {
+    uint8_t buf[128];
+    rwproc_request_t *req = (rwproc_request_t *)buf;
+    if (count > sizeof(buf) || resp_cap > sizeof(buf) - sizeof(rwproc_request_t)) return -E2BIG;
+    memset(buf, 0, sizeof(buf));
+    req->cmd = cmd;
+    req->param1 = p1;
+    req->buf_size = buf_size;
+    ssize_t r;
+    if (d->rwproc_anon_fd >= 0)
+        r = ioctl(d->rwproc_anon_fd, (unsigned long)count, buf);
+    else
+        r = read(d->rwproc_mem_fd, buf, count);
+    if (r < 0) return -errno;
+    if (out) memcpy(out, buf + sizeof(rwproc_request_t), resp_cap);
+    return (long)r;
 }
 
 int main(void) {
@@ -754,6 +797,97 @@ int main(void) {
             kill(g_child, SIGCONT);
         }
         results_clear(&brs);
+    }
+
+    /* 17) 句柄表（审计 H-3）：驱动交给用户态的是 1..64 的槽位号，不再是内核指针。
+     *    第一条在旧 KO 上就会失败（那里 handle 是内核地址）。 */
+    printf("-- 17) handle table --\n");
+    {
+        uint64_t h = 0;
+        int ok_open = (rwproc_open_process(&drv, g_child, &h) == 0);
+        printf("  handle = %llu\n", (unsigned long long)h);
+        CHECK(ok_open && h >= 1 && h <= 64, "handle is a table id in [1,64]");
+
+        /* a) 100 次 open/close：槽位必须回收，否则第 65 轮就 -EMFILE */
+        int cyc_ok = 1;
+        uint64_t first = h;
+        for (int i = 0; i < 100 && cyc_ok; i++) {
+            uint64_t h2 = 0;
+            if (rwproc_close_process(&drv, h) != 0) { cyc_ok = 0; break; }
+            if (rwproc_open_process(&drv, g_child, &h2) != 0) { cyc_ok = 0; break; }
+            if (h2 != first) cyc_ok = 0;
+            h = h2;
+        }
+        CHECK(cyc_ok, "100x open/close reuses the same slot");
+
+        /* b) 已关闭的句柄再关 / 再读：驱动回 -EINVAL，不能崩 */
+        rwproc_close_process(&drv, h);
+        long rc2 = raw_call(&drv, MC_CLOSE_PROCESS, h, NULL, 0);
+        printf("  double close -> %ld\n", rc2);
+        CHECK(rc2 == -EINVAL, "closing a stale handle returns -EINVAL");
+        long rcr = raw_call(&drv, MC_READ_PROCESS_MEMORY, h, NULL, 0);
+        CHECK(rcr == -EINVAL, "reading with a stale handle returns -EINVAL");
+
+        /* c) 表满：此刻 agentd 不持句柄（上面已关），表应为空。直接 OPEN 到失败，
+         *    期望恰好 64 次成功、第 65 次 -EMFILE。别的进程若也持有句柄，
+         *    成功数会小于 64 —— 那同样是该知道的事。 */
+        uint64_t ids[96];
+        int n_ok = 0;
+        long last = 0;
+        for (int i = 0; i < 96; i++) {
+            uint64_t id = 0;
+            long r = raw_call(&drv, MC_OPEN_PROCESS, (uint64_t)g_child, &id, sizeof(id));
+            if (r < 0) { last = r; break; }
+            ids[n_ok++] = id;
+        }
+        printf("  open until full: ok=%d last=%ld\n", n_ok, last);
+        CHECK(n_ok == 64 && last == -EMFILE, "table holds 64 handles, then -EMFILE");
+        for (int i = 0; i < n_ok; i++) raw_call(&drv, MC_CLOSE_PROCESS, ids[i], NULL, 0);
+
+        /* d) 全部关掉后表必须能复用 */
+        uint64_t again = 0;
+        long rr = raw_call(&drv, MC_OPEN_PROCESS, (uint64_t)g_child, &again, sizeof(again));
+        CHECK(rr == 0 && again >= 1 && again <= 64, "table reusable after closing all handles");
+        raw_call(&drv, MC_CLOSE_PROCESS, again, NULL, 0);
+
+        /* 恢复 agentd 的句柄状态，收尾的 driver_close 照常关闭 */
+        rwproc_open_process(&drv, g_child, &h);
+
+        /* 18) 畸形长度（审计 M-2 / M-3 / L-3）：驱动对自报的缓冲区长度必须回错误
+         *    或按实际写入条数结算，不能回绕成空结果、不能越过缓冲区写。 */
+        printf("-- 18) malformed lengths --\n");
+        uint64_t live = h;
+        {
+            uint8_t out[64];
+
+            /* a) M-2：MAPS_LIST 的 buf_size=0。旧实现在这里做 buf_size-1 回绕，
+             *    返回 0 条却没有任何错误。 */
+            long ra = raw_call_n(&drv, MC_MAPS_LIST, live, 0, NULL, 0, sizeof(rwproc_request_t));
+            printf("  maps_list buf_size=0 -> %ld\n", ra);
+            CHECK(ra == -EINVAL, "maps_list with buf_size=0 returns -EINVAL");
+
+            /* b) M-3：PID_LIST 的 buf_size=6（不是 4 的倍数）。期望恰好写入 1 条、
+             *    返回 1。旧实现返回的是遍历到的进程总数，且会越过 6 字节写满 8 字节。 */
+            memset(out, 0, sizeof(out));
+            long rb = raw_call_n(&drv, MC_PID_LIST, 0, 6, out, 6, sizeof(rwproc_request_t) + 6);
+            int first_pid = 0;
+            memcpy(&first_pid, out, sizeof(first_pid));
+            printf("  pid_list buf_size=6 -> %ld, first pid=%d\n", rb, first_pid);
+            CHECK(rb == 1 && first_pid > 0, "pid_list writes exactly one entry into 6 bytes");
+
+            /* c) L-3：匿名通道 ioctl 自报 cmd=头长、却带 buf_size=8。旧实现照样放行，
+             *    现在必须与 /proc 通道一样回 -EINVAL。只在匿名 fd 可用时测。 */
+            if (drv.rwproc_anon_fd >= 0) {
+                long rc_short = raw_call_n(&drv, MC_PID_LIST, 0, 8, NULL, 0, sizeof(rwproc_request_t));
+                long rc_full = raw_call_n(&drv, MC_PID_LIST, 0, 8, out, 8,
+                                          sizeof(rwproc_request_t) + 8);
+                printf("  anon ioctl cmd=33 buf_size=8 -> %ld; cmd=41 -> %ld\n", rc_short, rc_full);
+                CHECK(rc_short == -EINVAL, "anon ioctl rejects buf_size beyond the declared length");
+                CHECK(rc_full > 0, "anon ioctl accepts a consistent length (control)");
+            } else {
+                printf("  anon fd unavailable, L-3 skipped\n");
+            }
+        }
     }
 
     results_clear(&res);

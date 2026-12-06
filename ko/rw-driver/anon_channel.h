@@ -191,6 +191,13 @@ static long anon_channel_ioctl(struct file *filp, unsigned int cmd,
 	if (x_copy_from_user(&req, ubuf, sizeof(req)))
 		return -EFAULT;
 
+	/* 【审计 L-3 2026-12-06】与 /proc 通道对称：rwProcMem_read 会校验
+	 * size >= 头 + buf_size，这里原先只比了头。cmd 是用户自报的缓冲区长度，
+	 * 这条校验只能保证两条通道的接受条件一致；真正的越界仍由 copy_to_user
+	 * 的 access_ok 兜住（返回 EFAULT，不会崩内核）。 */
+	if (req.buf_size > (uint64_t)cmd - (uint64_t)sizeof(req))
+		return -EINVAL;
+
 	if (!g_anon_dispatcher)
 		return -ENOSYS;
 

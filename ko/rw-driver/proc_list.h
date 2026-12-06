@@ -36,21 +36,26 @@ static ssize_t get_proc_pid_list(bool is_kernel_buf,
         if (next == &init_task)
             break;
         
-        count++;
-
         // copy pid
         {
             pid_t pid_v = *(pid_t *)((char *)next + g_task_pid_offset);
             int pid_n = pid_v;
             printk_debug(KERN_INFO "iter_task: pid = %d\n", pid_n);
-            if (buf_pos < buf_size) {
-                if (is_kernel_buf) {
-                    memcpy((void*)((size_t)buf + (size_t)buf_pos), &pid_n, sizeof(pid_n));
-                } else {
-                    x_copy_to_user((void*)((size_t)buf + (size_t)buf_pos), &pid_n, sizeof(pid_n));
-                }
-                buf_pos += sizeof(pid_n);
+            /* 【审计 M-3 2026-12-06】两条都补上：
+             * 1) 原条件 `buf_pos < buf_size` 在 buf_size 不是 4 的倍数时
+             *    会越过用户缓冲最多 3 字节，改为整条放得下才写。
+             * 2) x_copy_to_user 的返回被忽略 —— 目标页不可写时会静默
+             *    "成功"。现在失败即停止，返回值按已写条数结算。 */
+            if (buf_pos + sizeof(pid_n) > buf_size)
+                break;
+            if (is_kernel_buf) {
+                memcpy((void*)((size_t)buf + (size_t)buf_pos), &pid_n, sizeof(pid_n));
+            } else if (x_copy_to_user((void*)((size_t)buf + (size_t)buf_pos), &pid_n,
+                                      sizeof(pid_n)) != 0) {
+                break;
             }
+            buf_pos += sizeof(pid_n);
+            count++;
         }
         p = next;
     }

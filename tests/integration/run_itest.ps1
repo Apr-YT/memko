@@ -42,8 +42,10 @@ $memKey = ""; $bpKey = ""
 # （设备上 0600，由 deploy.ps1 生成）。优先从设备读，读不到再退回旧的脚本解析。
 $confTxt = (& $Adb shell "su -c 'cat /data/adb/memko/agentd.conf 2>/dev/null'" 2>$null)
 foreach ($line in $confTxt) {
-    if ($line -match 'RWPROC_MEM_KEY=(\S+)') { $memKey = $Matches[1] }
-    if ($line -match 'RWPROC_BP_KEY=(\S+)')  { $bpKey  = $Matches[1] }
+    # agentd.conf 自 2026-11-27 起写的是 NK_MEM / NK_BRK（与 insmod 的 nk= 参数同名）；
+    # RWPROC_*_KEY 是 start_agentd.sh 时代的旧名，两个都认，免得又靠扫描 /proc 兜底。
+    if ($line -match '^(?:RWPROC_MEM_KEY|NK_MEM)=(\S+)') { $memKey = $Matches[1] }
+    if ($line -match '^(?:RWPROC_BP_KEY|NK_BRK)=(\S+)')  { $bpKey  = $Matches[1] }
 }
 $sas = Join-Path $Root "scripts\start_agentd.sh"
 if (-not $memKey -and (Test-Path $sas)) {

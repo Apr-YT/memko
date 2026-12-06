@@ -41,30 +41,52 @@ struct map_entry {
 
 static inline size_t get_proc_map_count(struct pid* proc_pid_struct) {
 	ssize_t accurate_offset;
-	struct task_struct *task = pid_task(proc_pid_struct, PIDTYPE_PID);
-	struct mm_struct *mm = get_task_mm(task);
+	struct task_struct *task;
+	struct mm_struct *mm;
 	size_t count = 0;
+
+	/* 【审计 H-1 2026-12-06】句柄与 task/mm 都要判空。
+	 * 原实现直接 get_task_mm(task)：task 为 NULL（pid 已回收）时空指针解引用；
+	 * mm 为 NULL（内核线程或进程已退出）时 down_read/mput 同样会炸。 */
+	if (!proc_pid_struct) {
+		return 0;
+	}
+	task = pid_task(proc_pid_struct, PIDTYPE_PID);
+	if (!task) {
+		return 0;
+	}
+	mm = get_task_mm(task);
+	if (!mm) {
+		return 0;
+	}
+
 	if (g_init_map_count_offset_success == false) {
 		mmput(mm);
 		return 0;
 	}
 
 	if (down_read_mmap_lock(mm) != 0) {
-		goto _exit;
+		mmput(mm);
+		return 0;
 	}
 
 	//精确偏移
 	accurate_offset = (ssize_t)((size_t)&mm->map_count - (size_t)mm + g_map_count_offset);
 	printk_debug(KERN_INFO "mm->map_count accurate_offset:%zd\n", accurate_offset);
-	if (accurate_offset >= sizeof(struct mm_struct) - sizeof(ssize_t)) {
+	/* 【审计 H-1/M-4 2026-12-06】越界分支原先只 mmput 就 return，漏了 up_read：
+	 * mmap_lock 读锁永不释放，目标进程此后 mmap/munmap/brk/缺页扩展要拿写锁的
+	 * 全部 D 状态死锁；kill 也要拿 mm 锁，进程连杀都杀不掉。
+	 * 下界一并补：负偏移会读到 mm_struct 前方内存。上界按 int 的实际读取宽度算。 */
+	if (accurate_offset < 0 ||
+	    (size_t)accurate_offset + sizeof(int) > sizeof(struct mm_struct)) {
+		up_read_mmap_lock(mm);
 		mmput(mm);
 		return 0;
 	}
-	count = *(int *)((size_t)mm + (size_t)accurate_offset);
+	count = (size_t)*(int *)((size_t)mm + (size_t)accurate_offset);
 
 	up_read_mmap_lock(mm);
-
-_exit:mmput(mm);
+	mmput(mm);
 	return count;
 }
 

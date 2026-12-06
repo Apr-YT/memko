@@ -1,5 +1,6 @@
 #include "rw_driver.h"
 #include "memko_touch.h"
+#include <linux/spinlock.h> /* 句柄表的自旋锁；sched.h 多半间接带入，显式写出来不靠运气 */
 
 /* MEMKO-TOUCH 全局状态（init 里初始化，exit 里销毁）。 */
 static struct memko_touch_state g_memko_touch;
@@ -34,9 +35,18 @@ struct arg_info {
 };
 #pragma pack(pop)
 
+/* 句柄表外壳（OnCmdXxx）查表取引用后转调这些实现；实现只接收已校验的 pid 指针。 */
+static ssize_t read_process_memory(struct pid *proc_pid_struct, struct ioctl_request *hdr, char __user* buf);
+static ssize_t write_process_memory(struct pid *proc_pid_struct, struct ioctl_request *hdr, char __user* buf);
+
 static ssize_t OnCmdInitDeviceInfo(struct ioctl_request *hdr, char __user* buf) {
 	long err = 0;
 	struct init_device_info* pinit_device_info;
+	/* 【审计 L-1 2026-12-06】my_name 在结构体里是 [17]，用户态填满 17 字节
+	 * 不补 NUL 时 printk("%s") 会一直读到下一个 NUL —— 内核内存进 dmesg。
+	 * 拷到本地多留一字节并强制收尾。仅 CONFIG_DEBUG_PRINTK 构建会打印，
+	 * 但越界本身与构建开关无关。 */
+	char my_name[MY_TASK_COMM_LEN + 2];
 
 	/* 【控制环防护·不可删】控制环（anon_ring.h）由 kthread 处理请求。
 	 * 本函数下面要跑的 init_*_offset() 全都用 x_get_current() 做基准推结构体
@@ -54,7 +64,9 @@ static ssize_t OnCmdInitDeviceInfo(struct ioctl_request *hdr, char __user* buf) 
 	printk_debug(KERN_INFO "MC_INIT_DEVICE_INFO\n");
 	memset(pinit_device_info, 0, sizeof(struct init_device_info));
 	if (x_copy_from_user((void*)pinit_device_info, (void*)buf, sizeof(struct init_device_info)) == 0) {
-		printk_debug(KERN_INFO "my_name:%s\n", pinit_device_info->my_name);
+		memcpy(my_name, pinit_device_info->my_name, MY_TASK_COMM_LEN + 1);
+		my_name[MY_TASK_COMM_LEN + 1] = '\0';
+		printk_debug(KERN_INFO "my_name:%s\n", my_name);
 		printk_debug(KERN_INFO "pid:%d, tgid:%d\n", pinit_device_info->pid, pinit_device_info->tgid);
 		printk_debug(KERN_INFO "my_auxv_size:%d\n", pinit_device_info->my_auxv_size);
 		
@@ -81,37 +93,132 @@ static ssize_t OnCmdInitDeviceInfo(struct ioctl_request *hdr, char __user* buf) 
 	return err;
 }
 
+/* ── 进程句柄表（审计 H-3 2026-12-06）─────────────────────────────────────
+ * 原实现 OPEN 把 struct pid * 的内核地址原样交给用户态，其余命令再把它
+ * 强转回指针解引用：一是内核堆地址泄漏，二是调用方传错一个整数就是野指针
+ * put_pid / 任意地址访问，整机重启而不是 -EINVAL。
+ * 现在用户态只拿到 1..GG_PID_TAB_SLOTS 的小整数 id：
+ *   - 表持有 OPEN 时 find_get_pid 得到的引用；
+ *   - 每条消费命令用 pid_tab_get() 再取一份自己的引用，命令结束 put_pid。
+ *     这样并发 CLOSE 放掉表里的引用时，正在执行的命令仍持有有效引用，
+ *     不会退化成 use-after-free；
+ *   - CLOSE 只认表内 id，重复关闭返回 -EINVAL；
+ *   - 表满返回 -EMFILE，agentd 侧按句柄泄漏报错，不会无限开。
+ * id 0 保留为"无句柄"，与 agentd 的 `if (!handle)` 判空口径一致。
+ * agentd 对 handle 本来就是原样存取、不解析内容，所以这次改动对它透明。 */
+#define GG_PID_TAB_SLOTS 64
+static struct pid *g_pid_tab[GG_PID_TAB_SLOTS];
+static spinlock_t g_pid_tab_lock;
+
+static long pid_tab_install(struct pid *p)
+{
+	unsigned long flags;
+	long id = -EMFILE;
+	int i;
+
+	spin_lock_irqsave(&g_pid_tab_lock, flags);
+	for (i = 0; i < GG_PID_TAB_SLOTS; i++) {
+		if (!g_pid_tab[i]) {
+			g_pid_tab[i] = p; /* 接管调用方的引用，失败时由调用方释放 */
+			id = i + 1;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&g_pid_tab_lock, flags);
+	return id;
+}
+
+static struct pid *pid_tab_get(uint64_t id)
+{
+	unsigned long flags;
+	struct pid *p = NULL;
+
+	if (id == 0 || id > GG_PID_TAB_SLOTS)
+		return NULL;
+	spin_lock_irqsave(&g_pid_tab_lock, flags);
+	p = g_pid_tab[id - 1];
+	if (p)
+		get_pid(p);
+	spin_unlock_irqrestore(&g_pid_tab_lock, flags);
+	return p;
+}
+
+static long pid_tab_remove(uint64_t id)
+{
+	unsigned long flags;
+	struct pid *p = NULL;
+
+	if (id == 0 || id > GG_PID_TAB_SLOTS)
+		return -EINVAL;
+	spin_lock_irqsave(&g_pid_tab_lock, flags);
+	p = g_pid_tab[id - 1];
+	g_pid_tab[id - 1] = NULL;
+	spin_unlock_irqrestore(&g_pid_tab_lock, flags);
+	if (!p)
+		return -EINVAL;
+	put_pid(p);
+	return 0;
+}
+
+/* 模块退出时放掉所有残留引用。此时不会再有命令进来，不需要加锁。 */
+static void pid_tab_flush(void)
+{
+	int i;
+
+	for (i = 0; i < GG_PID_TAB_SLOTS; i++) {
+		if (g_pid_tab[i]) {
+			put_pid(g_pid_tab[i]);
+			g_pid_tab[i] = NULL;
+		}
+	}
+}
+
 static ssize_t OnCmdOpenProcess(struct ioctl_request *hdr, char __user* buf) {
 	uint64_t pid = hdr->param1, handle = 0;
 	struct pid * proc_pid_struct = NULL;
+	long id;
 	printk_debug(KERN_INFO "MC_OPEN_PROCESS\n");
 
 	printk_debug(KERN_INFO "pid:%llu,size:%ld\n", pid, sizeof(pid));
 
 	proc_pid_struct = get_proc_pid_struct(pid);
-	printk_debug(KERN_INFO "proc_pid_struct *:0x%p\n", (void*)proc_pid_struct);
 	if (!proc_pid_struct) {
 		return -EINVAL;
 	}
-	handle = (uint64_t)proc_pid_struct;
+	id = pid_tab_install(proc_pid_struct);
+	if (id < 0) {
+		release_proc_pid_struct(proc_pid_struct);
+		return id;
+	}
+	handle = (uint64_t)id;
 
 	printk_debug(KERN_INFO "handle:%llu,size:%ld\n", handle, sizeof(handle));
 	if (!!x_copy_to_user((void*)buf, (void*)&handle, sizeof(handle))) {
+		/* 用户态拿不到 id，这条表项永远没人来关：立即回收 */
+		pid_tab_remove(handle);
 		return -EINVAL;
 	}
 	return 0;
 }
 
 static ssize_t OnCmdCloseProcess(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
 	printk_debug(KERN_INFO "MC_CLOSE_PROCESS\n");
-	printk_debug(KERN_INFO "proc_pid_struct*:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
-	release_proc_pid_struct(proc_pid_struct);
-	return 0;
+	return pid_tab_remove(hdr->param1);
 }
 
 static ssize_t OnCmdReadProcessMemory(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
+	ssize_t ret;
+
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
+	ret = read_process_memory(proc_pid_struct, hdr, buf);
+	put_pid(proc_pid_struct);
+	return ret;
+}
+
+static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_request *hdr, char __user* buf) {
 	size_t proc_virt_addr = (size_t)hdr->param2;
 	bool is_force_read = hdr->param3 == 1 ? true : false;
 	size_t size = (size_t)hdr->buf_size;
@@ -190,7 +297,18 @@ static ssize_t OnCmdReadProcessMemory(struct ioctl_request *hdr, char __user* bu
 }
 
 static ssize_t OnCmdWriteProcessMemory(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
+	ssize_t ret;
+
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
+	ret = write_process_memory(proc_pid_struct, hdr, buf);
+	put_pid(proc_pid_struct);
+	return ret;
+}
+
+static ssize_t write_process_memory(struct pid * proc_pid_struct, struct ioctl_request *hdr, char __user* buf) {
 	size_t proc_virt_addr = (size_t)hdr->param2;
 	bool is_force_write = hdr->param3 == 1 ? true : false;
 	size_t size = (size_t)hdr->buf_size;
@@ -257,32 +375,54 @@ static ssize_t OnCmdWriteProcessMemory(struct ioctl_request *hdr, char __user* b
 }
 
 static ssize_t OnCmdGetProcessMapsCount(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
-	printk_debug(KERN_INFO "MC_MAPS_COUNT\n");
-	printk_debug(KERN_INFO "proc_pid_struct*:0x%p, size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
+	ssize_t ret;
 
-	return get_proc_map_count(proc_pid_struct);
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
+	printk_debug(KERN_INFO "MC_MAPS_COUNT\n");
+	ret = get_proc_map_count(proc_pid_struct);
+	put_pid(proc_pid_struct);
+	return ret;
 }
 
 static ssize_t OnCmdGetProcessMapsList(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
+	ssize_t ret;
+
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
 	printk_debug(KERN_INFO "MC_MAPS_LIST\n");
-	printk_debug(KERN_INFO "proc_pid_struct*:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
 	printk_debug(KERN_INFO "buf_size:%llu\n", hdr->buf_size);
-	return get_proc_maps_list(false, proc_pid_struct, (void*)(buf), hdr->buf_size - 1);
+	/* 【审计 M-2 2026-12-06】rwProcMem_read 的长度校验允许 buf_size == 0，
+	 * 而下面传的是 buf_size - 1：无符号回绕成 SIZE_MAX，get_proc_maps_list 里
+	 * end_pos = buf + SIZE_MAX 回绕到 buf - 1，循环条件立即成立、返回 0 条 ——
+	 * 调用方拿到空列表却没有任何错误。 */
+	if (hdr->buf_size < 2) {
+		put_pid(proc_pid_struct);
+		return -EINVAL;
+	}
+	ret = get_proc_maps_list(false, proc_pid_struct, (void*)(buf), hdr->buf_size - 1);
+	put_pid(proc_pid_struct);
+	return ret;
 }
 
 static ssize_t OnCmdCheckProcessPhyAddr(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
 	size_t proc_virt_addr = (size_t)hdr->param2;
 	pte_t *pte;
-	printk_debug(KERN_INFO "MC_ADDR_PHY\n");
-	printk_debug(KERN_INFO "proc_pid_struct *:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
-	printk_debug(KERN_INFO "proc_virt_addr :0x%zx\n", proc_virt_addr);
-	if (get_proc_phy_addr(proc_pid_struct, proc_virt_addr, &pte)) {
-		return 1;
+	int hit;
+
+	if (!proc_pid_struct) {
+		return -EINVAL;
 	}
-	return 0;
+	printk_debug(KERN_INFO "MC_ADDR_PHY\n");
+	printk_debug(KERN_INFO "proc_virt_addr :0x%zx\n", proc_virt_addr);
+	hit = get_proc_phy_addr(proc_pid_struct, proc_virt_addr, &pte) ? 1 : 0;
+	put_pid(proc_pid_struct);
+	return hit;
 }
 
 static ssize_t OnCmdGetPidList(struct ioctl_request *hdr, char __user* buf) {
@@ -292,25 +432,34 @@ static ssize_t OnCmdGetPidList(struct ioctl_request *hdr, char __user* buf) {
 }
 
 static ssize_t OnCmdGetProcessRss(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
 	uint64_t rss = 0;
+	int ret = 0;
+
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
 	printk_debug(KERN_INFO "MC_RSS\n");
-	printk_debug(KERN_INFO "proc_pid_struct*:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
 	rss = read_proc_rss_size(proc_pid_struct);
+	put_pid(proc_pid_struct);
 	if (!!x_copy_to_user((void*)buf, &rss, sizeof(rss))) {
 		return -EINVAL;
 	}
-	return 0;
+	return ret;
 }
 
 static ssize_t OnCmdGetProcessCmdlineAddr(struct ioctl_request *hdr, char __user* buf) {
-	struct pid * proc_pid_struct = (struct pid *)hdr->param1;
+	struct pid * proc_pid_struct = pid_tab_get(hdr->param1);
 	size_t arg_start = 0, arg_end = 0;
 	int res;
 	struct arg_info aginfo = {0};
+
+	if (!proc_pid_struct) {
+		return -EINVAL;
+	}
 	printk_debug(KERN_INFO "MC_CMDLINE_ADDR\n");
-	printk_debug(KERN_INFO "proc_pid_struct *:0x%p,size:%ld\n", (void*)proc_pid_struct, sizeof(proc_pid_struct));
 	res = get_proc_cmdline_addr(proc_pid_struct, &arg_start, &arg_end);
+	put_pid(proc_pid_struct);
 	aginfo.arg_start = (uint64_t)arg_start;
 	aginfo.arg_end = (uint64_t)arg_end;
 	if (!!x_copy_to_user((void*)buf, &aginfo, sizeof(aginfo))) {
@@ -677,7 +826,13 @@ static int rwProcMem_dev_init(void) {
 	}
 
 	g_rwProcMem_devp = x_kmalloc(sizeof(struct rwProcMemDev), GFP_KERNEL);
+	/* 【审计 M-1 2026-12-06】原实现直接 memset：内存压力下 insmod 是
+	 * NULL deref（整机重启），而不是一次干净的 -ENOMEM。 */
+	if (!g_rwProcMem_devp) {
+		return -ENOMEM;
+	}
 	memset(g_rwProcMem_devp, 0, sizeof(struct rwProcMemDev));
+	spin_lock_init(&g_pid_tab_lock);
 
 	/* ── 【AFEI 移植 · 步骤1】运行时 CFI 绕过 ──────────────────────────────
 	 * 必须**最早**执行：后续所有操作（含匿名通道注册、乃至本模块里
@@ -838,6 +993,9 @@ static void rwProcMem_dev_exit(void) {
 
 	/* MEMKO-TOUCH：先撤触摸（flush workqueue 可能睡 1s），再 free devp。 */
 	memko_touch_exit(&g_memko_touch);
+
+	/* 客户端没关的句柄在这里统一放掉，不让 struct pid 引用随模块一起消失。 */
+	pid_tab_flush();
 
 	kfree(g_rwProcMem_devp);
 	printk_debug(KERN_EMERG "Goodbye\n");
