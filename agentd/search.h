@@ -62,6 +62,10 @@ typedef struct gg_results {
     uint8_t *fuzzy_bitmap;     /* 候选位图: 1 bit/元素 */
     uint8_t *fuzzy_snapshot;   /* 上一轮快照（原始字节） */
     size_t fuzzy_snapshot_len;
+    /* 快照新鲜度：1 bit / 快照页（4KB）。1 = 这一页的快照就是最近一次读到的字节。
+     * refine 只读还有候选的页，没候选的页快照会停在最后一次被读的时刻；undo 能把
+     * 候选加回这种页，此时不能拿旧快照比较。分配失败 = NULL，按"全部新鲜"处理。 */
+    uint8_t *fuzzy_snap_fresh;
     fz_region_t *fuzzy_regions;
     size_t fuzzy_region_count;
 

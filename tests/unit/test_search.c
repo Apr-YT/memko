@@ -26,11 +26,13 @@
 static uint8_t  g_mem[TEST_MEM_SZ];
 static uint8_t  g_fault[TEST_MEM_SZ / 4096];   /* 1 = 该页不可读 */
 static unsigned long g_read_calls = 0;         /* driver_read 调用计数（X4 大步验证） */
+static unsigned long g_read_bytes = 0;        /* driver_read 实际读出的字节数（refine 按候选页读） */
 
 static void mem_reset(void) {
     memset(g_mem, 0, sizeof(g_mem));
     memset(g_fault, 0, sizeof(g_fault));
     g_read_calls = 0;
+    g_read_bytes = 0;
 }
 static void mem_write_u32(uint64_t addr, uint32_t v) {
     uint64_t rel = addr - TEST_MEM_BASE;
@@ -80,10 +82,12 @@ ssize_t driver_read(gg_driver_t *d, pid_t pid, uint64_t addr, void *buf, size_t 
             }
             uint64_t readable = fault_rel - rel;  /* 故障页之前可读字节数 */
             memcpy(buf, g_mem + rel, (size_t)readable);
+            __atomic_fetch_add(&g_read_bytes, (unsigned long)readable, __ATOMIC_RELAXED);
             return (ssize_t)readable;            /* 短读, 与 process_vm_readv 一致 */
         }
     }
     memcpy(buf, g_mem + rel, len);
+    __atomic_fetch_add(&g_read_bytes, (unsigned long)len, __ATOMIC_RELAXED);
     return (ssize_t)len;
 }
 
@@ -752,6 +756,58 @@ int main(void) {
         n = results_batch_range(10, 2, 4, NULL);
         check(n == 4, "17g) start=NULL 不崩");
         (void)s1;
+    }
+
+    /* === 18) fuzzy refine 只读还有候选的页（2026-12-06） === */
+    mem_reset(); g_nregions = 0; region_add(TEST_MEM_BASE, TEST_MEM_BASE + 0x10000);  /* 16 页 */
+    {
+        results_init(&r, 0);
+        check(search_unknown_init(NULL, 0, &r, VT_DWORD, 0, NULL) > 0, "18) init ok");
+        mem_write_u32(TEST_MEM_BASE + 0x2000, 150u);            /* 只有页 2 的这一个元素变大 */
+        int64_t kept = search_refine(NULL, 0, &r, REFINE_INCREASED);
+        check(kept == 1, "18a) 第一轮 INCREASED 后只剩 1 个候选");
+        /* 候选只剩页 2：下一轮只应读这一页（4096 字节），而不是整段 64KB */
+        g_read_bytes = 0;
+        kept = search_refine(NULL, 0, &r, REFINE_UNCHANGED);
+        check(kept == 1 && g_read_bytes == 0x1000, "18b) 候选只在 1 页时 refine 只读 1 页 (4096 字节)");
+        results_clear(&r);
+    }
+    {
+        /* 位图末尾不足一个 64 位字的页也要认出来（bm_any 不能越过位图字节边界去读） */
+        mem_reset(); g_nregions = 0; region_add(TEST_MEM_BASE, TEST_MEM_BASE + 0x4004);  /* 4 页 + 4 字节 */
+        results_init(&r, 0);
+        search_unknown_init(NULL, 0, &r, VT_DWORD, 0, NULL);  /* 4097 个元素 */
+        mem_write_u32(TEST_MEM_BASE + 0x4000, 7u);            /* 最后一个元素变了 */
+        int64_t kept = search_refine(NULL, 0, &r, REFINE_CHANGED);
+        check(kept == 1, "18c) 末尾不整字的候选保留");
+        g_read_bytes = 0;
+        kept = search_refine(NULL, 0, &r, REFINE_UNCHANGED);
+        check(kept == 1 && g_read_bytes == 4, "18d) 末页只剩 4 字节也只读这 4 字节");
+        results_clear(&r);
+    }
+    {
+        /* undo 把候选加回"已经被跳过、快照是旧的"页：不能拿旧快照比较（会误删）。
+         * 这一轮只刷新快照，下一轮才恢复正常比较。 */
+        mem_reset(); g_nregions = 0; region_add(TEST_MEM_BASE, TEST_MEM_BASE + 0x10000);
+        uint64_t a = TEST_MEM_BASE + 0x2000;
+        mem_write_u32(a, 100u);
+        results_init(&r, 0);
+        search_unknown_init(NULL, 0, &r, VT_DWORD, 0, NULL);
+        mem_write_u32(a, 150u);
+        check(search_refine(NULL, 0, &r, REFINE_INCREASED) == 1, "18e) 候选收到 1 个");
+        check(search_refine(NULL, 0, &r, REFINE_DECREASED) == 0, "18f) 选错方向 -> 候选清零");
+        g_read_bytes = 0;
+        check(search_refine(NULL, 0, &r, REFINE_DECREASED) == 0, "18g) 无候选的一轮不读任何字节");
+        check(g_read_bytes == 0, "18h) 候选为零时 refine 不发读");
+        check(search_refine_undo(&r) == 0, "18i) 第一次 undo 回到'无候选'那一轮之前（仍是 0）");
+        check(search_refine_undo(&r) == 1, "18i) 第二次 undo 加回 1 个候选（它的页快照已过期）");
+        mem_write_u32(a, 120u);                                /* 真实情况：相对上一轮(150)变了 */
+        check(search_refine(NULL, 0, &r, REFINE_UNCHANGED) == 1,
+              "18j) 过期快照的候选这一轮只刷新、不比较、不被误删");
+        check(search_refine(NULL, 0, &r, REFINE_UNCHANGED) == 1, "18k) 快照刷新后比较恢复正常");
+        mem_write_u32(a, 130u);
+        check(search_refine(NULL, 0, &r, REFINE_UNCHANGED) == 0, "18l) 变化了的候选被剔除");
+        results_clear(&r);
     }
 
     printf(fails ? "\n== FAILED: %d ==\n" : "\n== ALL PASS ==\n", fails);

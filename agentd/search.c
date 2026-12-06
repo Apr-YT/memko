@@ -552,9 +552,57 @@ static void bm_clear_span(uint8_t *bm, uint64_t elem_base, uint64_t byte_off, ui
 }
 
 static uint64_t bm_count(const uint8_t *bm, uint64_t bits) {
+    /* 按 64 位字数：67M 候选逐位取是 ~67M 次内存读，refine 每轮都要付。 */
     uint64_t n = 0;
-    for (uint64_t i = 0; i < bits; i++) n += (uint64_t)bm_get(bm, i);
+    uint64_t full = bits >> 6;
+    for (uint64_t w = 0; w < full; w++) {
+        uint64_t v;
+        memcpy(&v, bm + (w << 3), sizeof(v));
+        n += (uint64_t)__builtin_popcountll(v);
+    }
+    for (uint64_t i = full << 6; i < bits; i++) n += (uint64_t)bm_get(bm, i);
     return n;
+}
+
+/* [a, b) 号元素里是否还有候选。只看整字，尾部不足一个字的按字节收尾
+ * （位图按字节分配，末尾不一定凑得齐 8 字节，不能整字读过去）。 */
+static int bm_any(const uint8_t *bm, uint64_t a, uint64_t b) {
+    if (a >= b) return 0;
+    uint64_t w = a >> 6;
+    uint64_t w_end = (b + 63) >> 6;
+    for (; w < w_end; w++) {
+        uint64_t v = 0;
+        if ((w << 3) + sizeof(v) <= ((b + 7) >> 3)) {
+            memcpy(&v, bm + (w << 3), sizeof(v));
+        } else {
+            for (uint64_t i = (w << 6); i < b; i++) v |= (uint64_t)bm_get(bm, i) << (i & 63);
+        }
+        if (w == (a >> 6)) v &= (uint64_t)-1 << (a & 63);
+        if (w + 1 == w_end && (b & 63)) v &= (uint64_t)-1 >> (64 - (b & 63));
+        if (v) return 1;
+    }
+    return 0;
+}
+
+/* 快照内字节下标 snap_off 所在页是否新鲜（读之前的状态）。 */
+static int snap_fresh_page(const gg_results_t *r, uint64_t snap_off) {
+    if (!r->fuzzy_snap_fresh) return 1;
+    uint64_t i = snap_off >> 12;
+    return (r->fuzzy_snap_fresh[i >> 3] >> (i & 7)) & 1;
+}
+
+/* 快照内字节范围 [lo, hi) 碰到的页，新鲜度置为 v。 */
+static void snap_fresh_range(gg_results_t *r, uint64_t lo, uint64_t hi, int v) {
+    if (!r->fuzzy_snap_fresh || hi <= lo) return;
+    uint64_t p0 = lo >> 12;
+    uint64_t p1 = (hi - 1) / GG_PAGE_SIZE + 1;
+    for (uint64_t p = p0; p < p1; p++) {
+        uint8_t m = (uint8_t)(1u << (p & 7));
+        if (v)
+            r->fuzzy_snap_fresh[p >> 3] |= m;
+        else
+            r->fuzzy_snap_fresh[p >> 3] &= (uint8_t)~m;
+    }
 }
 
 uint64_t results_fuzzy_count(const gg_results_t *r) {
@@ -576,6 +624,7 @@ void results_clear(gg_results_t *r) {
     free(r->exact_vals);
     free(r->fuzzy_bitmap);
     free(r->fuzzy_snapshot);
+    free(r->fuzzy_snap_fresh);
     free(r->fuzzy_regions);
     for (int i = 0; i < GG_FUZZY_UNDO_DEPTH; i++) free(r->fuzzy_undo[i]);
     for (int i = 0; i < GG_FUZZY_UNDO_DEPTH; i++) {
@@ -1104,6 +1153,10 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtyp
         if (pmfd >= 0) close(pmfd);
         return -1;
     }
+    /* 新鲜度位图分不出来不算错：NULL 时 refine 把所有页当新鲜的（不跳过比较） */
+    r->fuzzy_snap_fresh = malloc((size_t)((total >> 12) + 7) / 8 + 1);
+    if (!r->fuzzy_snap_fresh)
+        log_msg("fuzzy init: snap_fresh alloc failed, refine compares every page");
 
     /* 全置候选（清尾部多余位） */
     memset(r->fuzzy_bitmap, 0xff, (elem_total + 7) / 8);
@@ -1111,6 +1164,8 @@ int64_t search_unknown_init(gg_driver_t *d, pid_t pid, gg_results_t *r, int vtyp
         uint8_t mask = (uint8_t)((1u << (elem_total % 8)) - 1);
         r->fuzzy_bitmap[elem_total / 8] &= mask;
     }
+    /* init 把每一页都读了一遍（读不到的补 0 并清出候选）：快照全部新鲜 */
+    if (r->fuzzy_snap_fresh) memset(r->fuzzy_snap_fresh, 0xff, (size_t)((total >> 12) + 7) / 8 + 1);
 
     uint64_t snap_off = 0, elem_idx = 0;
     uint64_t fail_pages = 0, fail_bytes = 0, short_reads = 0;
@@ -1239,6 +1294,23 @@ static int refine_match_by(int op, double a, double b, double by) {
     return diff >= -tol && diff <= tol;
 }
 
+/* refine 的步进单位：从 off 起到下一个绝对地址页界（或 region 末尾）的字节数。 */
+static size_t refine_page_span(const fz_region_t *fr, uint64_t off) {
+    uint64_t to_page_end = GG_PAGE_SIZE - ((fr->start + off) & (GG_PAGE_SIZE - 1));
+    uint64_t left = fr->len - off;
+    return (size_t)(to_page_end < left ? to_page_end : left);
+}
+
+/* region 内 [off, off+span) 覆盖的元素里是否还有候选。
+ * 元素上界夹到本 region 的元素数：跨 region 的元素下标不归这里管。 */
+static int refine_page_wanted(const gg_results_t *r, const fz_region_t *fr, uint64_t off,
+                              size_t span, int sz, uint64_t elems_in_region) {
+    uint64_t a = off / (uint64_t)sz;
+    uint64_t b = (off + span + (uint64_t)sz - 1) / (uint64_t)sz;
+    if (b > elems_in_region) b = elems_in_region;
+    return bm_any(r->fuzzy_bitmap, fr->elem_begin + a, fr->elem_begin + b);
+}
+
 int64_t search_refine(gg_driver_t *d, pid_t pid, gg_results_t *r, int op) {
     return search_refine_by(d, pid, r, op, 0.0);
 }
@@ -1257,19 +1329,37 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
     fuzzy_undo_push(r);
 
     int pmfd = pm_open(pid); /* <0 = pagemap 不可用，退回逐页探测 */
-    uint64_t rf_fails = 0, cmp_n = 0, keep_n = 0;
+    uint64_t rf_fails = 0, cmp_n = 0, keep_n = 0, skipped_pages = 0, stale_n = 0;
     for (size_t k = 0; k < r->fuzzy_region_count; k++) {
         fz_region_t *fr = &r->fuzzy_regions[k];
         uint64_t off = 0;
         int fail_streak = 0;
         while (off < fr->len) {
-            size_t rd =
-                (fr->len - off) > GG_SEARCH_CHUNK ? GG_SEARCH_CHUNK : (size_t)(fr->len - off);
+            /* 【2026-12-06】先看位图再读：这一页一个候选都没有就不读。
+             * 原来 refine 每轮把快照区整段重读（256MB），而几轮之后候选往往只占
+             * 很少几页 —— 没有"跳过不可能是目标的页"这一步。页按绝对地址对齐。 */
+            uint64_t elems_in_region = fr->len / (uint64_t)sz;
+            size_t span = refine_page_span(fr, off);
+            if (!refine_page_wanted(r, fr, off, span, sz, elems_in_region)) {
+                snap_fresh_range(r, fr->snap_off + off, fr->snap_off + off + span, 0);
+                skipped_pages++;
+                off += span;
+                continue;
+            }
+            /* 有候选的页：把后面连续有候选的页并成一次读（上限一块） */
+            size_t rd = span;
+            while (off + rd < fr->len) {
+                size_t s2 = refine_page_span(fr, off + rd);
+                if (GG_SEARCH_CHUNK - rd < s2) break;
+                if (!refine_page_wanted(r, fr, off + rd, s2, sz, elems_in_region)) break;
+                rd += s2;
+            }
             size_t skip = pm_try_skip(pmfd, fr->start + off, rd, (size_t)(fr->len - off));
             ssize_t got;
             if (skip) {
                 memset(r->fuzzy_snapshot + fr->snap_off + off, 0, skip);
                 bm_clear_span(r->fuzzy_bitmap, fr->elem_begin, off, r->fuzzy_elem_count, skip, sz);
+                snap_fresh_range(r, fr->snap_off + off, fr->snap_off + off + skip, 0);
                 rf_fails++;
                 off += skip;
                 continue;
@@ -1283,6 +1373,7 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
                 /* 读不到的段落必须从候选里清掉：否则这些元素每轮都失败、
                  * 每轮都保留，remaining 会卡住不动（真机实测卡在 5300 万）。 */
                 bm_clear_span(r->fuzzy_bitmap, fr->elem_begin, off, r->fuzzy_elem_count, adv, sz);
+                snap_fresh_range(r, fr->snap_off + off, fr->snap_off + off + adv, 0);
                 if (rf_fails < 3)
                     log_msg("fuzzy refine: read fail at 0x%llx len=%zu off=%llu got=%zd",
                             (unsigned long long)abs, rd, (unsigned long long)off, got);
@@ -1292,10 +1383,19 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
             }
             fail_streak = 0;
             rd = (size_t)got;
+            /* 这次读碰到的页，快照随后就是新鲜的。但"读之前这一页是否新鲜"决定了
+             * 页上的候选能不能比较：页被跳过过（没候选、没刷新），之后 undo 又把候选
+             * 加回来 —— 它的快照是旧的，拿来比较会误删。这种候选这一轮只刷新、不判定，
+             * 相当于跳过一次比较（与 undo 的既有语义一致）。 */
+            uint64_t so = fr->snap_off + off;
             uint64_t elem_in_chunk = rd / (uint64_t)sz;
             for (uint64_t e = 0; e < elem_in_chunk; e++) {
                 uint64_t gi = fr->elem_begin + off / (uint64_t)sz + e;
                 if (!bm_get(r->fuzzy_bitmap, gi)) continue;
+                if (!snap_fresh_page(r, so + e * (uint64_t)sz)) {
+                    stale_n++;
+                    continue;
+                }
                 cmp_n++;
                 const uint8_t *cur = chunk + e * (size_t)sz;
                 const uint8_t *prev = r->fuzzy_snapshot + fr->snap_off + off + e * (size_t)sz;
@@ -1329,16 +1429,19 @@ int64_t search_refine_by(gg_driver_t *d, pid_t pid, gg_results_t *r, int op, dou
             /* 快照就地更新（读到的 chunk 即当前字节, 无需第二次读）:
              * 合并双读 → 每轮 refine 只读一次全量内存 */
             memcpy(r->fuzzy_snapshot + fr->snap_off + off, chunk, rd);
+            snap_fresh_range(r, so, so + rd, 1);
             off += rd;
         }
     }
     if (pmfd >= 0) close(pmfd);
     free(chunk);
     int64_t remain = (int64_t)bm_count(r->fuzzy_bitmap, r->fuzzy_elem_count);
-    if (rf_fails || cmp_n)
-        log_msg("fuzzy refine: op=%d fails=%llu compared=%llu kept=%llu remaining=%lld", op,
-                (unsigned long long)rf_fails, (unsigned long long)cmp_n, (unsigned long long)keep_n,
-                (long long)remain);
+    if (rf_fails || cmp_n || skipped_pages || stale_n)
+        log_msg("fuzzy refine: op=%d fails=%llu compared=%llu kept=%llu remaining=%lld "
+                "skipped_pages=%llu stale=%llu",
+                op, (unsigned long long)rf_fails, (unsigned long long)cmp_n,
+                (unsigned long long)keep_n, (long long)remain, (unsigned long long)skipped_pages,
+                (unsigned long long)stale_n);
     return remain;
 }
 
@@ -1823,6 +1926,8 @@ size_t results_materialize(gg_results_t *r) {
     r->fuzzy_bitmap = NULL;
     free(r->fuzzy_snapshot);
     r->fuzzy_snapshot = NULL;
+    free(r->fuzzy_snap_fresh);
+    r->fuzzy_snap_fresh = NULL;
     free(r->fuzzy_regions);
     r->fuzzy_regions = NULL;
     r->fuzzy_active = 0;
