@@ -168,6 +168,34 @@ int main() {
         check(!q.params.contains("force"), "f2) force never reaches the device payload");
     }
 
+    // ---- g1) 触摸坐标/时长校验：负数、超限、非整数在 PC 端就拒，不碰设备 ----
+    // 原来直接把参数转发：负数到 agentd 被 (uint32_t)valuedouble 强转（未定义行为）。
+    {
+        fake.clear();
+        json_t r = s.call_tool("memko_ghost_tap", json_t{{"x", -1}, {"y", 10}});
+        check(r.value("isError", false) == true, "g1) ghost_tap x=-1 -> isError");
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "g1) ghost_tap x=-1 -> BAD_REQUEST");
+        r = s.call_tool("memko_ghost_tap", json_t{{"x", 10}, {"y", 16384}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "g1) ghost_tap y=16384 -> BAD_REQUEST");
+        r = s.call_tool("memko_ghost_tap", json_t{{"x", 1.5}, {"y", 10}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "g1) ghost_tap x=1.5 -> BAD_REQUEST");
+        r = s.call_tool("memko_ghost_tap", json_t{{"x", 10}, {"y", 10}, {"hold_ms", -5}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "g1) ghost_tap hold_ms=-5 -> BAD_REQUEST");
+        r = s.call_tool("memko_ghost_swipe",
+                        json_t{{"x1", 0}, {"y1", 0}, {"x2", 100}, {"y2", 100}, {"ms", 0}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST, "g1) ghost_swipe ms=0 -> BAD_REQUEST");
+        check(fake.count() == 0, "g1) 非法触摸参数一条都没有发到设备");
+
+        r = s.call_tool("memko_ghost_tap", json_t{{"x", 10}, {"y", 10}});
+        check(error_code_of(r) != GGERR_BAD_REQUEST, "g1) ghost_tap 合法坐标被放行");
+        auto q = fake.last();
+        check(q.cmd == GGCMD_GHOST_TAP && q.params.value("x", -1) == 10,
+              "g1) 合法 tap 到达设备，坐标原样");
+        r = s.call_tool("memko_ghost_swipe",
+                        json_t{{"x1", 0}, {"y1", 0}, {"x2", 16383}, {"y2", 16383}, {"ms", 1}});
+        check(error_code_of(r) != GGERR_BAD_REQUEST, "g1) ghost_swipe 边界值（16383 / ms=1）被放行");
+    }
+
     fake.stop();
 
     std::printf(fails ? "\n== FAILED: %d ==\n" : "\n== ALL PASS ==\n", fails);

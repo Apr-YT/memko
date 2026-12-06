@@ -634,22 +634,28 @@ static const std::vector<tool_def_t> &build() {
              json_t{{"tag", prop("string", "只注入该 tag（空=全部）")}}, json_t::array()),
 
         // ---- MEMKO-TOUCH 内核虚拟触摸 ----
+        // 坐标/时长带 minimum/maximum：负数、NaN、超限在 schema 层就拒（stdio 直调由
+        // session.cpp 的同名校验兜底，上限常量在 shared/wire_protocol.h）。
         tool("memko_ghost_tap",
              "内核虚拟触摸注入：单点 tap（display 逻辑坐标，竖屏 X 0-1199 / Y 0-2607；"
              "经 rw-driver 注册的 memko-touch 虚拟 input 设备注入）",
              json_t{
-                 {"x", prop("integer", "display X（竖屏 0-1199）")},
-                 {"y", prop("integer", "display Y（竖屏 0-2607）")},
-                 {"hold_ms", prop("integer", "按下保持毫秒（默认 120）")},
+                 {"x",
+                  prop("integer", "display X（竖屏 0-1199）", "\"minimum\":0,\"maximum\":16383")},
+                 {"y",
+                  prop("integer", "display Y（竖屏 0-2607）", "\"minimum\":0,\"maximum\":16383")},
+                 {"hold_ms",
+                  prop("integer", "按下保持毫秒（默认 120）", "\"minimum\":0,\"maximum\":60000")},
              },
              json_t{"x", "y"}),
         tool("memko_ghost_swipe", "内核虚拟触摸注入：滑动（display 坐标，线性插值）",
              json_t{
-                 {"x1", prop("integer", "起点 X")},
-                 {"y1", prop("integer", "起点 Y")},
-                 {"x2", prop("integer", "终点 X")},
-                 {"y2", prop("integer", "终点 Y")},
-                 {"ms", prop("integer", "滑动时长毫秒（默认 300）")},
+                 {"x1", prop("integer", "起点 X", "\"minimum\":0,\"maximum\":16383")},
+                 {"y1", prop("integer", "起点 Y", "\"minimum\":0,\"maximum\":16383")},
+                 {"x2", prop("integer", "终点 X", "\"minimum\":0,\"maximum\":16383")},
+                 {"y2", prop("integer", "终点 Y", "\"minimum\":0,\"maximum\":16383")},
+                 {"ms",
+                  prop("integer", "滑动时长毫秒（默认 300）", "\"minimum\":1,\"maximum\":60000")},
              },
              json_t{"x1", "y1", "x2", "y2"}),
 

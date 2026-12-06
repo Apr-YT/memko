@@ -237,6 +237,12 @@ enum gg_region_t {
     REGION_ALL = 3
 };
 
+/* 虚拟触摸（GHOST_TAP / GHOST_SWIPE）的坐标与时长上限，PC 端与 agentd 的兜底校验共用。
+ * 坐标不按具体机型写死（竖屏 1199x2607 只是当前设备）：16K 覆盖到 16K 级分辨率；
+ * 负数、NaN、超限一律 BAD_REQUEST —— 负数 double 强转 uint32 是未定义行为。 */
+#define GG_TOUCH_COORD_MAX 16383
+#define GG_TOUCH_MS_MAX 60000
+
 /* 会话/引擎状态，供 KERNEL_STATUS / STATUS 使用 */
 enum gg_engine_state_t {
     ST_DRIVER = 1,     /* 内核驱动通道可用（KO） */

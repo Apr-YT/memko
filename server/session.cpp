@@ -1202,22 +1202,47 @@ json_t tool_resolve_symbol(session_t::call_ctx_t &c, const json_t &a) {
 json_t tool_pause(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_PAUSE); }
 json_t tool_resume(session_t::call_ctx_t &c, const json_t &) { return c.send(GGCMD_RESUME); }
 
+/* 触摸坐标/时长的兜底校验：schema 的 minimum/maximum 只约束会做 schema 校验的
+ * MCP 客户端，stdio 直调不经过它，这里挡住负数与超限值。 */
+static bool touch_num_in(const json_t &v, long long lo, long long hi) {
+    if (!v.is_number_integer()) return false;
+    const long long n = v.get<long long>();
+    return n >= lo && n <= hi;
+}
+
 // ---- MEMKO-TOUCH 内核虚拟触摸 ----
 json_t tool_ghost_tap(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("x") || !a.contains("y")) return c.fail(GGERR_BAD_REQUEST, "x,y required");
+    if (!touch_num_in(a["x"], 0, GG_TOUCH_COORD_MAX) ||
+        !touch_num_in(a["y"], 0, GG_TOUCH_COORD_MAX))
+        return c.fail(GGERR_BAD_REQUEST, "x,y must be integers in 0..16383 (display coords)");
     c.params["x"] = a["x"];
     c.params["y"] = a["y"];
-    if (a.contains("hold_ms")) c.params["hold_ms"] = a["hold_ms"];
+    if (a.contains("hold_ms")) {
+        if (!touch_num_in(a["hold_ms"], 0, GG_TOUCH_MS_MAX))
+            return c.fail(GGERR_BAD_REQUEST, "hold_ms must be 0..60000");
+        c.params["hold_ms"] = a["hold_ms"];
+    }
     return c.send(GGCMD_GHOST_TAP);
 }
 json_t tool_ghost_swipe(session_t::call_ctx_t &c, const json_t &a) {
     if (!a.contains("x1") || !a.contains("y1") || !a.contains("x2") || !a.contains("y2"))
         return c.fail(GGERR_BAD_REQUEST, "x1,y1,x2,y2 required");
+    if (!touch_num_in(a["x1"], 0, GG_TOUCH_COORD_MAX) ||
+        !touch_num_in(a["y1"], 0, GG_TOUCH_COORD_MAX) ||
+        !touch_num_in(a["x2"], 0, GG_TOUCH_COORD_MAX) ||
+        !touch_num_in(a["y2"], 0, GG_TOUCH_COORD_MAX))
+        return c.fail(GGERR_BAD_REQUEST,
+                      "x1,y1,x2,y2 must be integers in 0..16383 (display coords)");
     c.params["x1"] = a["x1"];
     c.params["y1"] = a["y1"];
     c.params["x2"] = a["x2"];
     c.params["y2"] = a["y2"];
-    if (a.contains("ms")) c.params["ms"] = a["ms"];
+    if (a.contains("ms")) {
+        if (!touch_num_in(a["ms"], 1, GG_TOUCH_MS_MAX))
+            return c.fail(GGERR_BAD_REQUEST, "ms must be 1..60000");
+        c.params["ms"] = a["ms"];
+    }
     return c.send(GGCMD_GHOST_SWIPE);
 }
 
