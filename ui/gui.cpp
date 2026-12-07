@@ -1,7 +1,7 @@
 #include "gui.h"
 
 #include "app_state.h"
-#include "session.h"
+#include "conn.h"
 #include "search.h"
 #include "track.h"
 #include "view.h"
@@ -9,7 +9,7 @@
 #include "pointer.h"
 #include "ai_link.h"
 #include "tool_layer.h"
-#include "../server/shared_ctx.h"
+#include "shared_ctx.h"
 #include "imgui.h"
 #include <cstdio>
 #include <cstring>

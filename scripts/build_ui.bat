@@ -33,7 +33,7 @@ g++ -std=c++17 -O2 -w -static -static-libgcc -static-libstdc++ ^
   "%ROOT%\ui\main.cpp" ^
   "%ROOT%\ui\app_state.cpp" ^
   "%ROOT%\ui\tool_layer.cpp" ^
-  "%ROOT%\ui\session.cpp" ^
+  "%ROOT%\ui\conn.cpp" ^
   "%ROOT%\ui\search.cpp" ^
   "%ROOT%\ui\view.cpp" ^
   "%ROOT%\ui\track.cpp" ^

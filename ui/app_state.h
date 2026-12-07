@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 #include "async_runner.h"
-#include "../server/session.h"
+#include "session.h"
 
 // ===========================================================================
 // 状态

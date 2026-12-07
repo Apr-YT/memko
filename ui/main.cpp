@@ -24,17 +24,17 @@
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
 
-#include "../server/session.h"
+#include "session.h"
 
 // 异步任务队列（P1-7）：阻塞的 call_tool 丢 worker 线程，UI 线程只做展示。
 // 并发语义见该头文件注释与 tests/unit/test_async_runner.cpp。
 #include "async_runner.h"
 
 // UI <-> AI 的共享工作上下文（文件通道，见该头文件的说明）
-#include "../server/shared_ctx.h"
+#include "shared_ctx.h"
 #include "app_state.h"
 #include "tool_layer.h"
-#include "session.h"
+#include "conn.h"
 #include "search.h"
 #include "view.h"
 #include "track.h"

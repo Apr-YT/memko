@@ -2,10 +2,10 @@
 
 #include "app_state.h"
 #include "tool_layer.h"
-#include "session.h"
+#include "conn.h"
 #include "search.h"
 #include "batch.h"
-#include "../server/shared_ctx.h"
+#include "shared_ctx.h"
 #include "imgui.h"
 #include <memory>
 #include <string>

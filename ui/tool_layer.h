@@ -1,7 +1,7 @@
 #pragma once
 
 #include <string>
-#include "../server/session.h"
+#include "session.h"
 
 using json_t = nlohmann::json;
 
