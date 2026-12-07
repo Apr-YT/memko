@@ -24,6 +24,11 @@
 - `agentd/driver.h` 命令码 + `ko/` 头文件：新增命令码同理，`check_kernel_cmd_sync.py` 守。
 - `AGENTS*.md`：改之前先在集成流里说一声。
 
+**设备端流暂未单独建树**（分支名留给 `workstream/agentd`）。原因是 `agentd/` 的改动
+经常同时要动 `ko/` 头文件里的命令码，两条流都得改同一处时，分树只是多一次跨树同步。
+需要时按 §4 补一条 `git worktree add`，再把 `agentd/`、`shared/` 的所有权从
+"共用"改成"独占"即可。
+
 ## 2. 为什么界面只能一个主人
 
 `ui/main.cpp` 是单文件（三千多行），两个人同时改必然冲突，而且冲突点在同一个
@@ -59,6 +64,11 @@ pwsh scripts/device_lease.ps1 -Action release
 
 各工作流自己跑会把数字改成"我这棵树的行数"，合并后必然对不上。
 
+**分支上 `doc-numbers` 报红是正常的**：任何一个流只要改了 `.c/.cpp/.h` 的行数，
+它自己那棵树就跟 HEAD 记录的字符串对不上。不要为了"全绿"去跑 `-FixDocs`——
+那会把本流的行数推上主干，把干净树弄红。正确做法是留着红，合并后由集成统一重算。
+只有 `doc-numbers` 一项红、其余全绿，就是这个状态；别的项红才是真问题。
+
 ### KO 工作副本
 
 `build/rwProcMem33/` 是驱动源码的唯一可编辑处，`ko/` 是入库快照，靠
@@ -84,6 +94,18 @@ pwsh scripts/worktree_bootstrap.ps1 -Target D:\compile\Memko-srv
 ```
 
 脚本只补缺失项，重复跑无副作用。
+
+**当前实际存在的四棵**（`git worktree list` 为准）：
+
+| 树 | 分支 |
+|---|---|
+| `D:\compile\Memko` | `master`（集成区） |
+| `D:\compile\Memko-srv` | `workstream/server` |
+| `D:\compile\Memko-ko` | `workstream/ko` |
+| `D:\compile\Memko-doc` | `workstream/docs` |
+| `D:\compile\Memko-ui` | `workstream/ui` |
+
+设备端流按 §1 末尾的说明暂未建树。
 
 ## 5. 合并协议
 
