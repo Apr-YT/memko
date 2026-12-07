@@ -229,7 +229,7 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	int lock_held = 0;
 #ifdef CONFIG_ENABLE_FAST_PHYMEM
 	gg_read_run_t read_run;
-	gg_read_run_init(&read_run, buf, gg_kernel_resolve, gg_kernel_copy, NULL);
+	gg_read_run_init(&read_run, buf);
 #endif
 
 	printk_debug(KERN_INFO "MC_READ_PROCESS_MEMORY\n");

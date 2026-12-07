@@ -312,8 +312,9 @@ static inline size_t fast_read_paddr(size_t phy_addr, void *dst, size_t size, bo
 /* --------------------------------------------------------------------------
  * 连续段攒段 / 直投的内核适配层
  *
- * 纯状态机在 gg_read_run.h（内核 / PC 单测共用同一份，不含 linux 头文件）；
- * 这里只把两个回调接到真机内核 API：
+ * 纯状态机在 gg_read_run.h（内核 / PC 单测共用同一份，不含 linux 头文件）。
+ * 内核构建下状态机不存函数指针，append/flush 直接调用这里的两个
+ * static __always_inline 直连实现，读循环里没有每页一次的间接调用：
  *   - resolve：与 fast_read_linear 同口径的在线守卫（memstart_addr 教训见
  *     该函数注释），并回传本页线性映射源指针与 pfn；
  *   - copy：x_copy_to_user 直投用户缓冲。
@@ -325,8 +326,9 @@ static inline size_t fast_read_paddr(size_t phy_addr, void *dst, size_t size, bo
  *
  * 生命周期：调用栈局部量，随本次 read() 结束销毁；无静态共享、不加新锁。
  * ------------------------------------------------------------------------*/
-static bool gg_kernel_resolve(size_t phy_addr, unsigned long *out_pfn,
-                              const void **out_src, void *ctx)
+static __always_inline bool gg_run_kernel_resolve(size_t phy_addr,
+                                                  unsigned long *out_pfn,
+                                                  const void **out_src)
 {
 	void *kv = (void *)__va(phy_addr);
 	unsigned long pfn = virt_to_pfn(kv);
@@ -341,7 +343,8 @@ static bool gg_kernel_resolve(size_t phy_addr, unsigned long *out_pfn,
 	return true;
 }
 
-static size_t gg_kernel_copy(char __user *dst, const void *src, size_t len, void *ctx)
+static __always_inline size_t gg_run_kernel_copy(char __user *dst, const void *src,
+                                                 size_t len)
 {
 	return x_copy_to_user(dst, src, len);
 }
