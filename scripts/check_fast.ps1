@@ -55,10 +55,10 @@ function Resolve-Python {
     }
     $valid = @()
     foreach ($n in @('python', 'python3', 'py')) {
-        foreach ($hit in (& where.exe $n 2>$null)) {
-            if ($valid -contains $hit) { continue }
-            if (Test-Py3 $hit) { $valid += $hit }
-        }
+        $hit = (& where.exe $n 2>$null | Select-Object -First 1)
+        if (-not $hit) { continue }
+        if ($valid -contains $hit) { continue }
+        if (Test-Py3 $hit) { $valid += $hit }
     }
     # 优先选带 ruff 的解释器：否则 ruff 那道会被当成「未安装」跳过，给出假绿灯
     foreach ($p in $valid) {
