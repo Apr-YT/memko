@@ -32,6 +32,7 @@ g++ -std=c++17 -O2 -w -static -static-libgcc -static-libstdc++ ^
   -I "%ROOT%\third_party\imgui" -I "%ROOT%\third_party\imgui\backends" ^
   "%ROOT%\ui\main.cpp" ^
   "%ROOT%\ui\app_state.cpp" ^
+  "%ROOT%\ui\tool_layer.cpp" ^
   "%ROOT%\server\session.cpp" ^
   "%ROOT%\server\annotations.cpp" ^
   "%ROOT%\server\device\agent_client.cpp" ^
