@@ -108,7 +108,9 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 845 | 通道、动态数组、寄存器 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` + `kallsyms_lookup_api.h` | 892 | 隐蔽性 |
 
-快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 42 个源文件一致。
+`ko/rw-driver` 与 `ko/brk-driver` 是驱动源码的唯一可编辑处（事实源），`build_ko.sh` 直接读它们。
+`build/rwProcMem33/` 已冻结废弃、不可编辑；`check_ko_src_sync.py` 不再做两边对账，
+只对照冻结基线 `scripts/ko_retired_baseline.json` 抓"改了废弃目录"。
 
 ## 5. 工具面（63 个）
 
@@ -247,7 +249,7 @@ return 配平（`tests\unit\check_kernel_lock_balance.py`）、日志不带密�
 （`tests\unit\check_stderr_secrets.py`）、ko 分配后判空
 （`tests\unit\check_kmalloc_null.py`）、hwbp detail buf_size、
 标量命令不走 `call_ex`、工具参数双向覆盖、驱动命令码三方同步、驱动 key 明文、
-ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言、
+ko 废弃目录改动（`scripts\check_ko_src_sync.py`）、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言、
 编码规则（`scripts\check_code_rules.py`，走基线棘轮）
 （`tests\unit\check_doc_numbers.py`）、wire 命令码三方一致
 （`tests\unit\check_wire_dispatch.py`：`wire_protocol.h` 定义 / `server/` 发出 /
@@ -266,7 +268,7 @@ ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的
 | 读路径 `force` | `is_force_read`（`rw_driver.c:223`，参数 `param3==1`）永久禁用，本机内核 panic。**与 insmod `force=1`（`:786` 强占锁，在用）同名不同物**，别混 |
 | 冻结容量 | 256 槽 / 100ms 全量重写，与搜索共用 `g_rwproc_mtx` |
 | 多客户端共享结果集 | `g_eng` 单例，PC 端会话锁串行化整次调用 |
-| KO 源码双份 | `ko/` 快照 + `build/rwProcMem33/` 工作副本，护栏比对 |
+| KO 源码事实源 | 只有 `ko/` 可编辑；`build/rwProcMem33/` 已冻结废弃，改它会被护栏拦下 |
 | pagemap 驻留筛选 | 只真机生效，Windows 单测走 fallback 分支 |
 | 硬件断点 | 6 槽、16 句柄、1024 命中上限；agentd 层 bp fd 单值，多客户端共享 |
 | 32 位目标 | 不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED` |
