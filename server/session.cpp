@@ -858,23 +858,12 @@ json_t tool_read_bytes(session_t::call_ctx_t &c,
             return c.fail(GGERR_BAD_REQUEST, "len exceeds max_save_bytes limit");
 
         // ---- addr ----
+        // 与非落盘分支共用 parse_addr。这里原先自带一份内联解析，漏了前导 '-'：
+        // "-0x1000" 被 strtoull 按模运算吃成 2^64-4096，下面的溢出检查也拦不住，
+        // 于是逐段读失败、写出一份全零文件（complete=false），调用方看不出是地址写错了。
         uint64_t addr = 0;
-        if (a["addr"].is_string()) {
-            const std::string as = a["addr"].get<std::string>();
-            char *end = nullptr;
-            errno = 0;
-            addr = strtoull(as.c_str(), &end, 0);
-            if (end == as.c_str() || *end != '\0' || errno == ERANGE)
-                return c.fail(GGERR_BAD_REQUEST, "addr is not a valid address");
-        } else if (a["addr"].is_number_unsigned()) {
-            addr = a["addr"].get<uint64_t>();
-        } else if (a["addr"].is_number_integer()) {
-            long long v = a["addr"].get<long long>();
-            if (v < 0) return c.fail(GGERR_BAD_REQUEST, "addr must not be negative");
-            addr = static_cast<uint64_t>(v);
-        } else {
-            return c.fail(GGERR_BAD_REQUEST, "addr must be a number or numeric string");
-        }
+        if (!parse_addr(a["addr"], &addr))
+            return c.fail(GGERR_BAD_REQUEST, "addr is not a valid address");
         if (addr > UINT64_MAX - static_cast<uint64_t>(len))
             return c.fail(GGERR_BAD_REQUEST, "addr + len overflows the address space");
 
