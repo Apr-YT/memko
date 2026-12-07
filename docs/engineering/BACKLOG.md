@@ -4,6 +4,21 @@
 > [../archive/DELIVERY_LOG_2026H2.md](../archive/DELIVERY_LOG_2026H2.md)。
 > 优先级：P0 收益明确且改动小；P1 收益明确但成本中等；P2 需要架构级权衡。
 
+## 已闭环 · KO 源码主线切到 ko/（2026-12-07）
+
+此前源码的权威副本在 `build/rwProcMem33/`（上游克隆，不入库），`ko/` 只是备份；
+`build_ko.sh` 一手读 build、一手从 ko/ 拷 Makefile，两边容易分叉，`sync_ko_src.py`
+还能把 build 的改动反向覆盖到 ko/。
+
+2026-12-07 起 `ko/rw-driver` / `ko/brk-driver` 是唯一事实源：`dir` 直接指向它们，
+构建落在 `build/ko_work/`（避免 `make clean` / `sed -i` 污染入库目录）；
+`sync_ko_src.py` 废弃，`check_ko_src_sync.py` 保留为「抓改错地方」；
+`ko/brk-driver/Makefile` 补上了原来只在生成版里有的两个 `-Wno-*`。
+
+**遗留**：设备 `134d2f8` 在验证时断开，设备上跑的 KO 版本未确认。入库产物 64,728 B
+（`src_commit fcebefc` 合并后源码变过），12-06 的记录是 58,936 B。重新部署 KO 前先
+确认设备版本——那条路有自举环风险。
+
 ## 已闭环 · 大页（THP）整段漏读（2026-12-06）
 
 PMD 大页没有 PTE，`get_proc_phy_addr` 算出了物理地址，但 `*out_pte` 留 NULL，读循环里
