@@ -162,12 +162,18 @@ struct view_el_t {
  * 跨进程 attach、跨程序重启都还在，所以它自带标签、类型、上次读到的值，
  * 并且落盘（见 TRACK_PATH）。 */
 struct track_row_t {
-    uint64_t addr = 0;
+    uint64_t addr = 0; /* 上次解析出的绝对地址（链条目每次刷新重算） */
     std::string addr_hex;
+    /* 地址表达式（落盘的就是它）：0x... 或 "模块+0x.., 0x18, 0x2c0"。
+     * 绝对地址在游戏重启后必然失效，表达式才是地址簿能跨存档活下来的原因；
+     * 语法与语义见 resolve_addr_expr 的注释。 */
+    char expr[160] = "";
+    bool chained = false; /* 表达式不是单个绝对地址 → 每次刷新先解析再读 */
     char label[64] = "";  /* 人给这格起的名（血量/金币/坐标…） */
     int type_idx = 2;     /* 每行各自记类型：地址簿经常混着 dword 与 float */
     char value[48] = "";  /* 上次读到的值（只用于展示与"变了没"的比较） */
     char edit[48] = "";   /* 写入 / 冻结用的输入缓冲，默认填上次读到的值 */
+    char err[96] = "";    /* 上一次解析/读取失败的原因（空 = 正常），给 tooltip 用 */
     bool frozen = false;  /* 本地记账：本窗口冻的才置位，外部冻的不认领 */
     bool changed = false; /* 最近一次刷新与上次读到的值不同 */
     bool ok = false;      /* 上次读成功（失败时值列显示 —） */
@@ -239,6 +245,11 @@ struct app_t {
     std::vector<track_row_t> tracks;
     bool track_auto = false;
     double t_track = 0.0;
+    /* 手动添加（CE 的 Add Address Manually）：标签 + 表达式 + 类型。
+     * 表达式可以是绝对地址，也可以是"模块+偏移链"，见 resolve_addr_expr。 */
+    char track_new_label[64] = "";
+    char track_new_expr[160] = "";
+    int track_new_type = 2;
     /* 地址簿只在这些条件下才有意义：attach 了目标、没在跑长任务。
      * 刷新时机的判定写在 track_maybe_auto_refresh() 里，别在 draw 里散着判。 */
     std::vector<module_row_t> modules;
@@ -979,15 +990,203 @@ static void copy_text(const std::string &s) {
 }
 /* 为什么要有它：结果集是"这一次搜索的候选"，refine/undo/换搜索/翻页都会换掉整页，
  * 而真正要盯的那几个值（血量、金币、坐标）需要跨搜索一直留在手边。CE 的流程
- * 是"搜到 → 双击加入地址簿 → 之后只在地址簿里改/冻"，这边照同一套来。
+ * 是"搜到 → 加入地址簿 → 之后只在地址簿里改/冻"，这边照同一套来。
  *
  * 落盘用 memko-ui.track（纯文本、一行一条），与 memko-ui.layout 同一个位置：
- * 仓库根，已被 .gitignore 忽略。格式 addr<TAB>label<TAB>type_idx：
- *   - 地址用十六进制不带 0x（省一列宽度，读回来补 0x 前缀）
+ * 仓库根，已被 .gitignore 忽略。格式 expr<TAB>label<TAB>type_idx：
+ *   - 第一列是**表达式**，不是绝对地址：只有绝对地址的话，游戏一重启整本簿子
+ *     全变野指针；"模块+偏移链"才能跨存档/重开继续指同一个成员（语法见
+ *     resolve_addr_expr）。旧版文件第一列是不带 0x 的十六进制，读的时候补齐。
  *   - frozen 不落盘：冻结是会话态，重启后设备端那张表已经空了，
  *     存下来只会显示"冻结中"却其实没冻 —— 宁可显示真实状态。
- * 坏行（地址解析不了 / 列数不够）整行跳过，不阻塞后面的行。 */
+ * 坏行（表达式解析不了 / 列数不够）整行跳过，不阻塞后面的行。 */
 static const char *TRACK_PATH = "memko-ui.track";
+
+static std::string str_trim(const std::string &s) {
+    size_t a = 0, b = s.size();
+    auto sp = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    while (a < b && sp(s[a])) a++;
+    while (b > a && sp(s[b - 1])) b--;
+    return s.substr(a, b - a);
+}
+
+/* 单个数值 token：0x 十六进制或十进制，必须整段吃完。 */
+static bool parse_addr_token(const std::string &s, uint64_t *out) {
+    if (s.empty()) return false;
+    const char *p = s.c_str();
+    int base = 10;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        p += 2;
+        base = 16;
+    }
+    if (!*p) return false;
+    char *end = nullptr;
+    const unsigned long long v = strtoull(p, &end, base);
+    if (end == p || *end != '\0') return false;
+    *out = static_cast<uint64_t>(v);
+    return true;
+}
+
+/* 是否"单个绝对地址"（没有模块名、没有解引用级）。只有它是 false 的行才需要
+ * 每次刷新重新解析 —— 绝对地址在簿子里就该原样用，不必白跑一趟模块列表。 */
+static bool expr_is_plain_addr(const std::string &expr) {
+    const std::string s = str_trim(expr);
+    uint64_t v = 0;
+    return parse_addr_token(s, &v);
+}
+
+/* 模块列表 JSON → g_app.modules。F2 的异步路径与表达式解析的同步路径共用这一份，
+ * 免得两处对字段的假设漂移（base 是字符串、size 是数字，name 缺失时取路径尾名）。 */
+static uint64_t u64_from_json(const json_t &v) {
+    if (v.is_string()) return strtoull(v.get<std::string>().c_str(), nullptr, 0);
+    if (v.is_number_unsigned()) return v.get<uint64_t>();
+    if (v.is_number_integer()) return static_cast<uint64_t>(v.get<int64_t>());
+    return 0;
+}
+
+static void take_modules_json(const json_t &data) {
+    g_app.modules.clear();
+    if (!data.contains("modules") || !data["modules"].is_array()) return;
+    for (const auto &m : data["modules"]) {
+        module_row_t x;
+        x.base = u64_from_json(m.value("base", json_t()));
+        x.size = u64_from_json(m.value("size", json_t()));
+        x.name = m.value("name", std::string());
+        x.path = m.value("path", std::string());
+        if (x.name.empty()) {
+            const size_t slash = x.path.find_last_of('/');
+            x.name = (slash == std::string::npos) ? x.path : x.path.substr(slash + 1);
+        }
+        g_app.modules.push_back(x);
+    }
+}
+
+/* 解析表达式时可能还没开过 F2，模块列表是空的 —— 现拉一次。
+ * 不走 async：调用点是"用户点了添加/刷新"，几十毫秒的同步等待比一个半成品
+ * 状态机简单；失败就明确说拿不到，不留下"解析成功但地址是 0"的假象。 */
+static bool load_modules_sync() {
+    if (!g_app.modules.empty()) return true;
+    if (!g_app.sess || g_app.target_pid == 0) return false;
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_module_list", json_t::object());
+    if (!r.ok) {
+        logf("[模块] 拉取失败: %s", r.err.c_str());
+        return false;
+    }
+    take_modules_json(r.data);
+    return !g_app.modules.empty();
+}
+
+/* session 层把工具的 error 对象原样回成 JSON 文本，直接塞进 tooltip 或 96 字节的
+ * err 缓冲只会剩半截花括号。这里取 message；不是 JSON 就原样用（有些错误本来就是
+ * 纯文本）。 */
+static std::string err_text(const std::string &err) {
+    try {
+        const json_t j = json_t::parse(err);
+        if (j.contains("error") && j["error"].is_object()) return j["error"].value("message", err);
+        if (j.contains("message") && j["message"].is_string())
+            return j["message"].get<std::string>();
+    } catch (const std::exception &) {
+    }
+    return err;
+}
+
+/* ---- 地址表达式（CE 的 pointer path）----
+ * 语法只留一种写法，别的都拒绝，避免"看起来像支持的"歧义：
+ *   0x7ff6a1b2c3d4                       绝对地址（等价于旧格式）
+ *   libil2cpp.so+0x1a2b3c, 0x18, 0x2c0   模块内偏移 → 解引用 + 偏移 → 解引用 + 偏移
+ * 语义与 CE 一致：base+off0 是**指针位置**，读 8 字节得 p1，p1+off1 是下一个
+ * 指针位置……最后一级加完偏移得到的地址就是值本身（不再解引用）。
+ * 首段省略模块名、只给绝对地址时，后面的偏移同样按"读指针再加偏移"走。
+ * 失败必须给出人能看懂的层级信息（第几级、是读不到还是空指针），否则地址簿
+ * 里只会留下一个 — 和一句"解析失败"，等于让人猜。 */
+static bool resolve_addr_expr(const std::string &expr_in, uint64_t *out_addr, std::string *err) {
+    const std::string expr = str_trim(expr_in);
+    if (expr.empty()) {
+        *err = "表达式为空";
+        return false;
+    }
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        const size_t comma = expr.find(',', start);
+        parts.push_back(str_trim(
+            expr.substr(start, comma == std::string::npos ? std::string::npos : comma - start)));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    if (parts.empty() || parts[0].empty()) {
+        *err = "表达式为空";
+        return false;
+    }
+
+    uint64_t cur = 0;
+    if (!parse_addr_token(parts[0], &cur)) {
+        const size_t plus = parts[0].rfind('+');
+        if (plus == std::string::npos) {
+            *err = "首段既不是地址也不是「模块+偏移」";
+            return false;
+        }
+        const std::string mod = str_trim(parts[0].substr(0, plus));
+        uint64_t off = 0;
+        if (mod.empty() || !parse_addr_token(str_trim(parts[0].substr(plus + 1)), &off)) {
+            *err = "「模块+偏移」写法不对";
+            return false;
+        }
+        if (!load_modules_sync()) {
+            *err = "拿不到模块列表（先连接并 attach 目标进程）";
+            return false;
+        }
+        const module_row_t *hit = nullptr;
+        for (const auto &m : g_app.modules)
+            if (m.name == mod) {
+                hit = &m;
+                break;
+            }
+        if (!hit) /* 退一步做子串匹配：libil2cpp 这种带前缀/后缀的写法太常见 */
+            for (const auto &m : g_app.modules)
+                if (m.name.find(mod) != std::string::npos) {
+                    hit = &m;
+                    break;
+                }
+        if (!hit) {
+            *err = "模块未找到: " + mod;
+            return false;
+        }
+        cur = hit->base + off;
+    }
+
+    for (size_t i = 1; i < parts.size(); i++) {
+        uint64_t off = 0;
+        if (!parse_addr_token(parts[i], &off)) {
+            *err = "第 " + std::to_string(i) + " 级偏移不是数值";
+            return false;
+        }
+        char a[32];
+        snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(cur));
+        tool_result_t r =
+            call_tool(g_app.sess.get(), "memko_read", json_t{{"addr", a}, {"type", "qword"}});
+        if (!r.ok) {
+            *err = "第 " + std::to_string(i) + " 级读指针失败: " + err_text(r.err);
+            return false;
+        }
+        uint64_t p = 0;
+        if (r.data.contains("value_hex") && r.data["value_hex"].is_string())
+            p = strtoull(r.data["value_hex"].get<std::string>().c_str(), nullptr, 0);
+        else if (r.data.contains("value"))
+            p = u64_from_json(r.data["value"]);
+        if (p == 0) {
+            *err = "第 " + std::to_string(i) + " 级指针为空（上一级地址可能已变）";
+            return false;
+        }
+        cur = p + off;
+    }
+    if (cur == 0) {
+        *err = "解析结果为空地址";
+        return false;
+    }
+    *out_addr = cur;
+    return true;
+}
 
 static void track_save() {
     FILE *f = fopen(TRACK_PATH, "w");
@@ -995,14 +1194,15 @@ static void track_save() {
         logf("[地址簿] 保存失败（%s 不可写）", TRACK_PATH);
         return;
     }
+    auto flat = [](std::string s) {
+        for (size_t k = 0; k < s.size(); k++)
+            if (s[k] == '\t' || s[k] == '\n' || s[k] == '\r') s[k] = ' ';
+        return s;
+    };
     for (size_t i = 0; i < g_app.tracks.size(); i++) {
         const track_row_t &t = g_app.tracks[i];
-        /* 标签里若混进制表符/换行，会把一行拆成两条 —— 落盘时统一换成空格 */
-        std::string lab = t.label;
-        for (size_t k = 0; k < lab.size(); k++)
-            if (lab[k] == '\t' || lab[k] == '\n' || lab[k] == '\r') lab[k] = ' ';
-        fprintf(f, "%llx\t%s\t%d\n", static_cast<unsigned long long>(t.addr), lab.c_str(),
-                t.type_idx);
+        const std::string expr = t.expr[0] ? t.expr : t.addr_hex;
+        fprintf(f, "%s\t%s\t%d\n", flat(expr).c_str(), flat(t.label).c_str(), t.type_idx);
     }
     fclose(f);
 }
@@ -1018,13 +1218,26 @@ static void track_load() {
         char *p2 = strchr(p1 + 1, '\t');
         if (!p2) continue;
         *p2 = '\0';
-        uint64_t addr = strtoull(line, nullptr, 16);
-        if (addr == 0) continue;
+        std::string expr = str_trim(line);
+        if (expr.empty()) continue;
+        /* 旧格式（2026-12-07 之前）：第一列是裸十六进制地址。新格式一律带 0x 或
+         * 写成模块+偏移，所以"既没有 0x 也没有运算符"的只可能是旧行。 */
+        if (expr.find('+') == std::string::npos && expr.find(',') == std::string::npos &&
+            !(expr.size() > 1 && expr[0] == '0' && (expr[1] == 'x' || expr[1] == 'X')))
+            expr = "0x" + expr;
+
         track_row_t t;
-        t.addr = addr;
-        char hex[32];
-        snprintf(hex, sizeof(hex), "0x%llx", static_cast<unsigned long long>(addr));
-        t.addr_hex = hex;
+        snprintf(t.expr, sizeof(t.expr), "%s", expr.c_str());
+        t.chained = !expr_is_plain_addr(expr);
+        uint64_t addr = 0;
+        if (!t.chained && parse_addr_token(expr, &addr)) {
+            t.addr = addr;
+            char hex[32];
+            snprintf(hex, sizeof(hex), "0x%llx", static_cast<unsigned long long>(addr));
+            t.addr_hex = hex;
+        } else if (!t.chained) {
+            continue; /* 0 地址 / 解析不了：保留也没法读 */
+        }
         snprintf(t.label, sizeof(t.label), "%s", p1 + 1);
         int ty = atoi(p2 + 1);
         if (ty < 0 || ty > 5) ty = 2; /* 只支持定长整型/浮点；越界一律按 dword */
@@ -1041,7 +1254,16 @@ static int track_find(uint64_t addr) {
     return -1;
 }
 
-static void track_add(uint64_t addr, const char *label, int type_idx, const char *value) {
+static int track_find_expr(const std::string &expr) {
+    for (size_t i = 0; i < g_app.tracks.size(); i++)
+        if (expr == g_app.tracks[i].expr) return static_cast<int>(i);
+    return -1;
+}
+
+static bool track_read_one(int idx); /* 定义在下面；入簿后要立刻读一次 */
+
+static void track_add(uint64_t addr, const char *label, int type_idx, const char *value,
+                      const char *expr = nullptr) {
     if (addr == 0) return;
     if (track_find(addr) >= 0) {
         logf("[地址簿] 0x%llx 已在簿中", static_cast<unsigned long long>(addr));
@@ -1059,6 +1281,9 @@ static void track_add(uint64_t addr, const char *label, int type_idx, const char
     if (type_idx < 0 || type_idx > 5) type_idx = 2;
     t.type_idx = type_idx;
     snprintf(t.label, sizeof(t.label), "%s", (label && *label) ? label : "");
+    /* 没给表达式就是绝对地址：落盘时也写绝对地址，语义与"从结果表加入"一致 */
+    snprintf(t.expr, sizeof(t.expr), "%s", (expr && *expr) ? expr : hex);
+    t.chained = !expr_is_plain_addr(t.expr);
     if (value) {
         snprintf(t.value, sizeof(t.value), "%s", value);
         snprintf(t.edit, sizeof(t.edit), "%s", value);
@@ -1067,6 +1292,71 @@ static void track_add(uint64_t addr, const char *label, int type_idx, const char
     g_app.tracks.push_back(t);
     track_save();
     logf("[地址簿] 加入 %s%s%s", t.addr_hex.c_str(), t.label[0] ? " · " : "", t.label);
+    ui_publish("track_add");
+}
+
+/* 手动添加（CE 的 Add Address Manually，含 pointer path）：
+ * 绝对地址只校验格式；链条目当场解析一次，解析不通就不入簿 —— 存一条永远
+ * 读不出来的"僵尸地址"比拒绝更糟。入簿后立刻读一次值，值列不是空的。 */
+static void track_add_expr(const char *expr_in, const char *label, int type_idx) {
+    const std::string expr = str_trim(expr_in ? expr_in : "");
+    if (expr.empty()) {
+        logf("[地址簿] 表达式为空");
+        return;
+    }
+    if (g_app.tracks.size() >= 64) {
+        logf("[地址簿] 已满 64 条 —— 先删掉不再看的");
+        return;
+    }
+    const bool plain = expr_is_plain_addr(expr);
+    if (track_find_expr(expr) >= 0) {
+        logf("[地址簿] 表达式已在簿中: %s", expr.c_str());
+        return;
+    }
+    uint64_t addr = 0;
+    if (plain) {
+        if (!parse_addr_token(expr, &addr) || addr == 0) {
+            logf("[地址簿] 地址无效: %s", expr.c_str());
+            return;
+        }
+        if (track_find(addr) >= 0) {
+            logf("[地址簿] 0x%llx 已在簿中", static_cast<unsigned long long>(addr));
+            return;
+        }
+    } else {
+        if (!g_app.sess || g_app.target_pid == 0) {
+            logf("[地址簿] 链条目要先连接并 attach（模块基址与指针都要现场读）");
+            return;
+        }
+        std::string err;
+        if (!resolve_addr_expr(expr, &addr, &err)) {
+            logf("[地址簿] 解析失败: %s", err.c_str());
+            return;
+        }
+        if (track_find(addr) >= 0) {
+            logf("[地址簿] 解析到 0x%llx，已在簿中", static_cast<unsigned long long>(addr));
+            return;
+        }
+    }
+
+    track_row_t t;
+    t.addr = addr;
+    char hex[32];
+    snprintf(hex, sizeof(hex), "0x%llx", static_cast<unsigned long long>(addr));
+    t.addr_hex = hex;
+    t.type_idx = (type_idx < 0 || type_idx > 5) ? 2 : type_idx;
+    snprintf(t.label, sizeof(t.label), "%s", (label && *label) ? label : "");
+    snprintf(t.expr, sizeof(t.expr), "%s", expr.c_str());
+    t.chained = !plain;
+    g_app.tracks.push_back(t);
+    const int idx = static_cast<int>(g_app.tracks.size()) - 1;
+    track_save();
+    if (plain)
+        logf("[地址簿] 加入 %s%s%s", t.addr_hex.c_str(), t.label[0] ? " · " : "", t.label);
+    else
+        logf("[地址簿] 加入链条目 %s → 0x%llx%s%s", t.expr, static_cast<unsigned long long>(addr),
+             t.label[0] ? " · " : "", t.label);
+    track_read_one(idx);
     ui_publish("track_add");
 }
 
@@ -1124,6 +1414,7 @@ static void add_page_to_track(int n) {
         track_row_t t;
         t.addr = h.addr;
         t.addr_hex = h.addr_hex;
+        snprintf(t.expr, sizeof(t.expr), "%s", h.addr_hex.c_str());
         t.type_idx = ty;
         snprintf(t.value, sizeof(t.value), "%s", h.disp.c_str());
         snprintf(t.edit, sizeof(t.edit), "%s", h.disp.c_str());
@@ -1136,15 +1427,43 @@ static void add_page_to_track(int n) {
     ui_publish("track_add");
 }
 
+/* 链条目每次刷新都要重算：模块基址每次启动都不同，缓存的绝对地址过一夜就是
+ * 野指针。失败原因写进 t.err（给 tooltip），不要只写一行日志 —— 自动刷新时
+ * 日志是刷屏的，值列上的 — 需要能自己解释清楚。 */
+static bool track_resolve(track_row_t &t) {
+    if (!t.chained) return true;
+    if (!g_app.sess || g_app.target_pid == 0) {
+        snprintf(t.err, sizeof(t.err), "%s", "未连接 / 未 attach，链无法解析");
+        return false;
+    }
+    std::string err;
+    uint64_t addr = 0;
+    if (!resolve_addr_expr(t.expr, &addr, &err)) {
+        snprintf(t.err, sizeof(t.err), "%s", err.c_str());
+        return false;
+    }
+    t.addr = addr;
+    char hex[32];
+    snprintf(hex, sizeof(hex), "0x%llx", static_cast<unsigned long long>(addr));
+    t.addr_hex = hex;
+    t.err[0] = '\0';
+    return true;
+}
+
 /* 单行读值（同步）。地址簿条数在 64 以内，单次 wire 往返 ms 级，
  * 不值得为它引入一个 job —— 慢的是"全刷"，那也还是同步循环。 */
 static bool track_read_one(int idx) {
     if (!g_app.sess || idx < 0 || idx >= static_cast<int>(g_app.tracks.size())) return false;
     track_row_t &t = g_app.tracks[idx];
+    if (!track_resolve(t)) {
+        t.ok = false;
+        return false;
+    }
     tool_result_t r = call_tool(g_app.sess.get(), "memko_read",
                                 json_t{{"addr", t.addr_hex}, {"type", TYPE_NAMES[t.type_idx]}});
     if (!r.ok) {
         t.ok = false;
+        snprintf(t.err, sizeof(t.err), "%s", err_text(r.err).c_str());
         return false;
     }
     const json_t v = r.data.contains("value") ? r.data["value"] : json_t(nullptr);
@@ -1164,11 +1483,13 @@ static bool track_read_one(int idx) {
     /* 输入缓冲只在"用户没改过"时才跟着走：把 edit 当成可编辑的输入框，
      * 每次刷新都覆盖会让人打字打到一半被冲掉。 */
     if (!t.edit[0]) snprintf(t.edit, sizeof(t.edit), "%s", now);
+    t.err[0] = '\0';
     t.ok = true;
     return true;
 }
 
-static void track_refresh_all() {
+/* quiet = 自动刷新：0.5 秒一轮的日志会把有用信息顶没，失败原因留在 t.err 上 */
+static void track_refresh_all(bool quiet = false) {
     if (!g_app.sess) {
         logf("[地址簿] 先连接");
         return;
@@ -1177,10 +1498,21 @@ static void track_refresh_all() {
         logf("[地址簿] 先 attach 进程");
         return;
     }
-    int ok = 0;
-    for (size_t i = 0; i < g_app.tracks.size(); i++)
-        if (track_read_one(static_cast<int>(i))) ok++;
-    logf("[地址簿] 刷新 %d/%zu 条（读取失败的显示 —）", ok, g_app.tracks.size());
+    int ok = 0, bad = 0;
+    for (size_t i = 0; i < g_app.tracks.size(); i++) {
+        if (track_read_one(static_cast<int>(i))) {
+            ok++;
+        } else {
+            bad++;
+            /* 只点名前三条：64 条全挂时（比如换了进程）重复 64 行没有信息量 */
+            if (!quiet && bad <= 3)
+                logf("[地址簿] %s%s%s 失败: %s", g_app.tracks[i].addr_hex.c_str(),
+                     g_app.tracks[i].label[0] ? " · " : "", g_app.tracks[i].label,
+                     g_app.tracks[i].err);
+        }
+    }
+    if (!quiet)
+        logf("[地址簿] 刷新 %d/%zu 条（失败 %d 条，值列显示 —）", ok, g_app.tracks.size(), bad);
 }
 
 static void track_toggle_freeze(int idx) {
@@ -1326,7 +1658,7 @@ static void track_maybe_auto_refresh() {
     const double now = ImGui::GetTime();
     if (now - g_app.t_track < 0.5) return;
     g_app.t_track = now;
-    track_refresh_all();
+    track_refresh_all(/*quiet=*/true);
 }
 
 /* 结果页自动刷新：CE 看"值在变"就是靠反复读。1 秒一次整页现场读，
@@ -1647,16 +1979,6 @@ static void post_write_all() {
 // ===========================================================================
 namespace {
 
-static uint64_t json_num(const json_t &v) {
-    if (v.is_string()) {
-        const std::string t = v.get<std::string>();
-        return strtoull(t.c_str(), nullptr, 0);
-    }
-    if (v.is_number_unsigned()) return v.get<uint64_t>();
-    if (v.is_number_integer()) return static_cast<uint64_t>(v.get<int64_t>());
-    return 0;
-}
-
 struct modules_job_t {
     tool_result_t tr;
 };
@@ -1668,21 +1990,9 @@ static void apply_refresh_modules(modules_job_t *j) {
         logf("[模块] 失败: %s", j->tr.err.c_str());
         return;
     }
-    g_app.modules.clear();
-    if (j->tr.data.contains("modules") && j->tr.data["modules"].is_array()) {
-        for (const auto &m : j->tr.data["modules"]) {
-            module_row_t x;
-            x.base = json_num(m.value("base", json_t()));
-            x.size = json_num(m.value("size", json_t()));
-            x.name = m.value("name", std::string());
-            x.path = m.value("path", std::string());
-            if (x.name.empty()) {
-                const size_t slash = x.path.find_last_of('/');
-                x.name = (slash == std::string::npos) ? x.path : x.path.substr(slash + 1);
-            }
-            g_app.modules.push_back(x);
-        }
-    }
+    /* 解析规则只有一份（take_modules_json）：地址簿的链条目也会走同步拉取，
+     * 两处各写一遍迟早对不上。 */
+    take_modules_json(j->tr.data);
     g_app.module_sel = -1;
     logf("[模块] %zu 个", g_app.modules.size());
 }
@@ -2337,8 +2647,8 @@ static void ui_tick() {
 // 地址簿窗口（F4）
 // ===========================================================================
 /* 布局刻意做成"每行自包含"：标签 / 地址 / 类型 / 当前值 / 冻结 / 写入，
- * 一行内就能完成 CE 里最常用的三个动作（改值、冻结、删）。不做右键菜单，
- * 因为窗口里的行本来就是用户自己攒的少量条目，按钮直接放出来更快。
+ * 一行内就能完成 CE 里最常用的三个动作（改值、冻结、删）。跨视图的跳转放行右键，
+ * 因为一行已经 6 个控件，再塞按钮就挤不下了。
  * 每行 PushID(i) 是必须的：ImGui 的控件 ID 由"窗口 + ID 栈"决定，
  * 不加就会让 64 行的同名输入框互相抢焦点。 */
 static void draw_track_window() {
@@ -2371,12 +2681,41 @@ static void draw_track_window() {
     ImGui::SameLine();
     ImGui::TextDisabled("共 %zu / 64", g_app.tracks.size());
 
+    static const char *SHORT_TYPES[] = {"byte", "word", "dword", "qword", "float", "double"};
+
+    /* ---- 手动添加（CE 的 Add Address Manually）----
+     * 绝对地址只用来补一条手抄的地址；真正有用的是"模块+偏移链"：搜到一次、
+     * 存成链，游戏重开 / 换存档后刷新一下又指回同一个成员。链条目当场解析，
+     * 解析不通就不入簿 —— 存一条永远读不出来的僵尸地址比拒绝更糟。 */
+    ImGui::SetNextItemWidth(120);
+    ImGui::InputTextWithHint("##nlab", "标签（可选）", g_app.track_new_label,
+                             sizeof(g_app.track_new_label));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(320);
+    const bool expr_enter = ImGui::InputTextWithHint(
+        "##nexpr", "0x.. 或 libGame.so+0x1a2b, 0x18, 0x2c0", g_app.track_new_expr,
+        sizeof(g_app.track_new_expr), ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    ImGui::Combo("##nty", &g_app.track_new_type, SHORT_TYPES, 6);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(g_app.track_new_expr[0] == '\0');
+    if (ImGui::Button("添加") || expr_enter) {
+        track_add_expr(g_app.track_new_expr, g_app.track_new_label, g_app.track_new_type);
+        /* 地址清掉、标签留着：同一块结构体上常常连着添好几个成员 */
+        g_app.track_new_expr[0] = '\0';
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(
+            "表达式：绝对地址，或「模块+偏移, 偏移, ...」指针链（CE pointer path）。\n"
+            "链每次刷新重新解析，游戏重开 / 换存档后仍然有效。");
+
     if (!ready) {
         ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.35f, 1.0f),
                            "连接并 attach 进程后才能读值 / 写值 / 冻结");
     }
 
-    static const char *SHORT_TYPES[] = {"byte", "word", "dword", "qword", "float", "double"};
     int pending_del = -1;
 
     if (ImGui::BeginTable("track", 6,
@@ -2406,19 +2745,41 @@ static void draw_track_window() {
             }
 
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(t.addr_hex.c_str());
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("双击 = 填进指针窗口的地址框并复制");
-                if (ImGui::IsMouseDoubleClicked(0)) {
-                    snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "%s", t.addr_hex.c_str());
-                    copy_text(t.addr_hex);
+            /* 链条目地址前打 *：一列全是 0x 时，分不清哪些是"跟着模块走、重开还有效"
+             * 的，哪些是一夜就死的绝对地址。未解析出来时直接说明是链、不是坏值。 */
+            if (t.chained) {
+                ImGui::Text("*%s", t.addr_hex.empty() ? "(待解析)" : t.addr_hex.c_str());
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("指针链：%s\n%s\n双击 = 填进指针窗口的地址框并复制", t.expr,
+                                      t.err[0] ? t.err : "当前解析成功");
+                    if (ImGui::IsMouseDoubleClicked(0) && !t.addr_hex.empty()) {
+                        snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "%s", t.addr_hex.c_str());
+                        copy_text(t.addr_hex);
+                    }
+                }
+            } else {
+                ImGui::TextUnformatted(t.addr_hex.c_str());
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("双击 = 填进指针窗口的地址框并复制");
+                    if (ImGui::IsMouseDoubleClicked(0)) {
+                        snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "%s", t.addr_hex.c_str());
+                        copy_text(t.addr_hex);
+                    }
                 }
             }
-            /* 行右键：簿子 ↔ 结果表 ↔ 内存 三个视图之间的跳转都挂在这里，
-             * 不再往行里塞更多按钮（一行已经 6 个控件）。 */
+            /* 行右键：簿子 ↔ 结果表 ↔ 内存 三个视图之间的跳转、链条目的重解析
+             * 都挂在这里，不再往行里塞更多按钮（一行已经 6 个控件）。 */
             if (ImGui::BeginPopupContextItem("##trctx")) {
-                ImGui::TextDisabled("%s%s%s", t.addr_hex.c_str(), t.label[0] ? " · " : "", t.label);
+                ImGui::TextDisabled("%s%s%s", t.addr_hex.empty() ? "(待解析)" : t.addr_hex.c_str(),
+                                    t.label[0] ? " · " : "", t.label);
+                if (t.chained) {
+                    ImGui::TextDisabled("链: %s", t.expr);
+                    if (t.err[0]) ImGui::TextColored(ImVec4(0.9f, 0.5f, 0.45f, 1.0f), "%s", t.err);
+                }
                 ImGui::Separator();
+                /* 未解析出来的链条目没有地址：这三个动作对 0 地址没有意义，
+                 * 禁用而不是让它去打一次必然失败的读。 */
+                ImGui::BeginDisabled(t.addr == 0);
                 if (ImGui::MenuItem("定位到结果表")) locate_in_results(t.addr);
                 if (ImGui::MenuItem("看内存")) {
                     snprintf(g_app.view_addr, sizeof(g_app.view_addr), "%s", t.addr_hex.c_str());
@@ -2426,6 +2787,19 @@ static void draw_track_window() {
                     do_view();
                 }
                 if (ImGui::MenuItem("复制地址")) copy_text(t.addr_hex);
+                ImGui::EndDisabled();
+                if (t.chained) {
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("重新解析")) {
+                        const std::string before = t.addr_hex;
+                        if (track_resolve(t))
+                            logf("[地址簿] %s 解析成功 → %s", t.expr, t.addr_hex.c_str());
+                        else
+                            logf("[地址簿] %s 解析失败: %s（原地址 %s 保留）", t.expr, t.err,
+                                 before.c_str());
+                    }
+                    if (ImGui::MenuItem("复制表达式")) copy_text(t.expr);
+                }
                 ImGui::EndPopup();
             }
 
@@ -2436,7 +2810,9 @@ static void draw_track_window() {
             ImGui::TableSetColumnIndex(3);
             if (!t.ok) {
                 ImGui::TextColored(ImVec4(0.75f, 0.4f, 0.4f, 1.0f), "—");
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("还没读到值（未 attach / 地址失效）");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s",
+                                      t.err[0] ? t.err : "还没读到值（未 attach / 地址失效）");
             } else if (t.changed) {
                 ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "%s", t.value);
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("上次刷新时值变了");
@@ -3404,6 +3780,9 @@ int main(int argc, char **argv) {
     bool auto_search = false;
     bool auto_write_all = false; // 配合 --write-value；危险操作，见下方注释
     bool auto_analyze = false;   // --analyze：打开的指针窗口跑一次分析
+    char auto_track_expr[160] = "";
+    char auto_track_label[64] = "";
+    int auto_track_type = 2;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pid") && i + 1 < argc)
             auto_pid = atoi(argv[++i]);
@@ -3415,6 +3794,8 @@ int main(int argc, char **argv) {
             auto_write_all = true;
         else if (!strcmp(argv[i], "--modules"))
             g_app.show_modules = true;
+        else if (!strcmp(argv[i], "--track"))
+            g_app.show_track = true;
         else if (!strcmp(argv[i], "--pointer"))
             g_app.show_pointer = true;
         else if (!strcmp(argv[i], "--ptr-addr") && i + 1 < argc) {
@@ -3422,7 +3803,18 @@ int main(int argc, char **argv) {
             g_app.show_pointer = true;
         } else if (!strcmp(argv[i], "--analyze"))
             auto_analyze = true;
-        else if (!strcmp(argv[i], "--search"))
+        else if (!strcmp(argv[i], "--track-add") && i + 1 < argc)
+            snprintf(auto_track_expr, sizeof(auto_track_expr), "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--track-label") && i + 1 < argc)
+            snprintf(auto_track_label, sizeof(auto_track_label), "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--track-type") && i + 1 < argc) {
+            for (int t = 0; t < static_cast<int>(sizeof(TYPE_NAMES) / sizeof(TYPE_NAMES[0])); t++)
+                if (!strcmp(argv[i + 1], TYPE_NAMES[t])) {
+                    auto_track_type = t;
+                    break;
+                }
+            i++;
+        } else if (!strcmp(argv[i], "--search"))
             auto_search = true;
         else if (!strcmp(argv[i], "--value") && i + 1 < argc)
             snprintf(g_app.value_input, sizeof(g_app.value_input), "%s", argv[++i]);
@@ -3434,6 +3826,39 @@ int main(int argc, char **argv) {
                 }
             i++;
         }
+    }
+
+    /* --track-add：把一条地址 / 指针链表达式加进地址簿，打印解析结果后退出。
+     * 为什么留这个入口：地址簿的添加入口是 GUI 操作，脚本点不到；链条目的解析
+     * （模块基址 + 解引用）是这里最容易错的一段，回归时必须能自动化验证。
+     * 不建窗口、不写 context.json —— 本进程不是"界面在跑"，别让 AI 误判。 */
+    if (auto_track_expr[0]) {
+        if (auto_pid <= 0) {
+            printf("--track-add 需要 --pid <目标进程>\n");
+            return 2;
+        }
+        gg::server_config_t cfg;
+        if (!load_config(&cfg)) return 2;
+        g_app.ai_context = false;
+        g_app.sess = std::make_unique<gg::session_t>(cfg);
+        const tool_result_t at =
+            call_tool(g_app.sess.get(), "memko_attach", json_t{{"pid", auto_pid}});
+        if (!at.ok) {
+            printf("[attach] pid=%d 失败: %s\n", auto_pid, at.err.c_str());
+            fflush(stdout);
+            return 1;
+        }
+        g_app.target_pid = auto_pid;
+        g_app.target_name = at.data.value("name", std::string());
+        track_add_expr(auto_track_expr, auto_track_label, auto_track_type);
+        for (size_t i = 0; i < g_app.tracks.size(); i++) {
+            const track_row_t &t = g_app.tracks[i];
+            printf("[row] expr=%s addr=%s type=%s value=%s ok=%d%s%s\n", t.expr,
+                   t.addr_hex.empty() ? "-" : t.addr_hex.c_str(), TYPE_NAMES[t.type_idx], t.value,
+                   t.ok ? 1 : 0, t.err[0] ? " err=" : "", t.err);
+        }
+        fflush(stdout);
+        return g_app.tracks.empty() ? 1 : 0;
     }
 
     WNDCLASSEXW wc = {sizeof(wc), CS_CLASSDC, wnd_proc, 0L,      0L,       GetModuleHandle(nullptr),
