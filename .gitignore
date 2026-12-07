@@ -66,6 +66,8 @@ __pycache__/
 memko-ui.ini
 memko-ui.layout
 memko-ui-font.log
+# 地址簿（F4）内容：地址/标签/类型，属于使用者本地数据
+memko-ui.track
 
 # memko-ui / AI 联动的运行时共享文件（进程间通信，不该入库）
 build/gg-shared/

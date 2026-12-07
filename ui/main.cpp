@@ -136,6 +136,22 @@ struct module_row_t {
     std::string path;
 };
 
+/* 地址簿的一行（CE 的 address list）。为什么单独存而不复用 hits：
+ * hits 是"这一次搜索的结果页"，换搜索/refine/翻页就整页换掉；地址簿要跨搜索、
+ * 跨进程 attach、跨程序重启都还在，所以它自带标签、类型、上次读到的值，
+ * 并且落盘（见 TRACK_PATH）。 */
+struct track_row_t {
+    uint64_t addr = 0;
+    std::string addr_hex;
+    char label[64] = "";  /* 人给这格起的名（血量/金币/坐标…） */
+    int type_idx = 2;     /* 每行各自记类型：地址簿经常混着 dword 与 float */
+    char value[48] = "";  /* 上次读到的值（只用于展示与"变了没"的比较） */
+    char edit[48] = "";   /* 写入 / 冻结用的输入缓冲，默认填上次读到的值 */
+    bool frozen = false;  /* 本地记账：本窗口冻的才置位，外部冻的不认领 */
+    bool changed = false; /* 最近一次刷新与上次读到的值不同 */
+    bool ok = false;      /* 上次读成功（失败时值列显示 —） */
+};
+
 struct app_t {
     std::unique_ptr<gg::session_t> sess;
 
@@ -183,6 +199,15 @@ struct app_t {
     // 模块列表是 900+ 条（Android 上 boot.oat/framework 一大堆），必须带过滤框。
     bool show_modules = false;
     bool show_pointer = false;
+    /* ---- 地址簿（F4）----
+     * auto 是"开着窗口时每 500ms 重读一遍"。默认关：几十条地址每轮几十次
+     * wire 往返，让用户自己决定什么时候开始付这个代价（CE 也是手动/定时可选）。 */
+    bool show_track = false;
+    std::vector<track_row_t> tracks;
+    bool track_auto = false;
+    double t_track = 0.0;
+    /* 地址簿只在这些条件下才有意义：attach 了目标、没在跑长任务。
+     * 刷新时机的判定写在 track_maybe_auto_refresh() 里，别在 draw 里散着判。 */
     std::vector<module_row_t> modules;
     char module_filter[64] = "";
     int module_sel = -1;
@@ -797,6 +822,231 @@ static void do_unfreeze(uint64_t addr) {
         return;
     }
     logf("[解冻] %s", a);
+}
+
+// ===========================================================================
+// 地址簿（F4）—— CE 的 address list
+// ===========================================================================
+/* 为什么要有它：结果集是"这一次搜索的候选"，refine/undo/换搜索/翻页都会换掉整页，
+ * 而真正要盯的那几个值（血量、金币、坐标）需要跨搜索一直留在手边。CE 的流程
+ * 是"搜到 → 双击加入地址簿 → 之后只在地址簿里改/冻"，这边照同一套来。
+ *
+ * 落盘用 memko-ui.track（纯文本、一行一条），与 memko-ui.layout 同一个位置：
+ * 仓库根，已被 .gitignore 忽略。格式 addr<TAB>label<TAB>type_idx：
+ *   - 地址用十六进制不带 0x（省一列宽度，读回来补 0x 前缀）
+ *   - frozen 不落盘：冻结是会话态，重启后设备端那张表已经空了，
+ *     存下来只会显示"冻结中"却其实没冻 —— 宁可显示真实状态。
+ * 坏行（地址解析不了 / 列数不够）整行跳过，不阻塞后面的行。 */
+static const char *TRACK_PATH = "memko-ui.track";
+
+static void track_save() {
+    FILE *f = fopen(TRACK_PATH, "w");
+    if (!f) {
+        logf("[地址簿] 保存失败（%s 不可写）", TRACK_PATH);
+        return;
+    }
+    for (size_t i = 0; i < g_app.tracks.size(); i++) {
+        const track_row_t &t = g_app.tracks[i];
+        /* 标签里若混进制表符/换行，会把一行拆成两条 —— 落盘时统一换成空格 */
+        std::string lab = t.label;
+        for (size_t k = 0; k < lab.size(); k++)
+            if (lab[k] == '\t' || lab[k] == '\n' || lab[k] == '\r') lab[k] = ' ';
+        fprintf(f, "%llx\t%s\t%d\n", static_cast<unsigned long long>(t.addr), lab.c_str(),
+                t.type_idx);
+    }
+    fclose(f);
+}
+
+static void track_load() {
+    FILE *f = fopen(TRACK_PATH, "r");
+    if (!f) return; /* 首次运行：地址簿空着是正常状态 */
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *p1 = strchr(line, '\t');
+        if (!p1) continue;
+        *p1 = '\0';
+        char *p2 = strchr(p1 + 1, '\t');
+        if (!p2) continue;
+        *p2 = '\0';
+        uint64_t addr = strtoull(line, nullptr, 16);
+        if (addr == 0) continue;
+        track_row_t t;
+        t.addr = addr;
+        char hex[32];
+        snprintf(hex, sizeof(hex), "0x%llx", static_cast<unsigned long long>(addr));
+        t.addr_hex = hex;
+        snprintf(t.label, sizeof(t.label), "%s", p1 + 1);
+        int ty = atoi(p2 + 1);
+        if (ty < 0 || ty > 5) ty = 2; /* 只支持定长整型/浮点；越界一律按 dword */
+        t.type_idx = ty;
+        g_app.tracks.push_back(t);
+    }
+    fclose(f);
+    if (!g_app.tracks.empty()) logf("[地址簿] 载入 %zu 条（%s）", g_app.tracks.size(), TRACK_PATH);
+}
+
+static int track_find(uint64_t addr) {
+    for (size_t i = 0; i < g_app.tracks.size(); i++)
+        if (g_app.tracks[i].addr == addr) return static_cast<int>(i);
+    return -1;
+}
+
+static void track_add(uint64_t addr, const char *label, int type_idx, const char *value) {
+    if (addr == 0) return;
+    if (track_find(addr) >= 0) {
+        logf("[地址簿] 0x%llx 已在簿中", static_cast<unsigned long long>(addr));
+        return;
+    }
+    if (g_app.tracks.size() >= 64) {
+        logf("[地址簿] 已满 64 条 —— 先删掉不再看的");
+        return;
+    }
+    track_row_t t;
+    t.addr = addr;
+    char hex[32];
+    snprintf(hex, sizeof(hex), "0x%llx", static_cast<unsigned long long>(addr));
+    t.addr_hex = hex;
+    if (type_idx < 0 || type_idx > 5) type_idx = 2;
+    t.type_idx = type_idx;
+    snprintf(t.label, sizeof(t.label), "%s", (label && *label) ? label : "");
+    if (value) {
+        snprintf(t.value, sizeof(t.value), "%s", value);
+        snprintf(t.edit, sizeof(t.edit), "%s", value);
+        t.ok = true;
+    }
+    g_app.tracks.push_back(t);
+    track_save();
+    logf("[地址簿] 加入 %s%s%s", t.addr_hex.c_str(), t.label[0] ? " · " : "", t.label);
+    ui_publish("track_add");
+}
+
+static void track_remove(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(g_app.tracks.size())) return;
+    /* 删之前先解冻：簿里删掉却让它继续被冻着，是最容易"改了没效果"的坑 */
+    if (g_app.tracks[idx].frozen) do_unfreeze(g_app.tracks[idx].addr);
+    char hex[32];
+    snprintf(hex, sizeof(hex), "%s", g_app.tracks[idx].addr_hex.c_str());
+    g_app.tracks.erase(g_app.tracks.begin() + idx);
+    track_save();
+    logf("[地址簿] 移除 %s", hex);
+}
+
+/* 单行读值（同步）。地址簿条数在 64 以内，单次 wire 往返 ms 级，
+ * 不值得为它引入一个 job —— 慢的是"全刷"，那也还是同步循环。 */
+static bool track_read_one(int idx) {
+    if (!g_app.sess || idx < 0 || idx >= static_cast<int>(g_app.tracks.size())) return false;
+    track_row_t &t = g_app.tracks[idx];
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_read",
+                                json_t{{"addr", t.addr_hex}, {"type", TYPE_NAMES[t.type_idx]}});
+    if (!r.ok) {
+        t.ok = false;
+        return false;
+    }
+    const json_t v = r.data.contains("value") ? r.data["value"] : json_t(nullptr);
+    char now[48];
+    now[0] = '\0';
+    if (v.is_number_unsigned()) {
+        snprintf(now, sizeof(now), "%llu", static_cast<unsigned long long>(v.get<uint64_t>()));
+    } else if (v.is_number_integer()) {
+        snprintf(now, sizeof(now), "%lld", static_cast<long long>(v.get<int64_t>()));
+    } else if (v.is_number_float()) {
+        snprintf(now, sizeof(now), "%.7g", v.get<double>());
+    } else {
+        snprintf(now, sizeof(now), "%s", v.is_null() ? "?" : v.dump().c_str());
+    }
+    t.changed = t.ok && strcmp(now, t.value) != 0; /* 首次读到值不算"变了" */
+    snprintf(t.value, sizeof(t.value), "%s", now);
+    /* 输入缓冲只在"用户没改过"时才跟着走：把 edit 当成可编辑的输入框，
+     * 每次刷新都覆盖会让人打字打到一半被冲掉。 */
+    if (!t.edit[0]) snprintf(t.edit, sizeof(t.edit), "%s", now);
+    t.ok = true;
+    return true;
+}
+
+static void track_refresh_all() {
+    if (!g_app.sess) {
+        logf("[地址簿] 先连接");
+        return;
+    }
+    if (g_app.target_pid == 0) {
+        logf("[地址簿] 先 attach 进程");
+        return;
+    }
+    int ok = 0;
+    for (size_t i = 0; i < g_app.tracks.size(); i++)
+        if (track_read_one(static_cast<int>(i))) ok++;
+    logf("[地址簿] 刷新 %d/%zu 条（读取失败的显示 —）", ok, g_app.tracks.size());
+}
+
+static void track_toggle_freeze(int idx) {
+    if (!g_app.sess || idx < 0 || idx >= static_cast<int>(g_app.tracks.size())) return;
+    track_row_t &t = g_app.tracks[idx];
+    if (t.frozen) {
+        do_unfreeze(t.addr);
+        t.frozen = false;
+        return;
+    }
+    json_t args = {{"addr", t.addr_hex}, {"type", TYPE_NAMES[t.type_idx]}};
+    /* memko_freeze 的 value 是必填（服务端 schema required: addr+value），
+     * 而"锁住当前值"是地址簿里最常用的语义 —— 没填就现读一次再冻，
+     * 不能把空值传下去让服务端报参数错。 */
+    if (!t.edit[0] && !track_read_one(idx)) {
+        logf("[地址簿] %s 冻结前读值失败（未 attach 或地址失效）", t.addr_hex.c_str());
+        return;
+    }
+    if (!t.edit[0]) {
+        logf("[地址簿] %s 读到的值不可用，冻结跳过", t.addr_hex.c_str());
+        return;
+    }
+    args["value"] = std::string(t.edit);
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_freeze", args);
+    if (!r.ok) {
+        logf("[地址簿] 冻结 %s 失败: %s", t.addr_hex.c_str(), r.err.c_str());
+        return;
+    }
+    t.frozen = true;
+    logf("[地址簿] 冻结 %s%s%s = %s", t.addr_hex.c_str(), t.label[0] ? " · " : "", t.label, t.edit);
+}
+
+static void track_write(int idx) {
+    if (!g_app.sess || idx < 0 || idx >= static_cast<int>(g_app.tracks.size())) return;
+    track_row_t &t = g_app.tracks[idx];
+    if (!t.edit[0]) {
+        logf("[地址簿] 写入值不能为空");
+        return;
+    }
+    tool_result_t r = call_tool(
+        g_app.sess.get(), "memko_write",
+        json_t{{"addr", t.addr_hex}, {"type", TYPE_NAMES[t.type_idx]}, {"value", t.edit}});
+    if (!r.ok) {
+        logf("[地址簿] 写 %s 失败: %s", t.addr_hex.c_str(), r.err.c_str());
+        return;
+    }
+    logf("[地址簿] %s <- %s（%d 字节）", t.addr_hex.c_str(), t.edit, r.data.value("bytes", 0));
+    track_read_one(idx); /* 写完立刻读回，值列与设备端对齐 */
+}
+
+static void track_unfreeze_all() {
+    int n = 0;
+    for (size_t i = 0; i < g_app.tracks.size(); i++) {
+        if (!g_app.tracks[i].frozen) continue;
+        do_unfreeze(g_app.tracks[i].addr);
+        g_app.tracks[i].frozen = false;
+        n++;
+    }
+    logf("[地址簿] 已解冻 %d 条", n);
+}
+
+/* 自动刷新：只在窗口开着、连着、没有长任务在跑时，每 500ms 全刷一遍。
+ * 放在这里而不是 draw 里，是为了让"什么时候不发请求"只有一处判断。 */
+static void track_maybe_auto_refresh() {
+    if (!g_app.track_auto || !g_app.show_track || !g_app.sess) return;
+    if (g_app.tracks.empty() || g_app.target_pid == 0) return;
+    if (g_runner.busy()) return;
+    const double now = ImGui::GetTime();
+    if (now - g_app.t_track < 0.5) return;
+    g_app.t_track = now;
+    track_refresh_all();
 }
 
 /* 批量冻结 / 批量写入的共享 job。
@@ -1794,6 +2044,149 @@ static void ui_tick() {
 } // namespace
 
 // ===========================================================================
+// 地址簿窗口（F4）
+// ===========================================================================
+/* 布局刻意做成"每行自包含"：标签 / 地址 / 类型 / 当前值 / 冻结 / 写入，
+ * 一行内就能完成 CE 里最常用的三个动作（改值、冻结、删）。不做右键菜单，
+ * 因为窗口里的行本来就是用户自己攒的少量条目，按钮直接放出来更快。
+ * 每行 PushID(i) 是必须的：ImGui 的控件 ID 由"窗口 + ID 栈"决定，
+ * 不加就会让 64 行的同名输入框互相抢焦点。 */
+static void draw_track_window() {
+    if (!g_app.show_track) return;
+    ImGui::SetNextWindowSize(ImVec2(780, 470), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(400, 170), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("地址簿 (F4)", &g_app.show_track)) {
+        ImGui::End();
+        return;
+    }
+
+    const bool ready = g_app.sess && g_app.target_pid != 0;
+    ImGui::BeginDisabled(!ready || g_app.tracks.empty());
+    if (ImGui::Button("刷新全部")) track_refresh_all();
+    ImGui::SameLine();
+    if (ImGui::Button("全部解冻")) track_unfreeze_all();
+    ImGui::SameLine();
+    if (ImGui::Button("清空")) {
+        track_unfreeze_all();
+        g_app.tracks.clear();
+        track_save();
+        logf("[地址簿] 已清空");
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("自动 500ms", &g_app.track_auto);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("窗口开着、已 attach、没有长任务在跑时，每 0.5 秒重读一遍全部地址。\n"
+                          "条数多时每次刷新 = 条数 × 一次 wire 往返，按需再开。");
+    ImGui::SameLine();
+    ImGui::TextDisabled("共 %zu / 64", g_app.tracks.size());
+
+    if (!ready) {
+        ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.35f, 1.0f),
+                           "连接并 attach 进程后才能读值 / 写值 / 冻结");
+    }
+
+    static const char *SHORT_TYPES[] = {"byte", "word", "dword", "qword", "float", "double"};
+    int pending_del = -1;
+
+    if (ImGui::BeginTable("track", 6,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("标签", ImGuiTableColumnFlags_WidthFixed, 150);
+        ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 120);
+        ImGui::TableSetupColumn("类型", ImGuiTableColumnFlags_WidthFixed, 90);
+        ImGui::TableSetupColumn("当前值", ImGuiTableColumnFlags_WidthFixed, 120);
+        ImGui::TableSetupColumn("冻结", ImGuiTableColumnFlags_WidthFixed, 54);
+        ImGui::TableSetupColumn("写入 / 操作", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableHeadersRow();
+
+        for (int i = 0; i < static_cast<int>(g_app.tracks.size()); i++) {
+            track_row_t &t = g_app.tracks[i];
+            ImGui::TableNextRow();
+            ImGui::PushID(i);
+
+            ImGui::TableSetColumnIndex(0);
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputTextWithHint("##lab", "标签", t.label, sizeof(t.label),
+                                         ImGuiInputTextFlags_EnterReturnsTrue)) {
+                track_save();
+            } else if (ImGui::IsItemDeactivatedAfterEdit()) {
+                track_save();
+            }
+
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(t.addr_hex.c_str());
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("双击 = 填进指针窗口的地址框并复制");
+                if (ImGui::IsMouseDoubleClicked(0)) {
+                    snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "%s", t.addr_hex.c_str());
+                    if (::OpenClipboard(nullptr)) {
+                        ::EmptyClipboard();
+                        const int n = static_cast<int>(t.addr_hex.size()) + 1;
+                        if (HGLOBAL h = ::GlobalAlloc(GMEM_MOVEABLE, n)) {
+                            if (void *p = ::GlobalLock(h)) {
+                                memcpy(p, t.addr_hex.c_str(), n);
+                                ::GlobalUnlock(h);
+                                ::SetClipboardData(CF_TEXT, h);
+                            }
+                        }
+                        ::CloseClipboard();
+                    }
+                    logf("[地址簿] %s 已复制并填入指针地址框", t.addr_hex.c_str());
+                }
+            }
+
+            ImGui::TableSetColumnIndex(2);
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::Combo("##ty", &t.type_idx, SHORT_TYPES, 6)) track_save();
+
+            ImGui::TableSetColumnIndex(3);
+            if (!t.ok) {
+                ImGui::TextColored(ImVec4(0.75f, 0.4f, 0.4f, 1.0f), "—");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("还没读到值（未 attach / 地址失效）");
+            } else if (t.changed) {
+                ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "%s", t.value);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("上次刷新时值变了");
+            } else {
+                ImGui::TextUnformatted(t.value);
+            }
+
+            ImGui::TableSetColumnIndex(4);
+            ImGui::BeginDisabled(!ready);
+            if (t.frozen) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.5f, 0.45f, 1.0f));
+                if (ImGui::Button("解冻")) track_toggle_freeze(i);
+                ImGui::PopStyleColor();
+            } else {
+                if (ImGui::Button("冻结")) track_toggle_freeze(i);
+            }
+            ImGui::EndDisabled();
+
+
+            ImGui::TableSetColumnIndex(5);
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputTextWithHint("##val", "写入值", t.edit, sizeof(t.edit),
+                                     ImGuiInputTextFlags_EnterReturnsTrue);
+            const bool commit = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!ready);
+            if (ImGui::Button("写") || commit) track_write(i);
+            ImGui::SameLine();
+            if (ImGui::Button("读")) track_read_one(i);
+            ImGui::SameLine();
+            if (ImGui::Button("删")) pending_del = i;
+            ImGui::EndDisabled();
+
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (pending_del >= 0) track_remove(pending_del);
+    ImGui::End();
+}
+
+// ===========================================================================
 // 界面
 // ===========================================================================
 /* SameLine 不会换行：当前行剩下的宽度放不下 need_w 就另起一行，别让控件被窗口
@@ -1979,15 +2372,27 @@ static void draw_top_bar() {
         const ImGuiStyle &st = ImGui::GetStyle();
         const float bw = ImGui::CalcTextSize("模块").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("指针").x + st.FramePadding.x * 2.0f +
+                         ImGui::CalcTextSize("地址簿 (F4)").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("进程 (F1)").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("刷新进程列表").x + st.FramePadding.x * 2.0f +
-                         st.ItemSpacing.x * 3.0f;
+                         st.ItemSpacing.x * 4.0f;
         const float right_x = ImGui::GetWindowWidth() - st.WindowPadding.x - bw;
         if (ImGui::GetItemRectMax().x + st.ItemSpacing.x < right_x) ImGui::SameLine(right_x);
     }
     if (ImGui::Button("模块")) g_app.show_modules = true;
     ImGui::SameLine();
     if (ImGui::Button("指针")) g_app.show_pointer = true;
+    ImGui::SameLine();
+    /* 地址簿入口常驻顶栏：F4 是熟手路径，按钮是生手路径，两条都得有。
+     * 按钮上带条数，不用开窗也知道簿里攒了多少。 */
+    {
+        char lbl[64];
+        if (g_app.tracks.empty())
+            snprintf(lbl, sizeof(lbl), "地址簿 (F4)");
+        else
+            snprintf(lbl, sizeof(lbl), "地址簿 (F4) %zu", g_app.tracks.size());
+        if (ImGui::Button(lbl)) g_app.show_track = true;
+    }
     ImGui::SameLine();
     /* F1 的真身：与顶栏按钮共用 toggle_left_panel()，不是只画个字样。
      * 这是左栏拖到 0 之后的第一个回入口（第二个是常驻分隔条）。 */
@@ -2204,6 +2609,19 @@ static void draw_single_actions() {
     ImGui::SameLine();
     if (ImGui::Button("读值")) do_read_one(sel_addr);
     ImGui::EndDisabled();
+
+    /* CE 的核心动作"选中 → 加入地址簿"：把选中行的地址 + 当前搜索用的类型 +
+     * 该行已读到的值一起带进簿里，省掉手抄地址。值取 hits 里的 value 文本，
+     * 拿不到就留空，等第一次"刷新全部"时填。 */
+    ImGui::BeginDisabled(!has_sel);
+    if (ImGui::Button("★ 加入地址簿")) {
+        const hit_row_t &h = g_app.hits[g_app.hit_sel];
+        track_add(h.addr, "", g_app.type_idx, h.value.empty() ? nullptr : h.value.c_str());
+        g_app.show_track = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("把选中地址加入地址簿（F4），之后可在簿里改名/改类型/冻结/写值");
+    ImGui::EndDisabled();
 }
 
 static void draw_batch_actions() {
@@ -2266,6 +2684,8 @@ static void draw_ui() {
     // 快捷键：窗口标题里写了 F2/F3，这里必须真的响应，否则是虚假承诺。
     if (ImGui::IsKeyPressed(ImGuiKey_F2)) g_app.show_modules = !g_app.show_modules;
     if (ImGui::IsKeyPressed(ImGuiKey_F3)) g_app.show_pointer = !g_app.show_pointer;
+    /* F4 = 地址簿。CE 里的人一天要开无数次地址簿，给它一个跟 F2/F3 同级的键。 */
+    if (ImGui::IsKeyPressed(ImGuiKey_F4)) g_app.show_track = !g_app.show_track;
     /* F1 = 收起/展开进程栏。与顶栏"进程 (F1)"按钮同一条路径，
      * 保证左栏被拖到 0 之后至少有两条明确回入口。 */
     if (ImGui::IsKeyPressed(ImGuiKey_F1)) {
@@ -2379,6 +2799,8 @@ static void draw_ui() {
      * 先画它再画这两个，它们才会浮在上面。 */
     draw_modules_window();
     draw_pointer_window();
+    draw_track_window();
+    track_maybe_auto_refresh();
 }
 
 // ===========================================================================
@@ -2503,6 +2925,7 @@ int main(int argc, char **argv) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = "memko-ui.ini"; // 窗口布局落盘，下次启动保持
     load_layout();                   // 自绘分隔条的宽高（独立小文件，见 LAYOUT_PATH）
+    track_load();                    // 地址簿内容（memko-ui.track，一行一条）
     ImGui::StyleColorsDark();
     load_fonts();
     {
