@@ -248,11 +248,17 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	 * 全量搜索时目标进程 concurrent munmap() 会释放页表页，我们在锁外继续
 	 * 解引用 pte 就是 use-after-free。
 	 * 锁粒度是单次 read()（agentd 侧按 ≤256KB 切块），不会长时间卡住目标进程。
-	 * down_read_mmap_lock() 依赖 mm_struct 偏移自探测：探测失败时返回非 0，
-	 * 此时 lock_held 保持 0，退化为原来的无锁行为（不引入新故障，只是没修好竞态）。 */
+	 * down_read_mmap_lock() 依赖 mm_struct 偏移自探测：探测失败 / 候选非法时返回
+	 * 非 0，本路径直接 -EAGAIN 报错给上层重试，不退化成无锁遍历。 */
 	lock_task = pid_task(proc_pid_struct, PIDTYPE_PID);
 	lock_mm = lock_task ? get_task_mm(lock_task) : NULL;
-	if (lock_mm && down_read_mmap_lock(lock_mm) == 0) {
+	if (lock_mm) {
+		/* 探测失败 / 候选非法时不许退化成无锁遍历页表：并发 munmap 释放页表页
+		 * 就是 use-after-free。显式报错给上层重试，不抱着错锁硬走。 */
+		if (down_read_mmap_lock(lock_mm) != 0) {
+			mmput(lock_mm);
+			return -EAGAIN;
+		}
 		lock_held = 1;
 	}
 
@@ -371,7 +377,12 @@ static ssize_t write_process_memory(struct pid * proc_pid_struct, struct ioctl_r
 	 * 否则目标进程 munmap 会释放页表页（写页表 = 更危险的 UAF 形态）。 */
 	lock_task = pid_task(proc_pid_struct, PIDTYPE_PID);
 	lock_mm = lock_task ? get_task_mm(lock_task) : NULL;
-	if (lock_mm && down_read_mmap_lock(lock_mm) == 0) {
+	if (lock_mm) {
+		/* 同读路径：锁不可用时显式报错，不做无锁页表遍历（写页表 UAF 更危险）。 */
+		if (down_read_mmap_lock(lock_mm) != 0) {
+			mmput(lock_mm);
+			return -EAGAIN;
+		}
 		lock_held = 1;
 	}
 
