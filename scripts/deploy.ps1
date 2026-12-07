@@ -109,19 +109,38 @@ function Assert-KoFreshness([string]$KoPath) {
         return
     }
 
-    $srcDir = "$Root\build\rwProcMem33\rwProcMem33Module\rw_driver"
+    # 对照源码目录取产物清单（<ko>.json）里的 src_dir 字段：rw/brk 共用这段逻辑，
+    # 不再写死旧的 build/rwProcMem33 副本路径。src_dir 是相对仓库根的 ko/ 路径。
+    $manifest = "$KoPath.json"
+    if (-not (Test-Path -LiteralPath $manifest)) {
+        throw "缺少构建清单: $manifest（读不到 src_dir，无法对照 ko/ 事实源校验新鲜度）"
+    }
+    try {
+        $meta = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        throw "构建清单解析失败: $manifest（$_）"
+    }
+    if (-not $meta.src_dir) {
+        throw "构建清单 $manifest 缺少 src_dir 字段，无法确定对照的 ko/ 源码目录"
+    }
+    $srcDir = Join-Path $Root ($meta.src_dir -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $srcDir)) {
+        throw "清单 src_dir 指向的源码目录不存在: $srcDir"
+    }
+
     $ErrorActionPreference = 'Continue'
     $out = & python $fpScript $srcDir --root $Root --verify $KoPath 2>&1
     $rc = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'
 
     switch ($rc) {
-        0 { Write-Host "  源码新鲜度: $out（与当前源码一致）" -ForegroundColor DarkGreen }
+        0 { Write-Host "  源码新鲜度: $out（与 ko/ 事实源一致：$($meta.src_dir)）" -ForegroundColor DarkGreen }
         1 {
-            Write-Host "  [FAIL] 拒绝部署：产物与源码对不上" -ForegroundColor Red
+            Write-Host "  [FAIL] 拒绝部署：产物与 ko/ 事实源对不上" -ForegroundColor Red
             $out | ForEach-Object { Write-Host "         $_" -ForegroundColor Red }
-            Write-Host "         先跑: scripts\build_ko.bat rw" -ForegroundColor Yellow
-            throw "stale artifact（产物不是当前源码编的）"
+            Write-Host "         对照目录: $($meta.src_dir)（ko/ 为唯一事实源，build/rwProcMem33/ 已冻结废弃）" -ForegroundColor Yellow
+            Write-Host "         先重建: scripts\build_ko.bat（WSL 包装）或 bash scripts/build_ko.sh，再部署" -ForegroundColor Yellow
+            throw "stale artifact（产物不是当前 ko/ 源码编的）"
         }
         3 { Write-Host "  [WARN] 缺少构建清单，无法判断新鲜度" -ForegroundColor Yellow }
         default { throw "源码新鲜度检查失败 (rc=$rc): $out" }

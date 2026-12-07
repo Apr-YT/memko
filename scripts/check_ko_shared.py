@@ -76,8 +76,8 @@ def main(argv):
 
     if bad:
         sys.stderr.write(
-            "[ko-shared] %d 处分叉。这两个模块是独立构建的，共享逻辑要手动同步"
-            "（改完记得同时更新 build/rwProcMem33/ 下的工作副本）。\n" % bad
+            "[ko-shared] %d 处分叉。这两个模块独立构建，共享逻辑要在 "
+            "ko/rw-driver 与 ko/brk-driver 两份同名头文件里各自手动同步，改完跑构建。\n" % bad
         )
         return 1
     return 0

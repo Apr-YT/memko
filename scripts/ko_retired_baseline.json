@@ -1,0 +1,72 @@
+{
+  "generated_at": "2026-12-07",
+  "pairs": {
+    "brk-driver": {
+      "files": {
+        "Makefile": "101592190f55331b043475b9bab0bada9a6e605eb2cdb50622da7c272e544c7b",
+        "anon_channel.h": "6aca7777eb4328c3c6ccd3d64d12f8e097a8400544796be54afa957ce5f0d99f",
+        "anti_ptrace_detection.h": "8614b48f2b16631574135013a06f0a6a7a29e5c7a5427a0febc8959c72f065a0",
+        "api_proxy.h": "7f809a6819a9450beaae97ef23400e5356016a22a7dc5acbe36bef5488f33540",
+        "arm64_register_helper.h": "5174a4c674a988a470c37145f50adbc91c9dfa9eb61e306e0e666a5fabd7c88f",
+        "brk_driver.c": "4184841323aa02b9c6b10e36de1033ec1accea3ac2efa624f3e74342c3bf07d5",
+        "brk_driver.h": "9128b6785084947e8b7b7ad5db61d9b9016e4918aeeb207f44df0da2197fb9d6",
+        "brk_proc.c": "73d89e9ca46a80bc2be3a0155f7dfcb8cf7174baf28370dc94ccd6fa64ea57e0",
+        "brk_proc.h": "0fc69e76e7c6f9ccd1f66798dcf17647d9743ca549a308f3e3b39eadb320aa49",
+        "cfi_bypass.h": "d26b53bb0aad33f1dd506d7cb8d9c2a18985e929584f1589571e58135fe8afb9",
+        "cvector.h": "5e133c669bfec07c62a115cd26ebebc9e234145ee454d823d8f3dea872eda769",
+        "hide_debugfs_kprobes.h": "b7a6b1a8edd70e9e913ae1432bbf596704e76ccb5794ce30a49ddfa5c2e070d0",
+        "hide_procfs_dir.h": "817e755c341a8e1cbfd4a19a8e98424ffb07136d8311bc8fbc3e577b9964671c",
+        "kallsyms_lookup_api.h": "150236b0dc19ec774c90686c274fcda5ac7f55e5a33b54669c0c90cfa2f3123d",
+        "proc_pid.h": "acb6bbb8e9048eb77c88bed0c8e0e2a9e95d62a7596ab18ba0a20e3b05f42ec8",
+        "rw_symbol_lookup.h": "96610d4685e16652508522726ad32c3a99fb7c9f8d8d4db13677623b1b94ed84",
+        "ver_control.h": "ab74ddb466a42106753df698427accdb0baec6b4d3bf3064071b1223c146ede6"
+      },
+      "retired_sub": "hwBreakpointProcModule/brk_driver"
+    },
+    "rw-driver": {
+      "files": {
+        "Makefile": "5014f509e416ca3f558a8c0d77bfb51456803506863b91086ad9bb799fca96ed",
+        "anon_channel.h": "2c7e20608263f1da93b78b443a8447468e359be7046d2ee6c205727bffaf3771",
+        "anon_ring.h": "e68cdb184cebdc275e17d1f976ce6379dc02514c7c5daa05c5755a67a931d9da",
+        "api_proxy.h": "daac0a4d3bdee6a974a8b64d898f69ac10d7b09d4d0a0eb5c03c586261efc610",
+        "cfi_bypass.h": "d26b53bb0aad33f1dd506d7cb8d9c2a18985e929584f1589571e58135fe8afb9",
+        "hide_debugfs_kprobes.h": "b7a6b1a8edd70e9e913ae1432bbf596704e76ccb5794ce30a49ddfa5c2e070d0",
+        "hide_procfs_dir.h": "817e755c341a8e1cbfd4a19a8e98424ffb07136d8311bc8fbc3e577b9964671c",
+        "linux_kernel_api.h": "b05ae23a5a2d6ee061525f0692f1e346cf5319fdcc388b9d8d0d56c6a3cfbea0",
+        "memko_touch.c": "c83d08b4be973444ebb1a88dccf0294d20cc2011c9c5391064204b39f20e9008",
+        "memko_touch.h": "7217f868079cca67a1595bb230c5871b4898ad4472780bff7616acb424043e57",
+        "phy_mem.h": "5d67020de852c8b2ef49d204cef84a96dbb91ae5630e3a8ac4699e57252d3451",
+        "phy_mem_auto_offset.h": "751881aed7ded1828896eb23e6afd95e759e8f321f0f9b2c21b37de62b613417",
+        "phy_mem_fast.h": "01296dc542be01aa0808984de16b72b89e12c5e023111c7ec94a95d7a374d9c6",
+        "proc_cmdline.h": "fdf67c132fb3de2570721cbeeb306a863dcfc0803a456db04389c17fe87f8bfe",
+        "proc_cmdline_auto_offset.h": "5336ef9472034c837cec4ba2e0c66572166273c6ea54e1434073a6cb135b73d7",
+        "proc_list.h": "1f1f0358f6a1f9b59ab90062602034d9ce69a47d4dbfd3f37851d62e42006e34",
+        "proc_list_auto_offset.h": "1a515f3527ad3416f33b16c08152c991539c01572e5b71d9f486193488a46df4",
+        "proc_maps.h": "6db8e4344cf01e39d3baa1d15e305eceee580624c35b46bae69b6327f63a1be9",
+        "proc_maps_auto_offset.h": "0898e8922ed3de48248f171ed81d66045bf5819739c5d53e7ec75b8966e7984d",
+        "proc_rss.h": "3274b0f2c1d1eb4d7d4247c5972c6de4a9071a6108d2f8afce3f2a64203223df",
+        "rw_driver.c": "5e397cf785dd0dedf8a074d306e9bbc364dd1710cc754f0037ac0b9687d9cc8e",
+        "rw_driver.h": "112947fa1bc1f218c4f5263a1f1b3cc86774f777dee50f19c07bf90c9b1c826c",
+        "rw_symbol_lookup.h": "96610d4685e16652508522726ad32c3a99fb7c9f8d8d4db13677623b1b94ed84",
+        "ver_control.h": "66b6135f4d8a9a9e879fc50f5c6e5c7b6bf0e5dd3a04a1ff8997a00827cd6556"
+      },
+      "retired_sub": "rwProcMem33Module/rw_driver"
+    }
+  },
+  "purpose": "迁移时刻 build/rwProcMem33/ 废弃目录源码文件哈希基线；check_ko_src_sync.py 只比对现状 vs 本基线，不做 ko/ 两边对账。",
+  "schema": 1,
+  "scope": {
+    "exclude_suffixes": [
+      ".mod.c",
+      ".mod.o"
+    ],
+    "ext": [
+      ".c",
+      ".h",
+      ".S"
+    ],
+    "names": [
+      "Makefile"
+    ]
+  }
+}
