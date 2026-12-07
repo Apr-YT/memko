@@ -25,9 +25,11 @@
 | 指针链怎么搜、有什么限制 | [POINTER_PATH.md](engineering/POINTER_PATH.md) |
 | UE4 对象/坐标怎么定位 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) + [reference/UE4_ESP_TECH.md](reference/UE4_ESP_TECH.md) |
 | 某个名字为什么这么叫、要不要改 | [NAMING.md](engineering/NAMING.md) |
+| 某个词在本仓指什么、能不能换个叫法 | [GLOSSARY.md](engineering/GLOSSARY.md) |
+| 动手前怎么对齐、收尾怎么审 | [WORKFLOW.md](engineering/WORKFLOW.md) |
 | 某次改动当时怎么想的 | [archive/](archive/)（尤其 DELIVERY_LOG_2026H2.md） |
 
-## 工程文档（`engineering/`，15 篇）
+## 工程文档（`engineering/`，17 篇）
 
 **现状类**——事实必须准，数字一律指向 PROJECT_MAP：
 
@@ -52,6 +54,8 @@
 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) | UE4 反射定位方法：签名→命中→反汇编→全局地址。 |
 | [DEVICE_PROBE.md](engineering/DEVICE_PROBE.md) | 绕过 MCP，直接用探针从设备读数据。 |
 | [NAMING.md](engineering/NAMING.md) | 命名审计：目录/文件/标识符/对外契约对不上的地方，四波改法与代价。 |
+| [GLOSSARY.md](engineering/GLOSSARY.md) | 术语表：一个词只留一个正名，别名在此收编，数字一律指向 PROJECT_MAP。 |
+| [WORKFLOW.md](engineering/WORKFLOW.md) | 动手前的对齐、实现时先让检查红、收尾的三轴审查与判据。 |
 
 `audit/REVIEW_2026-12-01.md` 是最近一次代码审查记录（未合并项在 BACKLOG）。
 `audit/AUDIT_FIX_2026-12-06.md` 是外部审计的修复回执：12 条怎么改的、验到哪一步、

@@ -71,6 +71,8 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 
   `check_ko_src_sync.py` 比对两边
 - 改任何文件名/目录名/标识符前先看 `docs/engineering/NAMING.md`：哪些能改、哪些是
   wire 契约不能改、改一次要同步哪几个脚本常量
+- **流程**：动行为或契约前按 `docs/engineering/WORKFLOW.md` 对齐；收尾按它的三轴审查。
+  术语用 `docs/engineering/GLOSSARY.md` 的正名，不另造同义词
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知
