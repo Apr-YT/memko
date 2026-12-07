@@ -174,6 +174,9 @@ struct app_t {
     std::vector<hit_row_t> hits;
     int64_t hit_total = 0;
     int hit_sel = -1;
+    /* 键盘/右键改了选中行之后，下一帧要把这行滚进可视区 —— 只发一次，
+     * 否则用户手动滚走会被每帧拽回来。 */
+    bool scroll_to_sel = false;
     // 结果分页：几万条时不可能都看，翻页比"调大显示上限再卡一下"实用。
     // 所有"重新搜索"的入口都要把 page_offset 归零，否则会停在第 N 页看不到新结果。
     int64_t page_offset = 0;
@@ -518,6 +521,7 @@ static void refresh_results(int limit) {
         }
     }
     g_app.hit_sel = -1;
+    g_app.scroll_to_sel = false;        /* 换了页/换了结果集，别把上一页的滚动目标留给新页 */
     g_app.total_seen = g_app.hit_total; // 本地刚刷过，这个数字就是基准
     logf("[结果] 总数 %lld，本页 %zu 条（offset=%lld）", static_cast<long long>(g_app.hit_total),
          g_app.hits.size(), static_cast<long long>(g_app.page_offset));
@@ -827,6 +831,13 @@ static void do_unfreeze(uint64_t addr) {
 // ===========================================================================
 // 地址簿（F4）—— CE 的 address list
 // ===========================================================================
+/* 复制到剪贴板统一走这里：imgui 的 SetClipboardText 由 Win32 后端落成
+ * CF_UNICODETEXT，比自己开 OpenClipboard + GlobalAlloc 那套样板短，
+ * 也不会因为别的进程占着剪贴板而静默失败。 */
+static void copy_text(const std::string &s) {
+    ImGui::SetClipboardText(s.c_str());
+    logf("[复制] %s", s.c_str());
+}
 /* 为什么要有它：结果集是"这一次搜索的候选"，refine/undo/换搜索/翻页都会换掉整页，
  * 而真正要盯的那几个值（血量、金币、坐标）需要跨搜索一直留在手边。CE 的流程
  * 是"搜到 → 双击加入地址簿 → 之后只在地址簿里改/冻"，这边照同一套来。
@@ -2121,19 +2132,7 @@ static void draw_track_window() {
                 ImGui::SetTooltip("双击 = 填进指针窗口的地址框并复制");
                 if (ImGui::IsMouseDoubleClicked(0)) {
                     snprintf(g_app.ptr_addr, sizeof(g_app.ptr_addr), "%s", t.addr_hex.c_str());
-                    if (::OpenClipboard(nullptr)) {
-                        ::EmptyClipboard();
-                        const int n = static_cast<int>(t.addr_hex.size()) + 1;
-                        if (HGLOBAL h = ::GlobalAlloc(GMEM_MOVEABLE, n)) {
-                            if (void *p = ::GlobalLock(h)) {
-                                memcpy(p, t.addr_hex.c_str(), n);
-                                ::GlobalUnlock(h);
-                                ::SetClipboardData(CF_TEXT, h);
-                            }
-                        }
-                        ::CloseClipboard();
-                    }
-                    logf("[地址簿] %s 已复制并填入指针地址框", t.addr_hex.c_str());
+                    copy_text(t.addr_hex);
                 }
             }
 
@@ -2442,7 +2441,7 @@ static void draw_top_bar() {
     ImGui::SameLine();
     ImGui::TextDisabled("显示上限");
     same_line_or_wrap(260.0f);
-    ImGui::TextDisabled("（单击选中，双击=按当前类型读值）");
+    ImGui::TextDisabled("（单击选中 · 双击读值 · ↑↓ 选行 · 回车读值 · 右键菜单）");
 
     if (!g_app.ai_note.empty() && ImGui::GetTime() - g_app.ai_note_t < 6.0) {
         /* 右对齐，但只在真放得下时才跳过去 —— 长提示在窄窗下宁可跟在后面，
@@ -2541,6 +2540,44 @@ static void draw_search_panel() {
 static void draw_results() {
     // 计数 / 翻页 / 显示上限 / 操作提示都搬到顶栏状态带了（draw_top_bar 第 2 行），
     // 这里只剩表本身：每一行标题都是从中列高度里扣的。
+
+    /* 键盘导航（CE 里手是不离开键盘的：上下选行、回车读值）。
+     * 只在"焦点不在任何输入框"时生效 —— 否则在写入值框里按上键会被吃掉，
+     * 变成"光标没动但选中行跳了"这种诡异体验。 */
+    const int n_rows = static_cast<int>(g_app.hits.size());
+    if (!ImGui::GetIO().WantTextInput && n_rows > 0) {
+        int delta = 0;
+        /* Home/End 直接跳首尾：一页 1000 条时按 20 行一步翻太慢。 */
+        if (ImGui::IsKeyPressed(ImGuiKey_Home)) {
+            g_app.hit_sel = 0;
+            g_app.scroll_to_sel = true;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_End)) {
+            g_app.hit_sel = n_rows - 1;
+            g_app.scroll_to_sel = true;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) delta = 1;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) delta = -1;
+        if (ImGui::IsKeyPressed(ImGuiKey_PageDown)) delta = 20;
+        if (ImGui::IsKeyPressed(ImGuiKey_PageUp)) delta = -20;
+        if (delta != 0) {
+            int sel = g_app.hit_sel;
+            if (sel < 0)
+                sel = delta > 0 ? 0 : n_rows - 1;
+            else
+                sel += delta;
+            if (sel < 0) sel = 0;
+            if (sel > n_rows - 1) sel = n_rows - 1;
+            if (sel != g_app.hit_sel) {
+                g_app.hit_sel = sel;
+                g_app.scroll_to_sel = true;
+            }
+        }
+        if (g_app.hit_sel >= 0 &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)))
+            do_read_one(g_app.hits[g_app.hit_sel].addr);
+    }
+
     if (ImGui::BeginTable("hits", 3,
                           ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
@@ -2551,11 +2588,27 @@ static void draw_results() {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
 
+        /* 键盘选中的行可能在视口外（clipper 根本不会画它），所以滚动要在这里主动做：
+         * 行高按"一行文字 + 单元格内边距"算，超出上下边界就把它拉到中间。
+         * 只在 scroll_to_sel 那一帧算一次，用户自己滚滚轮不会被拽回去。 */
+        const float row_h = ImGui::GetTextLineHeight() + ImGui::GetStyle().CellPadding.y * 2.0f;
+        if (g_app.scroll_to_sel && g_app.hit_sel >= 0) {
+            g_app.scroll_to_sel = false;
+            const float y = g_app.hits.empty() ? 0.0f : g_app.hit_sel * row_h;
+            const float top = ImGui::GetScrollY();
+            const float view = ImGui::GetWindowHeight() - row_h; /* 减掉表头 */
+            if (y < top || y + row_h > top + view) {
+                float target = y - view * 0.5f;
+                if (target < 0.0f) target = 0.0f;
+                ImGui::SetScrollY(target);
+            }
+        }
+
         /* 只画可见行：一页最多 10000 条，逐行 TableNextRow+Text 是每帧 O(n) 的
          * 布局与顶点生成（万级行 = 每帧几万个 widget），而屏幕上一屏只看得见
          * 二三十行。地址列用 refresh_results 预算好的 addr_hex，不再每帧 snprintf。 */
         ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(g_app.hits.size()));
+        clipper.Begin(n_rows);
         while (clipper.Step()) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
                 const hit_row_t &h = g_app.hits[i];
@@ -2563,9 +2616,14 @@ static void draw_results() {
                 ImGui::TableSetColumnIndex(0);
                 ImGui::PushID(i);
                 bool sel = (g_app.hit_sel == i);
-                if (ImGui::Selectable(h.addr_hex.c_str(), sel,
-                                      ImGuiSelectableFlags_SpanAllColumns |
-                                          ImGuiSelectableFlags_AllowDoubleClick)) {
+                /* 行本身不吃 imgui 的键盘导航：本文件自己处理上下键（见函数开头），
+                 * 两套一起吃会让选中行一次跳两行。右键菜单在弹窗里，不受这个标志影响。 */
+                ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+                const bool clicked = ImGui::Selectable(h.addr_hex.c_str(), sel,
+                                                       ImGuiSelectableFlags_SpanAllColumns |
+                                                           ImGuiSelectableFlags_AllowDoubleClick);
+                ImGui::PopItemFlag();
+                if (clicked) {
                     g_app.hit_sel = i;
                     if (ImGui::IsMouseDoubleClicked(0)) do_read_one(h.addr);
                 }
@@ -2573,6 +2631,32 @@ static void draw_results() {
                 ImGui::TextUnformatted(h.value.c_str());
                 ImGui::TableSetColumnIndex(2);
                 ImGui::TextUnformatted(h.value_hex.c_str());
+
+                /* 右键菜单：挂在行上而不是全局，右键点哪行就是哪行 —— 先把选中行
+                 * 设成被点的行，后面所有动作（写/冻/加入簿）都作用在同一行，
+                 * 不会出现"右键 A 行、按钮却打了 B 行"的错配。 */
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) g_app.hit_sel = i;
+                if (ImGui::BeginPopupContextItem("##rowctx")) {
+                    ImGui::TextDisabled("0x%llx", static_cast<unsigned long long>(h.addr));
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("读值")) do_read_one(h.addr);
+                    ImGui::BeginDisabled(!g_app.write_input[0]);
+                    if (ImGui::MenuItem("写入（右栏的值）")) do_write(h.addr);
+                    if (ImGui::MenuItem("冻结（右栏的值）")) do_freeze(h.addr, g_app.write_input);
+                    ImGui::EndDisabled();
+                    if (ImGui::MenuItem("解冻")) do_unfreeze(h.addr);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("加入地址簿")) {
+                        track_add(h.addr, "", g_app.type_idx,
+                                  h.value.empty() ? nullptr : h.value.c_str());
+                        g_app.show_track = true;
+                    }
+                    if (ImGui::MenuItem("复制地址")) copy_text(h.addr_hex);
+                    if (ImGui::MenuItem("复制值")) copy_text(h.value);
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("关闭")) ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
                 ImGui::PopID();
             }
         }
