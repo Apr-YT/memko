@@ -132,8 +132,19 @@ static void memko_touch_worker(struct work_struct *w) {
  * input_dev->name，所以匹配要 container_of 回 input_dev。 */
 static int memko_touch_match(struct device *dev, const void *data) {
 	struct input_dev *idev = to_input_dev(dev);
+	const char *name;
 
-	return idev->name && !strcmp(idev->name, (const char *)data);
+	/* ★容器转换前先验指针：class 的 device 链表不保证每个元素都是 input_dev。
+	 * 实测（机型 26048RP6AC / 6.12.69-android16-6）：遍历中一旦混入非 input
+	 * 设备，container_of 回来后 idev->name 读到 0x10，strcmp 立刻 level-1
+	 * translation fault，insmod 阶段整机 panic。内核虚拟地址最高 16 位恒为
+	 * 0xffff，不像就直接当"不匹配"跳过，让 class_find_device 继续遍历，
+	 * 最终返回 NULL 落到虚拟设备降级 —— 匹配成功的那一支行为不变。 */
+	if (!dev || ((unsigned long)dev >> 48) != 0xffffUL) return 0;
+	name = idev->name;
+	if (!name || ((unsigned long)name >> 48) != 0xffffUL) return 0;
+
+	return !strcmp(name, (const char *)data);
 }
 
 static struct input_dev *memko_touch_find_target(const struct class *cls,
