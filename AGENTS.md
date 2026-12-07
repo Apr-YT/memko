@@ -18,15 +18,18 @@ scripts\build_ui.bat                 :: PC 界面
 scripts\build_ko.bat [all|rw|brk|release]   :: WSL 一键编两个 KO；release 同时打包
 scripts\build_all.bat [pc|android|ko|release|all]
 
-tests\unit\run_tests.bat             :: 单测 + 结构护栏（道数见 PROJECT_MAP，先跑这个）
+tests\unit\run_tests.bat             :: 单测 + 结构护栏（道数见 PROJECT_MAP）
 scripts\test_all.bat                 :: 单测 + 集成 + 基准（缺前置会 SKIP）
 tests\integration\run_itest.ps1      :: 真机（需 deploy.ps1 部署 + root）
 ```
 
-KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 项布局写成
-`_Static_assert`，构建前先编一个探针模块，不等就 `GG_LAYOUT mismatch` 退出。
-版本三元组与 `STRUCT_MODULE_SIZE` 在 `ko/build.env` 里留空即自动推导（设备 config 头 +
-`CONFIG_LOCALVERSION` + 厂商 ko 的 `this_module` 段），换内核不用手改。
+**双入口，别一直跑慢的**：改完先跑 `scripts\run_tests_fast.ps1`（20 秒级，
+命令表从 `run_tests.bat` 解析，结果必须一致）；合并前与提交前跑
+`run_tests.bat` 全量（约 2 分半）。两者不一致时先怀疑 fast，不要怀疑命令表。
+
+KO 构建先编探针模块校验设备 BTF 布局，不等就 `GG_LAYOUT mismatch` 退出；
+版本三元组与 `STRUCT_MODULE_SIZE` 在 `ko/build.env` 留空即自动推导，换内核不用手改。
+机制细节见 `AGENTS.driver.md`。
 
 ## 硬约束
 
@@ -44,6 +47,23 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 
 
 **文档边界**：数字只写在 `docs/engineering/PROJECT_MAP.md` 一处，其他文档写
 "见 PROJECT_MAP"。`docs/research/` 是逆向笔记，仅限本仓，不外发。
+
+**设备唯一**：`deploy.ps1`、`run_itest.ps1`、`insmod`/`rmmod` 之前先
+`pwsh scripts\device_lease.ps1 -Action acquire -Serial <序列号> -Purpose "<干什么>"`，
+用完 `-Action release`。序列号用 `adb devices` 查。租约在主仓根 `.device.lease`，
+四棵 worktree 读同一份；拿不到就等，不要赌"应该没人用"。
+卡住时 `-Action status` 看谁占着、占多久了。
+
+## 并行（多 worktree / 多会话）
+
+`docs` / `server` / `ko` 三条可同时动，目录不重叠。不能并行的三处：
+
+- `ui/main.cpp` 单文件三千行，同一时刻只能一个主人
+- `ko/` 头文件与 `agentd/driver.h` 是同一处命令码，`check_kernel_cmd_sync.py` 要求三处同时一致
+- 设备（见上条硬约束）
+
+`codegraph` 索引只在主树 `Memko\.codegraph`，指向 master 工作区。分支树要用先
+`codegraph sync`，否则查到的行号是别处的；单目录内查符号用 `grep` 更快。
 
 ## 分册（改代码前按主题读）
 
