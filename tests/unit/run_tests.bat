@@ -421,10 +421,16 @@ endlocal
 exit /b 0
 
 :probe_ggexe
-rem %~1 = explicit GG_PYTHON full path; accept only a real Python 3, keep priority.
+rem %~1 = explicit GG_PYTHON (full path or bare name); accept only a real Python 3,
+rem keep priority: an explicit interpreter is adopted as-is and must not be swapped
+rem for a ruff-bearing other install. Bare names resolve through PATH like probe_collect.
 set "CAND="
 if "%~1"=="" exit /b 0
-if exist "%~1" set "CAND=%~1"
+if exist "%~1" (
+  set "CAND=%~1"
+) else (
+  for /f "delims=" %%p in ('where "%~1" 2^>nul') do if not defined CAND set "CAND=%%p"
+)
 if not defined CAND exit /b 0
 "%CAND%" -c "import sys;sys.exit(0 if sys.version_info[0]==3 else 1)" >nul
 if not errorlevel 1 set "PYEXE=%CAND%"

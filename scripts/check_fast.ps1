@@ -29,23 +29,40 @@ if (-not (Test-Path -LiteralPath $Bat)) {
 }
 
 function Resolve-Python {
-    $names = @()
-    if ($env:GG_PYTHON) { $names += $env:GG_PYTHON }
-    $names += @('python', 'python3', 'py')
+    # Mirror run_tests.bat probe logic: a full path is used as-is; a bare name is
+    # resolved through PATH via where.exe. Python 3 check matches the bat probe.
+    function Test-Py3($path) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { return $false }
+        & $path -c "import sys;sys.exit(0 if sys.version_info[0]==3 else 1)" >$null 2>$null
+        return $LASTEXITCODE -eq 0
+    }
+    function Has-Ruff($path) {
+        & $path -m ruff --version 2>$null | Out-Null
+        return $LASTEXITCODE -eq 0
+    }
+    # Explicit GG_PYTHON wins: a valid interpreter is adopted as-is and must not be
+    # swapped for another ruff-bearing install. If it lacks ruff, the ruff guard FAILs
+    # naming this interpreter (same contract as run_tests.bat). Without an explicit
+    # override, collect candidates and prefer one that already carries ruff.
+    if ($env:GG_PYTHON) {
+        $p = $env:GG_PYTHON
+        if (-not (Test-Path -LiteralPath $p)) {
+            $hit = (& where.exe $p 2>$null | Select-Object -First 1)
+            if ($hit) { $p = $hit }
+        }
+        if (Test-Py3 $p) { return $p }
+        return ''
+    }
     $valid = @()
-    foreach ($n in $names) {
-        if (-not $n) { continue }
-        $cmd = Get-Command $n -ErrorAction SilentlyContinue
-        if (-not $cmd) { continue }
-        $ver = & $cmd.Source --version 2>&1
-        if ("$ver" -notmatch 'Python 3\.') { continue }
-        if ($valid -contains $cmd.Source) { continue }
-        $valid += $cmd.Source
+    foreach ($n in @('python', 'python3', 'py')) {
+        foreach ($hit in (& where.exe $n 2>$null)) {
+            if ($valid -contains $hit) { continue }
+            if (Test-Py3 $hit) { $valid += $hit }
+        }
     }
     # 优先选带 ruff 的解释器：否则 ruff 那道会被当成「未安装」跳过，给出假绿灯
     foreach ($p in $valid) {
-        & $p -m ruff --version 2>$null | Out-Null
-        if ($LASTEXITCODE -eq 0) { return $p }
+        if (Has-Ruff $p) { return $p }
     }
     if ($valid.Count -gt 0) { return $valid[0] }
     return ''
