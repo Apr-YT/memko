@@ -1053,6 +1053,61 @@ static void track_remove(int idx) {
     logf("[地址簿] 移除 %s", hex);
 }
 
+/* 地址 → 结果页里的行：地址簿与结果表之间的那条线。
+ * hits 只是分页拉下来的一页，所以这里只认当前页；找不到就明说"不在本页"，
+ * 不要装作定位成功（用户会以为选中没生效）。 */
+static void locate_in_results(uint64_t addr) {
+    for (size_t i = 0; i < g_app.hits.size(); i++) {
+        if (g_app.hits[i].addr != addr) continue;
+        g_app.hit_sel = static_cast<int>(i);
+        g_app.scroll_to_sel = true;
+        logf("[定位] 0x%llx → 结果页第 %zu 行（offset=%lld）",
+             static_cast<unsigned long long>(addr), i + 1,
+             static_cast<long long>(g_app.page_offset));
+        return;
+    }
+    logf("[定位] 0x%llx 不在当前结果页（offset=%lld，本页 %zu 条）—— 先翻页或重新拉取",
+         static_cast<unsigned long long>(addr), static_cast<long long>(g_app.page_offset),
+         g_app.hits.size());
+}
+
+/* 结果表 → 地址簿的批量入口：把当前页前 n 条一次装进簿子。
+ * 为什么不复用 track_add：那条会每条都写一次文件 + 刷一行日志，装 64 条就是
+ * 64 次落盘、64 行噪音。这里走同一套构造逻辑，最后统一 save、只打一行汇总。
+ * 容量 64 是硬上限 —— 簿子是给人盯的，不是海量容器。 */
+static void add_page_to_track(int n) {
+    const int cap = 64;
+    int space = cap - static_cast<int>(g_app.tracks.size());
+    if (space <= 0) {
+        logf("[地址簿] 已满 64 条 —— 先删掉不再看的");
+        return;
+    }
+    if (n > space) n = space;
+    if (n > static_cast<int>(g_app.hits.size())) n = static_cast<int>(g_app.hits.size());
+    if (n <= 0) return;
+    const int ty = (g_app.results_type >= 0) ? g_app.results_type : g_app.type_idx;
+    int added = 0, dup = 0;
+    for (int i = 0; i < n; i++) {
+        const hit_row_t &h = g_app.hits[i];
+        if (track_find(h.addr) >= 0) {
+            dup++;
+            continue;
+        }
+        track_row_t t;
+        t.addr = h.addr;
+        t.addr_hex = h.addr_hex;
+        t.type_idx = ty;
+        snprintf(t.value, sizeof(t.value), "%s", h.disp.c_str());
+        snprintf(t.edit, sizeof(t.edit), "%s", h.disp.c_str());
+        t.ok = !h.disp.empty();
+        g_app.tracks.push_back(t);
+        added++;
+    }
+    track_save();
+    logf("[地址簿] 入簿 %d 条，跳过已在簿 %d 条（现 %zu/64）", added, dup, g_app.tracks.size());
+    ui_publish("track_add");
+}
+
 /* 单行读值（同步）。地址簿条数在 64 以内，单次 wire 往返 ms 级，
  * 不值得为它引入一个 job —— 慢的是"全刷"，那也还是同步循环。 */
 static bool track_read_one(int idx) {
@@ -2333,6 +2388,20 @@ static void draw_track_window() {
                     copy_text(t.addr_hex);
                 }
             }
+            /* 行右键：簿子 ↔ 结果表 ↔ 内存 三个视图之间的跳转都挂在这里，
+             * 不再往行里塞更多按钮（一行已经 6 个控件）。 */
+            if (ImGui::BeginPopupContextItem("##trctx")) {
+                ImGui::TextDisabled("%s%s%s", t.addr_hex.c_str(), t.label[0] ? " · " : "", t.label);
+                ImGui::Separator();
+                if (ImGui::MenuItem("定位到结果表")) locate_in_results(t.addr);
+                if (ImGui::MenuItem("看内存")) {
+                    snprintf(g_app.view_addr, sizeof(g_app.view_addr), "%s", t.addr_hex.c_str());
+                    g_app.show_view = true;
+                    do_view();
+                }
+                if (ImGui::MenuItem("复制地址")) copy_text(t.addr_hex);
+                ImGui::EndPopup();
+            }
 
             ImGui::TableSetColumnIndex(2);
             ImGui::SetNextItemWidth(-1);
@@ -3081,6 +3150,14 @@ static void draw_batch_actions() {
 
     ImGui::SetNextItemWidth(90);
     ImGui::DragInt("##fl", &g_app.freeze_limit, 10.0f, 1, 5000, "N=%d");
+
+    /* 结果表 → 地址簿：N 沿用上面这个 N=，但簿子容量只有 64，超出的由
+     * add_page_to_track 自己夹住并回报"跳过几条"，不在这里静默截断。 */
+    ImGui::BeginDisabled(g_app.hits.empty());
+    if (ImGui::Button("入簿前 N 条")) add_page_to_track(g_app.freeze_limit);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("把当前页前 N 条加入地址簿（F4，容量 64）；已在簿里的会跳过");
 }
 
 /* 结果页工具：原先钉在结果表标题行右侧（SameLine(GetWindowWidth() - 400)），
