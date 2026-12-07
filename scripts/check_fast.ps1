@@ -86,6 +86,7 @@ $Checks = @(
     @{ Name = 'doc-numbers';      Path = 'tests\unit\check_doc_numbers.py';          Arg = $true },
     @{ Name = 'wire-dispatch';    Path = 'tests\unit\check_wire_dispatch.py';        Arg = $true },
     @{ Name = 'tool-refs';        Path = 'tests\unit\check_tool_refs.py';            Arg = $true },
+    @{ Name = 'ui-exports';       Path = 'tests\unit\check_ui_exports.py';         Arg = $true },
     @{ Name = 'code-rules';       Path = 'scripts\check_code_rules.py';              Arg = $false },
     @{ Name = 'py-rules';         Path = 'scripts\check_py_rules.py';                Arg = $false }
 )
@@ -244,10 +245,10 @@ foreach ($c in $selected) {
 $ruff = & $PyExe -m ruff --version
 if ($LASTEXITCODE -eq 0) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    & $PyExe -m ruff format --check (Join-Path $Root 'scripts') (Join-Path $Root 'tests\unit') (Join-Path $Root 'tests\bench')
+    & $PyExe -m ruff format --check (Join-Path $Root 'scripts') (Join-Path $Root 'tests\unit') (Join-Path $Root 'tests\bench') (Join-Path $Root 'tests\tools\ui_split')
     $rcFmt = $LASTEXITCODE
     if ($rcFmt -eq 0) {
-        & $PyExe -m ruff check (Join-Path $Root 'scripts') (Join-Path $Root 'tests\unit') (Join-Path $Root 'tests\bench')
+        & $PyExe -m ruff check (Join-Path $Root 'scripts') (Join-Path $Root 'tests\unit') (Join-Path $Root 'tests\bench') (Join-Path $Root 'tests\tools\ui_split')
     }
     $rcLint = $LASTEXITCODE
     $sw.Stop()
