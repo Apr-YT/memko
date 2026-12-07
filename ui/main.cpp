@@ -34,6 +34,8 @@
 #include "shared_ctx.h"
 #include "app_state.h"
 #include "tool_layer.h"
+#include "session.h"
+#include "ai_link.h"
 
 // ===========================================================================
 // D3D11 设备
@@ -115,173 +117,6 @@ static LRESULT WINAPI wnd_proc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
     return ::DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
-// 定义在下方"与 AI 的联动"一节；业务函数（do_connect / attach_pid / ...）
-// 都在它之前，所以先声明。必须包在匿名 namespace 里 —— 定义在匿名 namespace
-// 内，全局作用域的声明会是另一个实体（匿名 namespace 里所有同名块属于同一个）。
-namespace {
-void ui_publish(const char *action);
-}
-
-// ===========================================================================
-// 业务
-// ===========================================================================
-static bool load_config(gg::server_config_t *cfg) {
-    std::ifstream f("configs/server.json");
-    if (!f) {
-        logf("[配置] 找不到 configs/server.json —— 请在项目根目录运行本程序");
-        return false;
-    }
-    json_t j;
-    try {
-        f >> j;
-    } catch (const std::exception &e) {
-        logf("[配置] 解析失败: %s", e.what());
-        return false;
-    }
-    auto rd = [&](const char *k, std::string &dst) {
-        if (j.contains(k) && j[k].is_string()) dst = j[k].get<std::string>();
-    };
-    rd("adb", cfg->adb);
-    rd("serial", cfg->serial);
-    rd("wire_key", cfg->wire_key);
-    if (j.contains("agent_port") && j["agent_port"].is_number())
-        cfg->agent_port = j["agent_port"].get<int>();
-    cfg->transport = "none";
-    return true;
-}
-
-/* 进程列表解析：exec（worker）与 apply（UI）共用，避免两处各写一份漂移。 */
-static void parse_procs(const json_t &data, std::vector<proc_entry_t> *out) {
-    out->clear();
-    if (data.contains("processes") && data["processes"].is_array()) {
-        for (const auto &p : data["processes"]) {
-            proc_entry_t e;
-            e.pid = p.value("pid", 0);
-            e.comm = p.value("comm", std::string());
-            e.name = p.value("name", std::string());
-            if (e.name.empty()) e.name = e.comm;
-            out->push_back(e);
-        }
-    }
-}
-
-struct procs_job_t {
-    tool_result_t tr;
-};
-static void exec_refresh_procs(gg::session_t *sess, procs_job_t *j) {
-    j->tr = call_tool(sess, "memko_list_processes", json_t::object());
-}
-static void apply_refresh_procs(procs_job_t *j) {
-    if (!j->tr.ok) {
-        logf("[进程] 获取失败: %s", j->tr.err.c_str());
-        return;
-    }
-    parse_procs(j->tr.data, &g_app.procs);
-    logf("[进程] 共 %zu 个", g_app.procs.size());
-}
-static void refresh_procs() {
-    if (!g_app.sess) return;
-    procs_job_t j;
-    exec_refresh_procs(g_app.sess.get(), &j);
-    apply_refresh_procs(&j);
-}
-static void post_refresh_procs() {
-    if (!g_app.sess) return;
-    auto j = std::make_shared<procs_job_t>();
-    gg::session_t *sess = g_app.sess.get();
-    g_runner.post(
-        "刷新进程列表", [sess, j] { exec_refresh_procs(sess, j.get()); },
-        [j] { apply_refresh_procs(j.get()); });
-}
-
-static void refresh_procs();
-static void post_refresh_procs();
-
-/* do_connect 拆 exec/apply：新建 session_t + device_info 在 worker 跑（adb
- * forward + wire 握手约 1~2s，设备不在时更久），swap 只在 UI 线程发生。
- * 所有权用 unique_ptr：worker 建好后放进 connect_job_t，UI 线程 move 给
- * g_app.sess（move 赋值顺带释放旧连接）。按钮在 busy 时禁用，不会有
- * worker 还持有旧指针。 */
-struct connect_job_t {
-    std::unique_ptr<gg::session_t> sess;
-    tool_result_t tr;
-};
-static void exec_connect(const gg::server_config_t &cfg, connect_job_t *j) {
-    j->sess = std::make_unique<gg::session_t>(cfg);
-    j->tr = call_tool(j->sess.get(), "memko_device_info", json_t::object());
-}
-static void apply_connect(connect_job_t *j) {
-    // move 赋值先释放旧的 g_app.sess，再接管新的；worker 已不再持有 j->sess。
-    if (j->sess) g_app.sess = std::move(j->sess);
-    if (!j->tr.ok) {
-        g_app.connected = false;
-        g_app.status = "连接失败";
-        logf("[连接] 失败: %s", j->tr.err.c_str());
-        return;
-    }
-    g_app.connected = true;
-    g_app.driver_state = j->tr.data.value("drv_state", -1);
-    g_app.status = j->tr.data.value("drv_state_str", std::string("?"));
-    logf("[连接] 成功 driver_state=%d (%s)", g_app.driver_state, g_app.status.c_str());
-    post_refresh_procs();
-    ui_publish("connect");
-}
-static void do_connect() {
-    gg::server_config_t cfg;
-    if (!load_config(&cfg)) return;
-    connect_job_t j;
-    exec_connect(cfg, &j);
-    apply_connect(&j);
-}
-static void post_connect() {
-    gg::server_config_t cfg;
-    if (!load_config(&cfg)) return;
-    auto j = std::make_shared<connect_job_t>();
-    g_runner.post(
-        "连接设备", [cfg, j] { exec_connect(cfg, j.get()); }, [j] { apply_connect(j.get()); });
-}
-
-struct attach_job_t {
-    tool_result_t tr;
-    int pid = 0;
-};
-static void exec_attach(gg::session_t *sess, attach_job_t *j) {
-    j->tr = call_tool(sess, "memko_attach", json_t{{"pid", j->pid}});
-}
-static void apply_attach(attach_job_t *j) {
-    if (!j->tr.ok) {
-        logf("[attach] pid=%d 失败: %s", j->pid, j->tr.err.c_str());
-        return;
-    }
-    g_app.target_pid = j->pid;
-    g_app.target_name = j->tr.data.value("name", std::string());
-    g_app.hits.clear();
-    g_app.hit_total = 0;
-    g_app.hit_sel = -1;
-    g_app.search_mode = "none"; // 换进程后旧搜索条件不再成立
-    g_app.total_seen = 0;
-    g_app.page_offset = 0;
-    g_app.modules.clear(); // 模块列表属于上一个进程，必须重拉
-    g_app.module_dirty = true;
-    g_app.analysis_out.clear();
-    logf("[attach] pid=%d %s", j->pid, g_app.target_name.c_str());
-    ui_publish("attach");
-}
-static void attach_pid(int pid) {
-    if (!g_app.sess || pid <= 0) return;
-    attach_job_t j;
-    j.pid = pid;
-    exec_attach(g_app.sess.get(), &j);
-    apply_attach(&j);
-}
-static void post_attach(int pid) {
-    if (!g_app.sess || pid <= 0) return;
-    auto j = std::make_shared<attach_job_t>();
-    j->pid = pid;
-    gg::session_t *sess = g_app.sess.get();
-    g_runner.post(
-        "attach 进程", [sess, j] { exec_attach(sess, j.get()); }, [j] { apply_attach(j.get()); });
-}
 
 static void refresh_results(int limit, bool quiet = false) {
     if (!g_app.sess) return;
@@ -2356,7 +2191,6 @@ static void draw_pointer_window() {
 //   context.json  ← 我写（attach / 搜索 / 选中 / 每 400ms 心跳）
 //   cmd.json      → 我读（AI 下发的动作，执行完删除并回 cmd_result.json）
 // ===========================================================================
-namespace {
 
 static int type_from_name(const std::string &s) {
     for (int i = 0; i < static_cast<int>(sizeof(TYPE_NAMES) / sizeof(TYPE_NAMES[0])); i++)
@@ -2370,51 +2204,6 @@ static int region_from_name(const std::string &s) {
     return 0; // all
 }
 
-// 把当前状态写出去。action 非空时同时更新 last_action（AI 靠它判断人刚做了什么）。
-void ui_publish(const char *action) {
-    if (!g_app.ai_context) return;
-    if (action) g_app.last_action = action;
-
-    json_t c;
-    c["schema"] = 1;
-    c["ts"] = gg::ctx::now_secs();
-    c["ui_pid"] = static_cast<int>(GetCurrentProcessId());
-    c["connected"] = g_app.connected;
-    c["drv_state"] = g_app.driver_state;
-    c["last_action"] = g_app.last_action;
-
-    c["target"] = json_t{{"pid", g_app.target_pid}, {"name", g_app.target_name}};
-
-    // search.value 是用户输入框里的原文；mode 说明怎么解释它
-    // （range 时它是 "90-110" 这样的区间写法，不是字面量）。
-    c["search"] = json_t{{"mode", g_app.search_mode},
-                         {"value", std::string(g_app.value_input)},
-                         {"type", TYPE_NAMES[g_app.type_idx]},
-                         {"region", REGION_NAMES[g_app.region_idx]}};
-
-    c["results"] =
-        json_t{{"total", g_app.hit_total}, {"loaded", static_cast<int64_t>(g_app.hits.size())}};
-
-    if (g_app.hit_sel >= 0 && g_app.hit_sel < static_cast<int>(g_app.hits.size())) {
-        const hit_row_t &h = g_app.hits[g_app.hit_sel];
-        char a[32];
-        snprintf(a, sizeof(a), "0x%llx", static_cast<unsigned long long>(h.addr));
-        c["selected"] =
-            json_t{{"addr", std::string(a)}, {"value", h.value}, {"value_hex", h.value_hex}};
-    } else {
-        c["selected"] = nullptr;
-    }
-
-    // 日志尾部：AI 读这几行就知道人遇到过什么报错，比自己复现快。
-    json_t lt = json_t::array();
-    const size_t keep = 8;
-    for (size_t i = g_app.log.size() > keep ? g_app.log.size() - keep : 0; i < g_app.log.size();
-         ++i)
-        lt.push_back(g_app.log[i]);
-    c["log_tail"] = lt;
-
-    gg::ctx::save(c);
-}
 
 // 执行一条 AI 下发的指令。返回的 json_t 会写进 cmd_result.json。
 static json_t ui_run_cmd(const json_t &cmd) {
@@ -2655,7 +2444,6 @@ static void ui_tick() {
     }
 }
 
-} // namespace
 
 // ===========================================================================
 // 地址簿窗口（F4）
