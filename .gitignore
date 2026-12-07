@@ -83,4 +83,5 @@ memko-ui.ini
 memko-ui.layout
 # 改名前的同名残留，工作区可能还留着
 gg-ui.ini
-gg-ui.layout
+gg-ui.layout# 设备租约（scripts/device_lease.ps1 生成，属本地状态）
+.device.lease

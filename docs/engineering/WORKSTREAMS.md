@@ -1,0 +1,90 @@
+# 并行工作流：目录所有权与共享资源约定
+#
+# 为什么要这份表：多个会话同时改同一个仓库时，出问题的从来不是需求冲突，
+# 而是两个会话写同一个文件、同一个工作区、同一台设备。规则只有一条——
+# **一个目录同一时间只有一个主人**，其余都从这里推导。
+#
+# 机制细节（worktree 怎么建、设备怎么租）见 §3、§4。
+
+## 1. 工作流与所有权
+
+| 工作流 | 分支 | 独占目录 | 独占资源 |
+|---|---|---|---|
+| 集成 | `master` | 仓库根（只合并，不写业务代码） | `master` 分支、`-FixDocs`、发版 |
+| 界面 | `workstream/ui` | `ui/` | 唯一一台能跑 UI 的显示环境 |
+| 设备端 | `workstream/agentd` | `agentd/`、`shared/` | **设备**（整台，见 §4） |
+| 驱动 | `workstream/ko` | `ko/`、`build/rwProcMem33/` | **设备**、WSL 内核树 |
+| 服务端 | `workstream/server` | `server/` | — |
+| 文档与工具 | `workstream/docs` | `docs/`、`scripts/`、`tests/` | `PROJECT_MAP` 数字（见 §3） |
+
+跨流的文件（谁都不许私自改，要走集成）：
+
+- `server/mcp/schema.cpp` + `server/session.cpp` 的 `kTools[]`：新增工具必须同一人同一次改完，
+  `check_dispatch_consistency.py` 只认"三处一致"。
+- `agentd/driver.h` 命令码 + `ko/` 头文件：新增命令码同理，`check_kernel_cmd_sync.py` 守。
+- `AGENTS*.md`：改之前先在集成流里说一声。
+
+## 2. 为什么界面只能一个主人
+
+`ui/main.cpp` 是单文件（三千多行），两个人同时改必然冲突，而且冲突点在同一个
+函数里，合并时没法判断谁的语义对。想再多开一路，得先把它拆成
+`ui/track.cpp` / `ui/results.cpp` 这类分文件——那是独立的一次重构，不是并行手段。
+
+## 3. 共享资源怎么串行
+
+### 设备（只有一台）
+
+`deploy.ps1` 会停 agentd、`rmmod` 驱动、必要时让设备重启。两个会话同时部署，
+设备状态会坏在没人认领的时刻。所以设备是**租约制**：
+
+```powershell
+pwsh scripts/device_lease.ps1 -Action acquire -Serial <序列号> -Purpose "验证 X"
+# ... 干活 ...
+pwsh scripts/device_lease.ps1 -Action release
+```
+
+租约写在仓库根的 `.device.lease`（不入库）。已被别人占用时会拒绝，并打印占用者、
+用途和起始时间；超过 2 小时视为过期（进程可能已死），可用 `-Force` 抢占并在
+日志里留下记录。
+
+### 文档数字
+
+`tests/unit/check_doc_numbers.py` 会按源码行数改写 `PROJECT_MAP.md`。**只有集成流
+能跑 `-FixDocs`，且只在所有分支合并完之后跑一次**。各工作流自己跑会把数字改成
+"我这棵树的行数"，合并后必然对不上。
+
+### KO 工作副本
+
+`build/rwProcMem33/` 是驱动源码的唯一可编辑处，`ko/` 是入库快照，靠
+`sync_ko_src.py` 单向回写。所以驱动流独占这两处，别人不许碰。
+
+## 4. worktree 与初始化
+
+每个工作流一棵独立工作树，避免共用 `git index` 与工作区：
+
+```powershell
+git worktree add D:\compile\Memko-ui   workstream/ui
+git worktree add D:\compile\Memko-srv  workstream/server
+git worktree add D:\compile\Memko-ko   workstream/ko
+git worktree add D:\compile\Memko-doc  workstream/docs
+```
+
+新工作树里没有那些**不入库但构建/运行需要**的本地资产（`configs/server.json`
+的 wire key、`configs/agentd.local.conf`、`build/devmod` 符号连接、字体），
+建完必须跑一次：
+
+```powershell
+pwsh scripts/worktree_bootstrap.ps1 -Target D:\compile\Memko-srv
+```
+
+脚本只补缺失项，重复跑无副作用。
+
+## 5. 合并协议
+
+1. 工作流在自己的分支上完成，交付"改了什么 + 验到什么程度"（编译 / 护栏 / 真机）。
+2. 集成方按依赖顺序合并：`docs` → `server` → `agentd` → `ko` → `ui`。
+   顺序不是随意定的，前一个流的产物是后一个流的输入（比如 server 的工具名要先定）。
+3. 每合并一个就跑一次 `check_fast.ps1`；全部合完后跑一次 `-Only doc -FixDocs`，
+   再跑全量护栏 + 单测。
+4. 真机验证在合并后做，期间持设备租约，其它流不得部署。
+5. 未经集成合并的分支不推送远端。
