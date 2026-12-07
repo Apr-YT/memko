@@ -144,6 +144,19 @@ struct module_row_t {
     std::string path;
 };
 
+/* 内存查看窗口的一个元素（memko_view_memory 的 elements[*]）。pointer 类型额外带
+ * 映射标注：这些字段是设备端用一次 process_maps 现场算的，客户端不要自己猜。 */
+struct view_el_t {
+    uint64_t addr = 0;
+    std::string addr_hex;
+    std::string val;  /* int32 十进制 / float32 %.7g / pointer "0x.." */
+    std::string hex;  /* 原始位（int32/float32 才有） */
+    uint64_t ptr = 0; /* pointer 类型：解引用目标 */
+    bool mapped = false;
+    std::string region;
+    std::string perms;
+};
+
 /* 地址簿的一行（CE 的 address list）。为什么单独存而不复用 hits：
  * hits 是"这一次搜索的结果页"，换搜索/refine/翻页就整页换掉；地址簿要跨搜索、
  * 跨进程 attach、跨程序重启都还在，所以它自带标签、类型、上次读到的值，
@@ -237,6 +250,19 @@ struct app_t {
     char ptr_addr[64] = "";
     int ptr_depth = 8;
     std::vector<std::string> analysis_out; // 指针链 / 符号解析的多行结果
+
+    /* ---- 内存查看（F5，CE 的 Memory Viewer 最小版）----
+     * 只做"按地址看一段、按元素类型解读、pointer 可继续跟随"这三件事：
+     * 完整 hex dump + 反汇编要另配引擎，不是这一版的范围。 */
+    bool show_view = false;
+    char view_addr[64] = "";
+    int view_etype = 0;  /* 0=int32 1=float32 2=pointer */
+    int view_range = 16; /* 元素个数，设备端上限 512 */
+    std::vector<view_el_t> view_els;
+    std::string view_err; /* 读取失败原因（空 = 正常） */
+    bool view_base_mapped = false;
+    double view_t = 0.0; /* 上次读取时间，用于"自动跟随"节流 */
+    bool view_auto = false;
 
     // ---- 与 AI 联动（协议见 server/shared_ctx.h）----
     // search_mode 是给人看的语义标签：手动搜索时 AI 只有知道"这是精确搜索还是
@@ -1131,6 +1157,81 @@ static void track_unfreeze_all() {
         n++;
     }
     logf("[地址簿] 已解冻 %d 条", n);
+}
+
+// ===========================================================================
+// 内存查看（F5）
+// ===========================================================================
+/* memko_view_memory 一次就能把 addr 起的 N 个元素按类型解析好，还替我们算好
+ * pointer 的映射标注（设备端用一次 process_maps）。所以这一版不自己拼字节：
+ * 只做"看一段 + 跟随指针"，hex dump 与反汇编留给以后。
+ * 元素个数上限 512 是设备端硬顶（schema 同值），这里也夹住，避免请求被拒。 */
+static const char *VIEW_ETYPES[] = {"int32", "float32", "pointer"};
+
+static void do_view() {
+    if (!g_app.sess || g_app.target_pid == 0) {
+        logf("[内存] 先连接并 attach 进程");
+        return;
+    }
+    if (!g_app.view_addr[0]) {
+        logf("[内存] 先在地址框里填 0x...");
+        return;
+    }
+    int rng = g_app.view_range;
+    if (rng < 1) rng = 1;
+    if (rng > 512) rng = 512;
+    g_app.view_range = rng;
+    tool_result_t r = call_tool(g_app.sess.get(), "memko_view_memory",
+                                json_t{{"addr", std::string(g_app.view_addr)},
+                                       {"range", rng},
+                                       {"element_type", VIEW_ETYPES[g_app.view_etype]}});
+    g_app.view_els.clear();
+    g_app.view_err.clear();
+    if (!r.ok) {
+        g_app.view_err = r.err;
+        logf("[内存] %s 读取失败: %s", g_app.view_addr, r.err.c_str());
+        return;
+    }
+    g_app.view_base_mapped = r.data.value("base_mapped", false);
+    if (r.data.contains("error") && r.data["error"].is_string())
+        g_app.view_err = r.data["error"].get<std::string>();
+    if (!r.data.contains("elements") || !r.data["elements"].is_array()) return;
+    for (const auto &it : r.data["elements"]) {
+        view_el_t e;
+        e.addr_hex = it.value("addr", std::string("0"));
+        e.addr = strtoull(e.addr_hex.c_str(), nullptr, 0);
+        e.hex = it.value("hex", std::string());
+        if (it.contains("pointer") && it["pointer"].is_string()) {
+            /* pointer：设备端给的就是 0x%016llx 格式化好的串，别再 snprintf 一次 */
+            e.val = it["pointer"].get<std::string>();
+            e.ptr = strtoull(e.val.c_str(), nullptr, 0);
+            e.mapped = it.value("mapped", false);
+            e.region = it.value("region", std::string());
+            e.perms = it.value("region_perms", std::string());
+        } else if (it.contains("value") && it["value"].is_number()) {
+            char buf[48];
+            if (g_app.view_etype == 1)
+                snprintf(buf, sizeof(buf), "%.7g", it["value"].get<double>());
+            else
+                snprintf(buf, sizeof(buf), "%lld",
+                         static_cast<long long>(it["value"].get<double>()));
+            e.val = buf;
+        }
+        g_app.view_els.push_back(e);
+    }
+    logf("[内存] %s · %s × %d → %zu 个元素%s", g_app.view_addr, VIEW_ETYPES[g_app.view_etype], rng,
+         g_app.view_els.size(), g_app.view_base_mapped ? "" : "（基址未映射）");
+}
+
+/* 自动跟随：每 1 秒重读一次同一段（看指针/计数在变）。只在窗口开着时跑。 */
+static void view_maybe_auto_refresh() {
+    if (!g_app.view_auto || !g_app.show_view || !g_app.sess) return;
+    if (g_app.view_els.empty() || g_app.target_pid == 0) return;
+    if (g_runner.busy()) return;
+    const double now = ImGui::GetTime();
+    if (now - g_app.view_t < 1.0) return;
+    g_app.view_t = now;
+    do_view();
 }
 
 /* 自动刷新：只在窗口开着、连着、没有长任务在跑时，每 500ms 全刷一遍。
@@ -2406,6 +2507,111 @@ static void splitter_h(const char *id, float *h_var, float w, float def_h, float
     ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, cy - 1.0f), ImVec2(b.x, cy + 1.0f), col);
 }
 
+static void draw_view_window() {
+    if (!g_app.show_view) return;
+    ImGui::SetNextWindowSize(ImVec2(720, 430), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(430, 190), ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("内存查看 (F5)", &g_app.show_view)) {
+        ImGui::End();
+        return;
+    }
+
+    ImGui::SetNextItemWidth(150);
+    ImGui::InputTextWithHint("##vaddr", "0x 地址", g_app.view_addr, sizeof(g_app.view_addr),
+                             ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool committed = ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100);
+    ImGui::Combo("##vtype", &g_app.view_etype, VIEW_ETYPES, 3);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(110);
+    ImGui::DragInt("##vrange", &g_app.view_range, 1.0f, 1, 512, "N=%d");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!g_app.sess || g_app.target_pid == 0);
+    if (ImGui::Button("读取") || committed) do_view();
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::Checkbox("自动 1s", &g_app.view_auto);
+    ImGui::SameLine();
+    /* 从结果表带地址进来：省掉手抄，也是"右键看内存"的落地方式。 */
+    ImGui::BeginDisabled(g_app.hit_sel < 0 || g_app.hit_sel >= static_cast<int>(g_app.hits.size()));
+    if (ImGui::Button("用选中地址")) {
+        snprintf(g_app.view_addr, sizeof(g_app.view_addr), "%s",
+                 g_app.hits[g_app.hit_sel].addr_hex.c_str());
+        do_view();
+    }
+    ImGui::EndDisabled();
+
+    /* 状态：基址是否映射、读取错误。未映射时整段大多读成 0，
+     * 不标出来会被当成"内存里就是 0"。 */
+    if (!g_app.view_err.empty())
+        ImGui::TextColored(ImVec4(0.9f, 0.45f, 0.4f, 1.0f), "读取失败: %s", g_app.view_err.c_str());
+    else if (!g_app.view_els.empty())
+        ImGui::TextDisabled("基址%s · %zu 个元素 · %s",
+                            g_app.view_base_mapped ? "已映射" : "未映射", g_app.view_els.size(),
+                            VIEW_ETYPES[g_app.view_etype]);
+    else
+        ImGui::TextDisabled("填地址后点读取（pointer 类型双击值列 = 跟随指针）");
+
+    int follow_idx = -1;
+    if (ImGui::BeginTable("view", 4,
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                              ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 155);
+        ImGui::TableSetupColumn("值", ImGuiTableColumnFlags_WidthFixed, 150);
+        ImGui::TableSetupColumn("原始位", ImGuiTableColumnFlags_WidthFixed, 130);
+        ImGui::TableSetupColumn("映射区域", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableHeadersRow();
+
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(g_app.view_els.size()));
+        while (clipper.Step()) {
+            for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
+                const view_el_t &e = g_app.view_els[i];
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(e.addr_hex.c_str());
+                ImGui::TableSetColumnIndex(1);
+                if (e.ptr != 0 || g_app.view_etype == 2) {
+                    /* pointer 行：能跟随才有意义 —— 双击把目标地址填回地址框重读。
+                     * 未映射的目标用暗红色，一眼看出"这根指针是空的/野的"。 */
+                    const ImVec4 col = e.mapped ? ImVec4(0.75f, 0.85f, 0.95f, 1.0f)
+                                                : ImVec4(0.85f, 0.45f, 0.4f, 1.0f);
+                    ImGui::PushStyleColor(ImGuiCol_Text, col);
+                    ImGui::Selectable(e.val.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("双击 = 跟随这根指针（以 %s 为基址重读）", e.val.c_str());
+                        if (ImGui::IsMouseDoubleClicked(0) && e.ptr != 0) follow_idx = i;
+                    }
+                } else {
+                    ImGui::TextUnformatted(e.val.c_str());
+                }
+                ImGui::TableSetColumnIndex(2);
+                ImGui::TextDisabled("%s", e.hex.c_str());
+                ImGui::TableSetColumnIndex(3);
+                if (g_app.view_etype == 2) {
+                    if (e.mapped)
+                        ImGui::TextDisabled("%s %s", e.region.c_str(), e.perms.c_str());
+                    else
+                        ImGui::TextDisabled("（未映射）");
+                } else {
+                    ImGui::TextDisabled("—");
+                }
+            }
+        }
+        ImGui::EndTable();
+    }
+    /* 跟随放在表外做：表内改地址会让本帧的 elements 与行号错位。 */
+    if (follow_idx >= 0) {
+        snprintf(g_app.view_addr, sizeof(g_app.view_addr), "%s",
+                 g_app.view_els[follow_idx].val.c_str());
+        do_view();
+    }
+    ImGui::End();
+}
+
 static void draw_top_bar() {
     ImGui::TextUnformatted("GG-UI");
     ImGui::SameLine();
@@ -2469,9 +2675,10 @@ static void draw_top_bar() {
         const float bw = ImGui::CalcTextSize("模块").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("指针").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("地址簿 (F4)").x + st.FramePadding.x * 2.0f +
+                         ImGui::CalcTextSize("内存 (F5)").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("进程 (F1)").x + st.FramePadding.x * 2.0f +
                          ImGui::CalcTextSize("刷新进程列表").x + st.FramePadding.x * 2.0f +
-                         st.ItemSpacing.x * 4.0f;
+                         st.ItemSpacing.x * 5.0f;
         const float right_x = ImGui::GetWindowWidth() - st.WindowPadding.x - bw;
         if (ImGui::GetItemRectMax().x + st.ItemSpacing.x < right_x) ImGui::SameLine(right_x);
     }
@@ -2489,6 +2696,8 @@ static void draw_top_bar() {
             snprintf(lbl, sizeof(lbl), "地址簿 (F4) %zu", g_app.tracks.size());
         if (ImGui::Button(lbl)) g_app.show_track = true;
     }
+    ImGui::SameLine();
+    if (ImGui::Button("内存 (F5)")) g_app.show_view = true;
     ImGui::SameLine();
     /* F1 的真身：与顶栏按钮共用 toggle_left_panel()，不是只画个字样。
      * 这是左栏拖到 0 之后的第一个回入口（第二个是常驻分隔条）。 */
@@ -2775,6 +2984,12 @@ static void draw_results() {
                     if (ImGui::MenuItem("复制地址")) copy_text(h.addr_hex);
                     if (ImGui::MenuItem("复制值")) copy_text(h.disp);
                     if (ImGui::MenuItem("复制 hex")) copy_text(h.value_hex);
+                    if (ImGui::MenuItem("查看内存")) {
+                        snprintf(g_app.view_addr, sizeof(g_app.view_addr), "%s",
+                                 h.addr_hex.c_str());
+                        g_app.show_view = true;
+                        do_view();
+                    }
                     ImGui::Separator();
                     if (ImGui::MenuItem("关闭")) ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
@@ -2898,6 +3113,8 @@ static void draw_ui() {
     if (ImGui::IsKeyPressed(ImGuiKey_F3)) g_app.show_pointer = !g_app.show_pointer;
     /* F4 = 地址簿。CE 里的人一天要开无数次地址簿，给它一个跟 F2/F3 同级的键。 */
     if (ImGui::IsKeyPressed(ImGuiKey_F4)) g_app.show_track = !g_app.show_track;
+    /* F5 = 内存查看（CE 里是 Ctrl+G / Memory Viewer 的入口）。 */
+    if (ImGui::IsKeyPressed(ImGuiKey_F5)) g_app.show_view = !g_app.show_view;
     /* F1 = 收起/展开进程栏。与顶栏"进程 (F1)"按钮同一条路径，
      * 保证左栏被拖到 0 之后至少有两条明确回入口。 */
     if (ImGui::IsKeyPressed(ImGuiKey_F1)) {
@@ -3012,7 +3229,9 @@ static void draw_ui() {
     draw_modules_window();
     draw_pointer_window();
     draw_track_window();
+    draw_view_window();
     track_maybe_auto_refresh();
+    view_maybe_auto_refresh();
     results_maybe_auto_refresh();
 }
 
