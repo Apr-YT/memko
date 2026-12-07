@@ -152,6 +152,12 @@ typedef struct gg_driver {
      * 后续判"这条错误有多旧"。注意仍有调用点直接写 last_error 而不更新时间戳
      * （如 rwproc_attach 恢复 mem_err），那种情况消息非空但时间戳为 0。 */
     int64_t last_error_at;
+    /* 连续"通道级"失败计数（EBADF/ENODEV/ENOTTY/EIO/ENXIO/ETIMEDOUT 这类说明
+     * fd 或内核线程已经不可用的错误）。成功一次归零；累计到阈值就把 state 翻成
+     * ST_UNAVAILABLE，交给 main.c 的重连线程。业务错误（进程已退出、地址非法、
+     * 缓冲不够）不计入，否则一次误读就能把健康通道判死。
+     * 写入用 __atomic：读写线程多、重连线程在 g_eng.mtx 内读。 */
+    int chan_fail_streak;
 } gg_driver_t;
 
 extern int g_ring_enabled;

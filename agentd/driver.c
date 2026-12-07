@@ -54,6 +54,59 @@ static void set_err(gg_driver_t *d, const char *msg) {
 static void clear_err(gg_driver_t *d) {
     d->last_error[0] = 0;
     d->last_error_at = 0;
+    __atomic_store_n(&d->chan_fail_streak, 0, __ATOMIC_RELAXED);
+}
+
+/* 连续多少次"通道级"失败就判通道死了。
+ *
+ * 为什么不是一次：搜索是多线程的，进程在搜索途中退出、某页刚好被回收，都会让
+ * 批里个别命令拿到 EINVAL/ESRCH —— 那说明通道还在回话，只是这笔业务不成立。
+ * 为什么不是很多次：真断的时候每条命令都失败，3 次足够在 5s 轮询周期内翻状态，
+ * 又不至于让用户对着"状态正常但读不到"发呆太久。 */
+#define GG_CHAN_FAIL_STREAK_MAX 3
+
+/* 这些 errno 说明"fd / 内核线程已经不可用"，不是业务错误：
+ *   EBADF   fd 被关或指向已死 inode（KO 卸载/重载后最常见）
+ *   ENODEV  节点背后设备没了
+ *   ENOTTY  ioctl 不认识这个 fd（换模块后 fd 串台）
+ *   EIO     驱动侧读写失败
+ *   ENXIO   设备号无对应设备
+ *   ETIMEDOUT 共享环提交超时（内核线程没在预算内回话）
+ * 反例：ESRCH（进程已退出）、EINVAL（参数/地址非法）、EFAULT（地址不可读）、
+ * ENOSPC（结果缓冲不够）、EPERM —— 这些通道活得好好的，只该报错不该判死。 */
+static int is_channel_errno(int e) {
+    switch (e) {
+    case EBADF:
+    case ENODEV:
+    case ENOTTY:
+    case EIO:
+    case ENXIO:
+    case ETIMEDOUT:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* 记一次失败；连续通道级失败达阈值就把 state 翻成 ST_UNAVAILABLE。
+ *
+ * ⚠️ 这里只写 state，不调 driver_reconnect：调用点持着 g_rwproc_mtx（通常还有
+ * g_eng.mtx），而重连要拿 g_eng.mtx 并换 fd。翻状态后由 main.c 的
+ * driver_retry_loop 在自己线程里走同一条 driver_reconnect 路径。
+ * ⚠️ 只在 state 已经是 ST_DRIVER 时翻一次，避免降级期间每条命令刷一行日志。 */
+static void note_chan_failure(gg_driver_t *d, int e) {
+    if (!is_channel_errno(e)) {
+        /* 能拿到业务错误，说明内核确实回话了 —— 通道是好的，别让历史失败继续累计 */
+        __atomic_store_n(&d->chan_fail_streak, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    int n = __atomic_add_fetch(&d->chan_fail_streak, 1, __ATOMIC_RELAXED);
+    if (n < GG_CHAN_FAIL_STREAK_MAX) return;
+    if (__atomic_load_n(&d->state, __ATOMIC_RELAXED) != ST_DRIVER) return;
+    __atomic_store_n(&d->state, ST_UNAVAILABLE, __ATOMIC_RELAXED);
+    log_msg("driver channel: %d 连续通道级失败 (errno=%d %s) — 判为 UNAVAILABLE, "
+            "交给重连线程",
+            n, e, strerror(e));
 }
 
 /* ---------- KO 后端（proc read，33B 头协议） ----------
@@ -355,6 +408,10 @@ static ssize_t rwproc_call_ex(gg_driver_t *d, int fd, char cmd, uint64_t p1, uin
                     (int)cmd, use_anon ? "ioctl" : "read", errno, strerror(errno),
                     use_ring ? 1 : 0);
         }
+        /* 运行期通道可能被外部弄断（KO 卸载/重载、fd 指向已死 inode），而旧实现
+         * 只在启动时看一次 state —— 之后每条命令都失败，界面却一直显示正常。
+         * 连续通道级失败会让 state 翻 UNAVAILABLE，重连线程随后接管。 */
+        note_chan_failure(d, errno);
         pthread_mutex_unlock(&g_rwproc_mtx);
         return -1;
     }
@@ -1153,6 +1210,7 @@ int driver_reconnect(gg_driver_t *d) {
         log_msg("driver reconnect FAILED (anon fd): %s", d->last_error);
         return -GGERR_INTERNAL;
     }
+    __atomic_store_n(&d->chan_fail_streak, 0, __ATOMIC_RELAXED);
     log_msg("driver reconnect OK: %s, self-test channel OK, anon fd mem=%d bp=%d", d->ko_file,
             d->rwproc_anon_fd, d->rwproc_bp_anon_fd);
     return 0;
