@@ -56,16 +56,17 @@ server 的 Session::call_tool」。所以 UI 与 server 同层，不是平行两
 | `check_kernel_cmd_sync.py` | OK，mem 14/14/14、bp 15/15/15 |
 | `check_tool_params.py` | OK，ERR 0 / WARN 0 |
 | `check_key_plaintext.py` | OK，432 文件无 key 明文 |
-| `check_scalar_cmd.py` | OK，7 个调用点无标量命令 |
+| `check_scalar_cmd.py` | OK，10 个调用点无标量命令（2026-12-07 复核） |
 | `check_hwbp_detail.py` | OK，1 处调用 data_size 非 0 |
 | `check_rwproc_locking.py` | OK，3 个 unlock 点、6 个 buf 引用在锁内 |
 | `check_ko_src_sync.py` | OK，40 个源文件一致 |
 | `check_ko_shared.py` | OK，3 个共享头逐字节一致 |
 
 注意：十道护栏都接 `<gg-root>` 参数，`run_tests.bat` 也逐一传了 `%ROOT%`——
-所以从任意目录运行 `run_tests.bat` 都是对的。但其中一道的**无参兜底**写成了
+所以从任意目录运行 `run_tests.bat` 都是对的。其中一道的**无参兜底**曾经写成
 `"."`（按 cwd），在仓外无参手工调用时会静默降级成
-`SKIP: .\agentd\driver.c 不存在`，见 §2 的 N7。
+`SKIP: .\agentd\driver.c 不存在`；2026-12-05 改成按 `__file__` 推导、
+2026-12-07 把 SKIP / WARN 两个出口改成 FAIL，见 §2 的 N7。
 
 ### 下游：一份源码两处存放，靠比对守住
 
@@ -187,10 +188,26 @@ docs/research/腾讯ACE检测机制合集.md
 验证：仓外无参 → `OK (7 个 rwproc_call_ex 调用点)`；仓内无参 → 同样 OK；
 显式传 root → 同样 OK。三种调用方式现在结果一致。
 
-**遗留建议（未改，因为动的是语义不是路径）**：`check_scalar_cmd.py` 在
-`driver.c` 不存在时仍 `SKIP` + `exit 0`。`agentd/driver.c` 是本仓跟踪文件，
-它不存在只可能是 `root` 传错了，此时报 `FAIL` 比 `SKIP` 正确。
-但改成 FAIL 会让"只拷了部分目录"的场景直接红，属于语义变更，留给维护者决定。
+**遗留建议（2026-12-07 已改）**：`check_scalar_cmd.py` 在 `driver.c` 不存在时
+原先 `SKIP` + `exit 0`。`agentd/driver.c` 是本仓跟踪文件，它不存在只可能是
+`root` 传错了，此时报 `FAIL` 比 `SKIP` 正确。
+
+同时把旁边那个同构出口一起改了：`find_calls` 一个 `rwproc_call_ex` 调用点都
+扫不到时，原先 `WARN` + `exit 0`。两种都是"判据失效却打绿灯"，与 `NAMING.md
+§C2.1` 记的"改名让护栏静默失效"是同一个故障模式，一并改 FAIL。
+
+四种状态实测（Python 3.14，2026-12-07）：
+
+| 输入 | 旧行为 | 新行为 |
+|---|---|---|
+| 正常传仓库根 | OK (10 个调用点) | OK (10 个调用点)，exit 0 |
+| `root` 指到不存在路径 | SKIP，exit 0（假绿） | FAIL 并点名 root，exit 1 |
+| `root` 是空目录 | SKIP，exit 0（假绿） | FAIL，exit 1 |
+| 无参、从 `C:\` 调用 | OK（按 `__file__` 推导） | 同左，exit 0 |
+| `driver.c` 里函数被改名 | WARN，exit 0（假绿） | FAIL 并说明护栏已失效，exit 1 |
+
+改后 `check_fast.ps1` 18 项全绿。代价是"只拷了部分目录"的场景会直接红——
+这正是想要的：那次红是唯一能让人发现"根传错了"的信号。
 
 ---
 
@@ -209,7 +226,7 @@ docs/research/腾讯ACE检测机制合集.md
 | 5 | `check_scalar_cmd.py` 无参兜底改按 `__file__` 推导 | N7 | 已改 |
 | 6 | 统一 `third_party` include 写法 | N5 | **未改**，需编译验证 |
 | 7 | `NAMING.md §7` 登记 `docs/research/` 非 ASCII 文件名 | N6 | **未改**，纯登记 |
-| 8 | `check_scalar_cmd.py` 的 SKIP 改 FAIL | N7 遗留 | **未改**，语义变更 |
+| 8 | `check_scalar_cmd.py` 的 SKIP 改 FAIL（连同 WARN 出口） | N7 遗留 | 已改（2026-12-07） |
 
 第 1 条改动波及 `ko/brk-driver/ver_control.h`，而它是快照与工作副本逐字节比对的
 40 个文件之一，所以 `build/rwProcMem33/hwBreakpointProcModule/brk_driver/ver_control.h`

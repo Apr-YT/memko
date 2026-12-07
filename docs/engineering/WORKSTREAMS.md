@@ -24,6 +24,11 @@
 - `agentd/driver.h` 命令码 + `ko/` 头文件：新增命令码同理，`check_kernel_cmd_sync.py` 守。
 - `AGENTS*.md`：改之前先在集成流里说一声。
 
+**设备端流暂未单独建树**（分支名留给 `workstream/agentd`）。原因是 `agentd/` 的改动
+经常同时要动 `ko/` 头文件里的命令码，两条流都得改同一处时，分树只是多一次跨树同步。
+需要时按 §4 补一条 `git worktree add`，再把 `agentd/`、`shared/` 的所有权从
+"共用"改成"独占"即可。
+
 ## 2. 为什么界面只能一个主人
 
 `ui/main.cpp` 是单文件（三千多行），两个人同时改必然冲突，而且冲突点在同一个
@@ -89,6 +94,18 @@ pwsh scripts/worktree_bootstrap.ps1 -Target D:\compile\Memko-srv
 ```
 
 脚本只补缺失项，重复跑无副作用。
+
+**当前实际存在的四棵**（`git worktree list` 为准）：
+
+| 树 | 分支 |
+|---|---|
+| `D:\compile\Memko` | `master`（集成区） |
+| `D:\compile\Memko-srv` | `workstream/server` |
+| `D:\compile\Memko-ko` | `workstream/ko` |
+| `D:\compile\Memko-doc` | `workstream/docs` |
+| `D:\compile\Memko-ui` | `workstream/ui` |
+
+设备端流按 §1 末尾的说明暂未建树。
 
 ## 5. 合并协议
 

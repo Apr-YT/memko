@@ -19,6 +19,12 @@ cap 4"，完全指不到真正原因（本周排查 hwbp 匿名通道时就撞�
 扫描 agentd/driver.c 的 rwproc_call_ex 调用点，看实参里是否出现
 SCALAR_CMDS 中的命令。出现即失败。
 
+【判据失效也算失败】
+`driver.c` 不存在、或一个 `rwproc_call_ex` 调用点都扫不到，都按 FAIL 处理。
+这两种情况说明"root 传错"或"函数被改名"，此时打印通过就是假绿——
+和 NAMING.md §C2.1 记的"改名让护栏静默失效"是同一个故障模式。
+（历史：这两种情况原先是 SKIP / WARN + exit 0，RELATION_AUDIT N7 列为遗留。）
+
 【怎么扩展】
 新增"返回值是标量"的命令时，把宏名加进 SCALAR_CMDS 即可 —— 护栏会自动
 检查所有已有调用点，将来有人图省事用 call_ex 就会被挡住。
@@ -78,14 +84,22 @@ def main():
         root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     path = os.path.join(root, "agentd", "driver.c")
     if not os.path.exists(path):
-        print("[scalar-cmd-check] SKIP: %s 不存在" % path)
-        return 0
+        # 曾经是 SKIP + exit 0：root 传错时绿灯是假的（RELATION_AUDIT N7 遗留）。
+        # agentd/driver.c 是本仓跟踪文件，它不存在只可能是 root 错了或只拷了部分目录，
+        # 两种都该红而不是放过。
+        print("[scalar-cmd-check] FAIL: %s 不存在" % path)
+        print("  agentd/driver.c 是本仓跟踪文件，找不到只可能是 root 传错（当前 root=%s）。" % root)
+        print("  传入仓库根：python tests/unit/check_scalar_cmd.py <repo_root>")
+        return 1
 
     src = open(path, encoding="utf-8", errors="replace").read()
     calls = find_calls(src, "rwproc_call_ex")
     if not calls:
-        print("[scalar-cmd-check] WARN: 没找到任何 rwproc_call_ex 调用点，判据可能失效")
-        return 0
+        # 与上面同一个故障模式：判据扫不到东西时"通过"等于护栏静默失效。
+        print("[scalar-cmd-check] FAIL: %s 里没有找到任何 rwproc_call_ex 调用点" % path)
+        print("  这条护栏靠扫描这些调用点生效；一个都没找到说明函数被改名或文件被替换，")
+        print("  护栏已经失效。修 find_calls 的匹配规则，或者说明这条护栏为什么该删。")
+        return 1
 
     bad = []
     for pos, text in calls:
