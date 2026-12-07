@@ -123,11 +123,13 @@ def build_map(ko_dir):
 # 设备 CRC 全表兜底：厂商会裁掉一部分导出符号，导致没有任何设备模块引用它们
 # （实测 pfn_to_online_page / get_random_u64 就属此类），此时从 ko 建出的映射
 # 覆盖不到，模块加载会报 "disagrees about version of symbol"。该表来自设备内核本身。
+# 该表入库在 ko/assets/，每个工作树都有；原先放在已被忽略的 build/rwProcMem33/ 里，
+# 只有编过 KO 的那棵树才有，别的树里编出来的模块会缺符号 CRC、到设备上才加载失败。
+# 换内核版本时用设备上的 kcrctab 重新导出一份，文件名带内核版本号。
 KCRCTAB_DEFAULT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
     "..",
-    "build",
-    "rwProcMem33",
+    "ko",
     "assets",
     "kcrctab_6.12.69.json",
 )
@@ -184,7 +186,11 @@ def main(argv) -> int:
         mapping.update(filler)
         print(f"kcrctab: {len(tab)} 条 ({os.path.basename(tab_path)}), 补充 {len(filler)} 条")
     else:
-        print(f"kcrctab: 缺 {tab_path}，仅用设备模块映射")
+        # 缺表不降级：厂商裁掉的符号没有任何设备模块引用，仅靠设备模块映射补不到，
+        # 模块要到 insmod 时才报 "disagrees about version of symbol"，属于到设备上才暴露的假成功。
+        print(f"[FAIL] 缺设备内核 CRC 表: {tab_path}")
+        print("       用 KCRCTAB=<路径> 指定，或把导出的表放到 ko/assets/ 下")
+        return 2
     for t in targets:
         patch(t, mapping)
     return 0

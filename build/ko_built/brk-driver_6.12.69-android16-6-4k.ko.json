@@ -1,0 +1,8 @@
+{
+  "ko": "brk-driver_6.12.69-android16-6-4k.ko",
+  "sha256": "c173a31a789405e8687711044b246384ae5c704fc6b9d9bbfe77c235d5ed4bf5",
+  "src_hash": "b31d72378e5908a7",
+  "src_commit": "nogit",
+  "src_dir": "ko/brk-driver",
+  "built_utc": "20261207T082943Z"
+}

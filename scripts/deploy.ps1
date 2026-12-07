@@ -163,9 +163,11 @@ if ($devLines.Count -gt 1 -and -not $Serial) {
 # 失败前已经推完 agentd 与脚本，设备停在"新脚本配旧 KO"的半装状态。
 # 取件口径与 [2/6] 一致（ko_built 下按名取第一份），两处必须同步。
 if (-not $SkipKo) {
-    $preKo = Get-ChildItem "$Root\build\ko_built" -Filter 'rw-driver_*.ko' -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($preKo) { Assert-KoFreshness $preKo.FullName }
+    # 两个模块都查：rw 与 brk 各自对照自己的源码目录，只查 rw 会让过期的断点模块进设备。
+    # 同一模块 ko_built 下可能有多份，各取第一份，与 [2/6] 的取件口径一致。
+    $preKos = Get-ChildItem "$Root\build\ko_built\*" -Include 'rw-driver_*.ko', 'brk-driver_*.ko' -ErrorAction SilentlyContinue
+    $preKos | Group-Object { $_.Name.Split('_')[0] } |
+        ForEach-Object { Assert-KoFreshness $_.Group[0].FullName }
 }
 
 # 0.5) 可选: 安装 GG 本体（宇航员修改器 = GG 101.1, 包名 com.tencent.gamereva）

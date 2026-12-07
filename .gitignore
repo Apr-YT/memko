@@ -4,6 +4,10 @@ build/*
 # 两套 6.12.x 分别对应 K90(6.12.23) 与 myron(6.12.69)，vermagic 与符号 CRC 已按设备适配，
 # 生成/复用方法见 docs/archive/RWPROC33_PORTING.md §十一。改动前先读那一节。
 !build/ko/
+# 例外：ko_built 下的清单 JSON（sha256/src_hash）随构建入库；.ko 只走 build/ko/。
+!build/ko_built/
+!build/ko_built/*.json
+build/ko_built/*.ko
 # 注意：build/rwProcMem33/ 是上游 rwProcMem33-afei 的 git 克隆（有自己的 .git、未推送提交
 # 与本地修复），**冻结保留、不参与编译**。ko/ 为 KO 源码唯一事实源；
 # 护栏只抓有人改废弃目录（scripts/check_ko_src_sync.py）。

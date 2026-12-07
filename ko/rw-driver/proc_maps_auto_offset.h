@@ -3,6 +3,7 @@
 #include <linux/err.h>
 #include "api_proxy.h"
 #include "ver_control.h"
+#include "mmap_lock_probe.h"
 
 
 #ifndef MM_STRUCT_MMAP_LOCK 
@@ -114,75 +115,131 @@ static int stable_maps_cnt(void) {
 	return -1;
 }
 
+/* 扫描半径内 4 字节对齐步进的槽位数：-80..+80，步长 sizeof(int)。 */
+#define GG_MLOCK_PROBE_SLOTS 41
+
 static int init_mmap_lock_offset(void) {
-	int is_found_mmap_lock_offset = 0;
-	struct task_struct * mytask = x_get_current();
-	struct mm_struct * mm = get_task_mm(mytask);
+	struct task_struct *mytask = x_get_current();
+	struct mm_struct *mm = get_task_mm(mytask);
 	int maps_cnt = stable_maps_cnt();
+	ssize_t compiled_lock_off;
+	ssize_t g;
+	gg_mlock_slot_t slots[GG_MLOCK_PROBE_SLOTS];
+	int slot_n = 0;
+	ssize_t lock_off = 0;
+	int pick;
+	int rc = 0;
 
 	if (maps_cnt < 0) {
 		mmput(mm);
 		printk_debug(KERN_INFO "maps count unstable, defer init\n");
 		return -EAGAIN;
 	}
-	if(g_init_mmap_lock_offset_success) {
+	if (g_init_mmap_lock_offset_success) {
 		mmput(mm);
 		return 0;
 	}
-	printk_debug(KERN_EMERG "init_mmap_lock_offset maps_cnt:%d, mm->map_count:%p:%d\n", maps_cnt, &mm->map_count, (int)mm->map_count);
-	g_init_mmap_lock_offset_success = true;
-	for (g_mmap_lock_offset = -80; g_mmap_lock_offset <= 80; g_mmap_lock_offset += 1) {
+
+	compiled_lock_off = (ssize_t)((size_t)&mm->MM_STRUCT_MMAP_LOCK - (size_t)mm);
+	printk_debug(KERN_EMERG "init_mmap_lock_offset maps_cnt:%d, compiled_lock_off:%zd\n",
+		     maps_cnt, compiled_lock_off);
+
+	/* 枚举候选 int 槽：按 4 字节对齐步进（int 字段天然 4 对齐），不再逐字节扫。
+	 * 逐字节扫会落到 8 字节字段的高/低半字，造出大量伪候选；步进对齐后伪候选
+	 * 数量直接压到 1/4，剩余判定交给 gg_mlock_pick() 的对齐与歧义护栏。 */
+	for (g = -80; g <= 80; g += (ssize_t)sizeof(int)) {
 		char *rp;
 		int val;
-		ssize_t accurate_offset = (ssize_t)((size_t)&mm->MM_STRUCT_MMAP_LOCK - (size_t)mm + g_mmap_lock_offset);
-		if (accurate_offset >= sizeof(struct mm_struct) - sizeof(ssize_t)) {
-			mmput(mm);
-			return -EFAULT;
-		}
-		rp = (char*)((size_t)mm + (size_t)accurate_offset);
-		val = *(int*)(rp);
-		printk_debug(KERN_EMERG "init_mmap_lock_offset %zd:%zd:%p:%d\n", g_mmap_lock_offset, accurate_offset, rp, val);
+		ssize_t accurate_offset = compiled_lock_off + g;
 
-		if (val == maps_cnt) {
-			/* 复验：扫描期间目标进程可能又增删了 VMA。
-			 * volatile 是必要的——不加的话编译器可以把两次读合并成一次。 */
-			if (*(volatile int *)rp != maps_cnt) {
-				printk_debug(KERN_INFO "mmap_lock cand %zd moved, skip\n", g_mmap_lock_offset);
-				continue;
-			}
-			printk_debug(KERN_EMERG "val == maps_cnt %zd:%zd:%p:%d\n", g_mmap_lock_offset, accurate_offset, rp, val);
-			g_mmap_lock_offset += sizeof(val);
-			g_mmap_lock_offset += sizeof(int);
-			is_found_mmap_lock_offset = 1;
-			break;
+		if (accurate_offset < 0 ||
+		    (size_t)accurate_offset + sizeof(int) > sizeof(struct mm_struct)) {
+			continue;
 		}
+		rp = (char *)((size_t)mm + (size_t)accurate_offset);
+		val = *(int *)rp;
+		printk_debug(KERN_EMERG "init_mmap_lock_offset %zd:%zd:%p:%d\n",
+			     g, accurate_offset, rp, val);
 
+		if (val != maps_cnt)
+			continue;
+
+		/* 复验：扫描期间目标进程可能又增删了 VMA。
+		 * volatile 是必要的——不加的话编译器可以把两次读合并成一次。 */
+		if (*(volatile int *)rp != maps_cnt) {
+			printk_debug(KERN_INFO "mmap_lock cand %zd moved, skip\n", g);
+			continue;
+		}
+		slots[slot_n].off = accurate_offset;
+		slots[slot_n].val = val;
+		slot_n++;
 	}
 
+	pick = gg_mlock_pick(slots, slot_n, maps_cnt, &lock_off);
+	switch (pick) {
+	case GG_MLOCK_OK:
+		g_mmap_lock_offset = lock_off - compiled_lock_off;
+		g_init_mmap_lock_offset_success = true;
+		printk_debug(KERN_INFO "found mmap_lock lock_off:%zd delta:%zd\n",
+			     lock_off, g_mmap_lock_offset);
+		break;
+	/* 歧义：多个对齐候选，结构对不上，不能猜一个往下走。 */
+	case GG_MLOCK_AMBIGUOUS:
+		rc = -EEXIST;
+		printk_debug(KERN_INFO "mmap_lock offset ambiguous: multiple aligned candidates\n");
+		break;
+	/* 候选锁位非 8 对齐：一定是扫到了别的字段，禁止交给 rwsem 操作。 */
+	case GG_MLOCK_MISALIGNED:
+		rc = -EINVAL;
+		printk_debug(KERN_INFO "mmap_lock candidate misaligned, reject\n");
+		break;
+	case GG_MLOCK_NONE:
+	default:
+		rc = -ESPIPE;
+		printk_debug(KERN_INFO "find mmap_lock offset failed: no candidate\n");
+		break;
+	}
 
-	if (!is_found_mmap_lock_offset) {
+	/* 只有接受成功才置 success；失败路径保持 false，消费侧会拿到明确错误。 */
+	if (pick != GG_MLOCK_OK)
 		g_init_mmap_lock_offset_success = false;
-		mmput(mm);
-		printk_debug(KERN_INFO "find mmap_lock offset failed\n");
-		return -ESPIPE;
-	}
+
 	mmput(mm);
-	printk_debug(KERN_INFO "found g_mmap_lock_offset:%zu\n", g_mmap_lock_offset);
+	return rc;
+}
+
+/* 加 / 解锁前的统一护栏：未初始化、越界、非 8 对齐三种情况都直接返回错误，
+ * 绝不把候选地址传给 down_read / up_read。返回 0 表示锁位可用。 */
+static inline int mmap_lock_probe_guard(struct mm_struct *mm, ssize_t *out_offset) {
+	ssize_t accurate_offset;
+
+	if (!g_init_mmap_lock_offset_success) {
+		return -ENOENT;
+	}
+	accurate_offset = (ssize_t)((size_t)&mm->MM_STRUCT_MMAP_LOCK - (size_t)mm +
+				    g_mmap_lock_offset);
+	if (accurate_offset < 0 ||
+	    (size_t)accurate_offset + sizeof(struct rw_semaphore) > sizeof(struct mm_struct)) {
+		return -ERANGE;
+	}
+	if ((accurate_offset & (ssize_t)(GG_MLOCK_ALIGN - 1)) != 0) {
+		printk_debug(KERN_INFO "mmap_lock offset %zd misaligned, refuse rwsem op\n",
+			     accurate_offset);
+		return -EINVAL;
+	}
+	*out_offset = accurate_offset;
 	return 0;
 }
 
 static inline int down_read_mmap_lock(struct mm_struct *mm) {
 	ssize_t accurate_offset;
 	struct rw_semaphore *sem;
-	if (g_init_mmap_lock_offset_success == false) {
-		return -ENOENT;
-	}
+	int rc = mmap_lock_probe_guard(mm, &accurate_offset);
 
-	accurate_offset = (ssize_t)((size_t)&mm->MM_STRUCT_MMAP_LOCK - (size_t)mm + g_mmap_lock_offset);
-	printk_debug(KERN_INFO "down_read_mmap_lock accurate_offset:%zd\n", accurate_offset);
-	if (accurate_offset >= sizeof(struct mm_struct) - sizeof(ssize_t)) {
-		return -ERANGE;
+	if (rc != 0) {
+		return rc;
 	}
+	printk_debug(KERN_INFO "down_read_mmap_lock accurate_offset:%zd\n", accurate_offset);
 	sem = (struct rw_semaphore *)((size_t)mm + (size_t)accurate_offset);
 	down_read(sem);
 	return 0;
@@ -191,16 +248,13 @@ static inline int down_read_mmap_lock(struct mm_struct *mm) {
 static inline int up_read_mmap_lock(struct mm_struct *mm) {
 	ssize_t accurate_offset;
 	struct rw_semaphore *sem;
-	if (g_init_mmap_lock_offset_success == false) {
-		return -ENOENT;
-	}
-	accurate_offset = (ssize_t)((size_t)&mm->MM_STRUCT_MMAP_LOCK - (size_t)mm + g_mmap_lock_offset);
-	printk_debug(KERN_INFO "accurate_offset:%zd\n", accurate_offset);
-	if (accurate_offset >= sizeof(struct mm_struct) - sizeof(ssize_t)) {
-		return -ERANGE;
-	}
-	sem = (struct rw_semaphore *)((size_t)mm + (size_t)accurate_offset);
+	int rc = mmap_lock_probe_guard(mm, &accurate_offset);
 
+	if (rc != 0) {
+		return rc;
+	}
+	printk_debug(KERN_INFO "up_read_mmap_lock accurate_offset:%zd\n", accurate_offset);
+	sem = (struct rw_semaphore *)((size_t)mm + (size_t)accurate_offset);
 	up_read(sem);
 	return 0;
 }

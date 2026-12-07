@@ -208,6 +208,15 @@ echo === test_read_run ===
 "%ROOT%\build\pc\test_read_run.exe"
 if errorlevel 1 ( echo [FAIL] test_read_run & exit /b 1 )
 
+rem mmap_lock probe candidate selection: aligned hit / no candidate / misaligned /
+rem ambiguous / mixed noise. Pure picker shared with the KO build, no linux headers.
+gcc -O2 -Wall -I"%ROOT%" -o "%ROOT%\build\pc\test_mmap_lock_probe.exe" ^
+  "%ROOT%\tests\unit\test_mmap_lock_probe.c"
+if errorlevel 1 ( echo [FAIL] test_mmap_lock_probe build & exit /b 1 )
+echo === test_mmap_lock_probe ===
+"%ROOT%\build\pc\test_mmap_lock_probe.exe"
+if errorlevel 1 ( echo [FAIL] test_mmap_lock_probe & exit /b 1 )
+
 rem POSIX branch syntax guardrail: local build takes _WIN32, real agent_client.cpp POSIX timeout branches
 rem cannot compile here; use a minimal stub header to -fsyntax-only an X1 timeout logic copy.
 g++ -std=c++17 -fsyntax-only -Wall -I"%ROOT%\tests\unit\posix_stub" ^
