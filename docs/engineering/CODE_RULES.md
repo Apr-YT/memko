@@ -150,8 +150,17 @@
 不启用 `UP`（pyupgrade）：`"%s" % x` 在日志拼接里没有错，批量改 f-string 有风险。
 
 ruff / clang-format 缺失时对应护栏直接 **FAIL**，不再 `[SKIP]` 当通过：工具缺失
-属于环境错误，静默跳过看起来和通过一样。唯一显式跳过口子是 `--no-format`（C++
-格式）与 `GG_SKIP_GUARDRAILS=1`（结构护栏），默认关，不另设环境变量静默降级。
+属于环境错误，静默跳过看起来和通过一样。
+
+**ruff 没有跳过伞**：它同时承担 Python 格式检查与 lint，不进 `GG_SKIP_GUARDRAILS`，
+也不设 `--no-ruff` 之类开关；缺 ruff 只有 FAIL 一条路。这与 clang-format 不同——
+`--no-format` 只跳过 C++ 格式（风格层），命名 / 资源 / 错误码等其余 code-rules
+仍在跑；而 ruff 一旦跳过，格式与 lint 一起不查，等于这道护栏整体失效。此处**不是
+遗漏**，不得新增跳过分支。
+
+`GG_SKIP_GUARDRAILS=1` 的覆盖范围很窄：只在「连一个可用 Python 3 都没找到」的
+回退段生效（整段结构护栏跳过）；一旦解析出解释器，code-rules / ruff / py-rules
+都照常跑，该环境变量不能把它们单独关掉。
 
 ### 脚本契约
 
@@ -218,7 +227,7 @@ if __name__ == "__main__":
 | C 侧 `atoi` 家族 | 同上（`c_atoi`） | 0 |
 | C 侧 `malloc` 未判 `NULL` | 同上（`c_malloc_check`） | 0 |
 | C++ 格式 | `clang-format --dry-run --Werror`；工具缺失即 FAIL（显式跳过 `--no-format`） | 0 文件 |
-| Python 格式与 lint | `ruff format --check` + `ruff check`；工具缺失即 FAIL（显式跳过 `GG_SKIP_GUARDRAILS=1`） | 0 |
+| Python 格式与 lint | `ruff format --check` + `ruff check`；工具缺失即 FAIL，无跳过伞 | 0 |
 | Python 脚本契约 / 吞错 / 编码 | `check_py_rules.py` | 0 |
 | 整数宽度与结构体布局 | **人工审查** + `static_assert` | — |
 | 未定义行为 | `-fsanitize=undefined`（测试构建） | — |
