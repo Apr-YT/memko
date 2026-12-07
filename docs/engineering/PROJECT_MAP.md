@@ -230,7 +230,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 当前产物：`memko-mcp.exe`、`memko-ui.exe`、`memko-agentd`（ELF64 AArch64 PIE，
 仅 NEEDED `libc.so`/`libdl.so`）、
-`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（64,744 B）、
+`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（64,728 B）、
 `brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。
 
 ## 8. 测试覆盖

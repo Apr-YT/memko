@@ -67,8 +67,9 @@ KO 构建只认设备配置：`scripts/ko_layout_assert.h` 把设备 BTF 的 16 
   前两处由 `check_dispatch_consistency.py` 守，第三处由 `check_wire_dispatch.py` 守
 - 新增驱动命令码三处同步：`ko/` 头文件、`ko/` 实现、`agentd/driver.h`，
   `check_kernel_cmd_sync.py` 抓漏
-- 改了 `ko/` 工作副本，用 `scripts/sync_ko_src.py` 回写快照，
-  `check_ko_src_sync.py` 比对两边
+- `ko/` 是 KO 源码唯一事实源：直接改 `ko/rw-driver` / `ko/brk-driver`，
+  `build_ko.sh` 在 `build/ko_work/` 里构建，不碰入库目录。`build/rwProcMem33/`
+  的工作副本已废弃（`sync_ko_src.py` 已停用），`check_ko_src_sync.py` 只抓"改错地方"
 - 改任何文件名/目录名/标识符前先看 `docs/engineering/NAMING.md`：哪些能改、哪些是
   wire 契约不能改、改一次要同步哪几个脚本常量
 - **流程**：动行为或契约前按 `docs/engineering/WORKFLOW.md` 对齐；收尾按它的三轴审查。

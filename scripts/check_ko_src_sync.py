@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""check_ko_src_sync.py — KO 模块源码快照与工作副本的一致性护栏
+"""check_ko_src_sync.py — 抓"KO 源码改错了地方"
 
 背景（2026-10-23）：整套系统的地基是两个内核模块（rw-driver 内存通道 /
 brk-driver 断点），但它们的源码长期只存在于 build/rwProcMem33/ —— 那是上游
@@ -7,18 +7,15 @@ rwProcMem33-afei 的 git 克隆，被 .gitignore 整体排除。结果是：仓�
 .gitignore 只跟踪了一个产物 .ko，源码（含四条真机修复）在任何一台新机器上
 都无法重建。
 
-为什么不做成 submodule：那个克隆有 4 个未推送提交 + 若干未提交修改，
-submodule 只记 commit 指针，克隆方拉不到这些内容，等于没入库。
+2026-12-07 起 `ko/rw-driver/` 与 `ko/brk-driver/` 是唯一事实源：`build_ko.sh`
+直接读它们，构建在 `build/ko_work/` 里做。`build/rwProcMem33/` 的工作副本已废弃，
+只作为历史保留（有上游 git history 与 remote）。
 
-现在的做法：源码以**快照**形式提交在 ko/rw-driver/ 与 ko/brk-driver/，工作副本仍留在
-build/rwProcMem33/（保留上游 history 与 remote）。本脚本负责发现两边漂移 ——
-改了工作副本却忘了同步快照，是这套方案的唯一失效模式。
+本脚本保留的意义：如果有人还按旧习惯去 build/ 副本里改，两边会漂移，这里会报出来。
+漂移不代表要同步 —— 而是要把改动挪回 ko/。
 
 用法: python check_ko_src_sync.py <gg-root>
 退出码: 0=一致（或工作副本不存在，按通过处理）, 1=漂移, 2=参数错误
-
-同步方法（在工作副本改动**已经验证过**之后执行）:
-    python scripts/sync_ko_src.py <gg-root>
 """
 
 import hashlib
@@ -127,15 +124,15 @@ def main():
 
         failures += 1
         print(
-            "[ko-sync] FAIL: %s 与工作副本不一致（%d 个文件）"
+            "[ko-sync] FAIL: %s 与已废弃的 build 副本不一致（%d 个文件）"
             % (name, len(only_snap) + len(only_work) + len(differ))
         )
         if only_work:
-            print("  只在工作副本（build/）里 —— 改了但没同步到 ko/：")
+            print("  只在 build 副本里 —— 这些文件不会被编进 KO（ko/ 才是事实源）：")
             for p in only_work[:10]:
                 print("    + %s" % p)
         if only_snap:
-            print("  只在快照（ko/）里 —— 工作副本被删或被回退：")
+            print("  只在 ko/ 里 —— ko/ 是事实源，这是正常方向：")
             for p in only_snap[:10]:
                 print("    - %s" % p)
         if differ:
@@ -147,10 +144,9 @@ def main():
         print("[ko-sync] OK (%d source files identical)" % total)
         return 0
 
-    print("\n  如果你确认 build/ 里的是要保留的版本，执行：")
-    print("    python scripts/sync_ko_src.py %s" % root)
-    print("  如果是 build/ 被弄脏了，反向同步（用快照覆盖工作副本）请手动 cp，")
-    print("  并注意那会覆盖掉内核侧的本地修改 —— 先 git -C build/rwProcMem33 status 看清楚。")
+    print("\n  ko/ 是唯一事实源（2026-12-07 起），build/ 副本已废弃、不参与编译。")
+    print("  这里的 drift 说明有人改错了地方：请把改动移到 ko/rw-driver 或 ko/brk-driver，")
+    print("  然后跑 scripts\\build_ko.bat。不要用 sync_ko_src.py —— 它已废弃，方向会覆盖主线。")
     return 1
 
 

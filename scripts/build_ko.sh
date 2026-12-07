@@ -168,20 +168,14 @@ mod_field() {
       case "$field" in
         name) echo rw-driver ;;
         target) echo rw-driver ;;
-        dir) echo "$ROOT/build/rwProcMem33/rwProcMem33Module/rw_driver" ;;
-        mk) echo copy ;;
-        mksrc) echo "$ROOT/ko/rw-driver/Makefile" ;;
-        stage) echo "" ;;
+        dir) echo "$ROOT/ko/rw-driver" ;;
         out) echo "rw-driver_${KVER_TAG}.ko" ;;
       esac ;;
     hwbp|brk-driver)
       case "$field" in
         name) echo brk-driver ;;
         target) echo brk-driver ;;
-        dir) echo "$ROOT/build/rwProcMem33/hwBreakpointProcModule/brk_driver" ;;
-        mk) echo generate ;;
-        mksrc) echo "" ;;
-        stage) echo "/root/hwbp-src" ;;
+        dir) echo "$ROOT/ko/brk-driver" ;;
         out) echo "brk-driver_${KVER_TAG}.ko" ;;
       esac ;;
     *) die "未知模块: $key" ;;
@@ -209,10 +203,7 @@ print_plan() {
     name="$(mod_field "$key" name)"
     echo "[plan] $key -> $(mod_field "$key" out)"
     echo "[plan]   dir: $(mod_field "$key" dir)"
-    local mk mksrc
-    mk="$(mod_field "$key" mk)"; mksrc="$(mod_field "$key" mksrc)"
-    echo "[plan]   makefile: $mk ${mksrc:+<- $mksrc}"
-    echo "[plan]   stage: $(mod_field "$key" stage | sed 's/^$/inplace/')"
+    echo "[plan]   work: build/ko_work/$name"
     echo "[plan]   output: build/ko_built/$(mod_field "$key" out)"
   done
   echo "[plan] 步骤: 配树 → 布局探针 → 逐模块(编译/strip/this_module 校验/CRC) → 落位"
@@ -346,11 +337,9 @@ MK
 
 build_one() {
   local key="$1"
-  local name target dir mk mksrc out stage work
+  local name target dir out work
   name="$(mod_field "$key" name)"; target="$(mod_field "$key" target)"
-  dir="$(mod_field "$key" dir)"; mk="$(mod_field "$key" mk)"
-  mksrc="$(mod_field "$key" mksrc)"; out="$(mod_field "$key" out)"
-  stage="$(mod_field "$key" stage)"
+  dir="$(mod_field "$key" dir)"; out="$(mod_field "$key" out)"
   [ -d "$dir" ] || die "模块源码目录不存在: $dir"
 
   echo "== 构建 $name =="
@@ -367,15 +356,12 @@ build_one() {
   src_hash="$(python3 "$ROOT/scripts/ko_src_fingerprint.py" "$dir" 2>/dev/null)"
   [ -n "$src_hash" ] || src_hash="nohash"
   echo "  指纹: $src_hash"
-  if [ -n "$stage" ]; then
-    # check_ko_src_sync.py 把 Makefile 当事实源比对；hwbp 需要 obj-m brk-driver，
-    # 就地生成会报漂移。原 build_hwbp_ko.sh 同样 stage 到 /root/hwbp-src。
-    rm -rf "$stage"; mkdir -p "$stage"
-    cp "$dir"/*.c "$dir"/*.h "$stage"/ || die "$name 复制源码失败"
-    work="$stage"
-  else
-    work="$dir"
-  fi
+  # ko/ 是事实源，构建在 build/ko_work 里做：make clean 与 sed -i 都会改目录内容，
+  # 直接在 ko/ 里编会把入库快照弄脏。Makefile 一起拷，两边不再分叉。
+  work="$ROOT/build/ko_work/$name"
+  rm -rf "$work"
+  mkdir -p "$work"
+  cp "$dir"/*.c "$dir"/*.h "$dir"/Makefile "$work"/ || die "$name 复制源码到构建目录失败"
 
   # 必须先清干净：工作目录里若留着上一轮的 .o/.ko/Module.symvers（改名前的
   # rwNova33.o、rwProcMem_module.o 等），modpost 会拿着过期依赖算，
@@ -386,12 +372,7 @@ build_one() {
   rm -f "$work"/*.o "$work"/*.ko "$work"/*.mod "$work"/*.mod.c \
         "$work"/*.symvers "$work"/.*.cmd 2>/dev/null || true
 
-  if [ "$mk" = copy ]; then
-    # build/ 被 gitignore，快照才是唯一事实源；在里面改 Makefile 换机就丢。
-    cp "$mksrc" "$work/Makefile"
-  else
-    gen_hwbp_makefile "$work"
-  fi
+  # Makefile 已随源码一起拷进 work，这里不再拷贝或生成。
 
   # Git Bash checkout 带来的 CRLF 会让 clang 报错。
   find "$work" -name '*.c' -o -name '*.h' | xargs sed -i 's/\r$//' 2>/dev/null || true
