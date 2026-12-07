@@ -1,11 +1,16 @@
 // agent_client.cpp — 帧编解码 + agent_client_t 实现
 #include "agent_client.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -22,6 +27,165 @@
 #endif
 
 namespace gg {
+
+namespace {
+
+// ---- wire 分项计时（诊断用，默认关闭）----
+//
+// 为什么需要：真机上 64KB 一次读的中位约 20ms，但端到端只给一个总数，分不清
+// 这 20ms 里有多少是驱动读写、多少是 hex 编码与文本传输。用 Python 写的探针
+// （build/pc）自身就要 15ms/64KB，不代表这里的 C++ 成本，必须在同一条代码
+// 路径上打点，才谈得上判断「要不要改协议」。
+//
+// 为什么放在本文件：只有 call() 同时看得到组帧、收发、解码与 JSON 解析。
+// 为一次可能的协议改造单独开编译单元与头文件不划算。
+//
+// 开销：关闭时每次调用多一次 call_once 与一个 relaxed 原子读；开启后每阶段
+// 两次 clock 读（微秒以下），并按命令累积样本。默认关闭，不影响正常耗时。
+constexpr int WIRE_STAGE_COUNT = 5;
+
+struct wire_sample_t {
+    uint64_t ns[WIRE_STAGE_COUNT] = {0}; // prep / send / recv / xor / parse
+    uint64_t total = 0;
+};
+
+std::atomic<bool> g_wire_prof_on{false};
+std::once_flag g_wire_prof_once;
+
+// 解码耗时只能从 read_frame 内部拿到：它夹在一次 recv 循环与 JSON 解析之间，
+// 对调用方不可见。用 thread_local 暂存，call() 读完响应后取走并清零 ——
+// call 持 mtx_，同线程内不会并发进来，不需要再加锁。
+thread_local uint64_t g_wire_xor_ns = 0;
+
+const char *wire_cmd_name(uint16_t cmd) {
+    switch (cmd) {
+    case 1:
+        return "ping";
+    case 4:
+        return "attach";
+    case 8:
+        return "search";
+    case 12:
+        return "result_count";
+    case 13:
+        return "get_results";
+    case 15:
+        return "read";
+    case 16:
+        return "read_bytes";
+    case 18:
+        return "write";
+    case 27:
+        return "kernel_status";
+    case 42:
+        return "auth";
+    default:
+        return nullptr;
+    }
+}
+
+uint64_t wire_now_ns() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+// 按响应体大小分档：同一个命令（read_bytes）既有 4KB 也有 64KB 的调用，
+// 混在一个桶里中位数会被样本多的那档吃掉，分档后每一档才是可比的一组。
+int wire_size_bucket(size_t resp_len) {
+    if (resp_len <= 1024) return 0;
+    if (resp_len <= 16 * 1024) return 1;
+    if (resp_len <= 128 * 1024) return 2;
+    return 3;
+}
+
+class wire_profiler_t {
+  public:
+    static wire_profiler_t &instance() {
+        static wire_profiler_t inst;
+        return inst;
+    }
+
+    void add(uint16_t cmd, int bucket, const wire_sample_t &s) {
+        std::lock_guard<std::mutex> lk(mtx_);
+        const uint32_t key = static_cast<uint32_t>(cmd) | (static_cast<uint32_t>(bucket) << 8);
+        auto &row = rows_[key];
+        // 首次见到某条命令时打一行原始样本：中位数会被同桶两种负载混淆，
+        // 排查时先看一条完整的，比盯着 p50 猜快（GG_WIRE_PROFILE_DEBUG=1 打开）。
+        if (std::getenv("GG_WIRE_PROFILE_DEBUG") && (row.empty() || s.total == 0)) {
+            std::fprintf(
+                stderr,
+                "[wire-prof] cmd=%u b=%d n=%zu prep=%llu send=%llu recv=%llu xor=%llu "
+                "parse=%llu total=%llu (ns)\n",
+                static_cast<unsigned>(cmd), bucket, row.size(),
+                static_cast<unsigned long long>(s.ns[0]), static_cast<unsigned long long>(s.ns[1]),
+                static_cast<unsigned long long>(s.ns[2]), static_cast<unsigned long long>(s.ns[3]),
+                static_cast<unsigned long long>(s.ns[4]), static_cast<unsigned long long>(s.total));
+        }
+        row.push_back(s);
+    }
+
+    // 输出：每行一条命令，各阶段 p50（毫秒）与样本数。打 CSV，便于直接贴表。
+    void dump() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (rows_.empty()) return;
+        const char *out_path = std::getenv("GG_WIRE_PROFILE_OUT");
+        FILE *f = out_path ? std::fopen(out_path, "w") : stderr;
+        if (!f) return;
+        std::fprintf(f, "cmd,n,prep_ms,send_ms,recv_ms,xor_ms,parse_ms,total_ms,p90_ms,max_ms\n");
+        for (const auto &row : rows_) {
+            const uint16_t cmd = static_cast<uint16_t>(row.first & 0xFF);
+            const int bucket = static_cast<int>(row.first >> 8);
+            const char *name = wire_cmd_name(cmd);
+            char buf[40];
+            if (name) {
+                std::snprintf(buf, sizeof(buf), "%s_b%d", name, bucket);
+            } else {
+                std::snprintf(buf, sizeof(buf), "cmd_%u_b%d", static_cast<unsigned>(cmd), bucket);
+            }
+            // p50 之外再给 p90/max：同一个 cmd 桶里混着 4KB 与 64KB 两种负载，
+            // 只看中位数会被样本多的那一档吃掉。
+            std::fprintf(f, "%s,%zu", buf, row.second.size());
+            for (int k = 0; k < WIRE_STAGE_COUNT; k++) {
+                std::vector<uint64_t> col;
+                col.reserve(row.second.size());
+                for (const auto &s : row.second) col.push_back(s.ns[k]);
+                std::sort(col.begin(), col.end());
+                std::fprintf(f, ",%.3f", static_cast<double>(col[col.size() / 2]) / 1e6);
+            }
+            std::vector<uint64_t> tot;
+            tot.reserve(row.second.size());
+            for (const auto &s : row.second) tot.push_back(s.total);
+            std::sort(tot.begin(), tot.end());
+            std::fprintf(f, ",%.3f", static_cast<double>(tot[tot.size() / 2]) / 1e6);
+            std::fprintf(f, ",p90=%.3f,max=%.3f",
+                         static_cast<double>(tot[tot.size() * 9 / 10]) / 1e6,
+                         static_cast<double>(tot.back()) / 1e6);
+            std::fprintf(f, "\n");
+        }
+        if (out_path) std::fclose(f);
+        std::fflush(f);
+    }
+
+  private:
+    wire_profiler_t() = default;
+    std::mutex mtx_;
+    std::map<uint16_t, std::vector<wire_sample_t>> rows_;
+};
+
+void wire_prof_shutdown() { wire_profiler_t::instance().dump(); }
+
+bool wire_prof_on() {
+    std::call_once(g_wire_prof_once, [] {
+        const char *e = std::getenv("GG_WIRE_PROFILE");
+        const bool on = e && e[0] == '1';
+        g_wire_prof_on.store(on, std::memory_order_relaxed);
+        if (on) std::atexit(wire_prof_shutdown);
+    });
+    return g_wire_prof_on.load(std::memory_order_relaxed);
+}
+
+} // namespace
 
 #ifdef _WIN32
 using sock_t = SOCKET;
@@ -574,7 +738,12 @@ int agent_client_t::read_frame(int fd, gg_wire_header_t *h, std::string *payload
     }
     /* 响应负载解密（agentd 统一置 GGWF_ENC; 兼容未加密的旧 agentd） */
     if ((h->flags & GGWF_ENC) && h->payload_len) {
+        // 大负载解码（64KB 起要动 13 万字符）是这份代码里少见的 O(n) 段，
+        // 测量时单列出来，否则会被算进「等待响应」里。
+        const bool prof = g_wire_prof_on.load(std::memory_order_relaxed);
+        const uint64_t tx0 = prof ? wire_now_ns() : 0;
         gg_xor_payload(reinterpret_cast<unsigned char *>(&(*payload)[0]), h->payload_len);
+        if (prof) g_wire_xor_ns += wire_now_ns() - tx0;
         enc_on_ = true; /* 握手: agentd 支持混淆 → 后续请求也加密 */
     }
     return 0;
@@ -654,12 +823,17 @@ int agent_client_t::call(uint16_t cmd, const json_t &params, json_t *out, int bu
             return GGERR_NO_DEVICE;
         }
     }
+    // 计时起点落在建连之后：建连只在首次发生，混进来会把第一条样本拉高。
+    const bool prof = wire_prof_on();
+    const uint64_t t_call0 = prof ? wire_now_ns() : 0;
     json_t req;
     req[GG_J_REQ] = params;
     std::string payload = req.dump();
+    const uint64_t t_prep = prof ? wire_now_ns() : 0;
 
     uint32_t seq = ++seq_;
     int wr = write_frame(fd_, cmd, seq, payload, deadline);
+    const uint64_t t_send = prof ? wire_now_ns() : 0;
     /* 发送失败 → 这一帧没有完整交给内核，对端不可能执行完整请求，可安全重连重放一次
      * （wr == -4 是本地负载超限，重放没意义）。
      *
@@ -699,6 +873,7 @@ int agent_client_t::call(uint16_t cmd, const json_t &params, json_t *out, int bu
     }
     gg_wire_header_t h{};
     std::string resp;
+    g_wire_xor_ns = 0;
     for (;;) {
         size_t part_bytes = 0;
         int rr = read_full_frame(fd_, &h, &resp, deadline, &part_bytes);
@@ -772,6 +947,8 @@ int agent_client_t::call(uint16_t cmd, const json_t &params, json_t *out, int bu
         }
         break;
     }
+    const uint64_t t_recv = prof ? wire_now_ns() : 0;
+    const uint64_t recv_xor_ns = g_wire_xor_ns;
     if (h.flags & GGWF_ERR) {
         last_outcome_ = call_outcome_t::RemoteError;
         try {
@@ -791,8 +968,21 @@ int agent_client_t::call(uint16_t cmd, const json_t &params, json_t *out, int bu
             return GGERR_INTERNAL;
         }
     }
+    const uint64_t t_parse0 = prof ? wire_now_ns() : 0;
     try {
         json_t j = json_t::parse(resp);
+        if (prof) {
+            // 只记成功样本：超时与错误路径的时间是另一回事，混进来会把 p50 带偏。
+            const uint64_t t_parse = wire_now_ns();
+            wire_sample_t s;
+            s.ns[0] = t_prep - t_call0;
+            s.ns[1] = t_send - t_prep;
+            s.ns[2] = t_recv - t_send - recv_xor_ns; // 纯等待，不含响应解码
+            s.ns[3] = recv_xor_ns;
+            s.ns[4] = t_parse - t_parse0;
+            s.total = t_parse - t_call0;
+            wire_profiler_t::instance().add(cmd, wire_size_bucket(resp.size()), s);
+        }
         if (j.contains("r")) {
             *out = j["r"];
             return 0;
