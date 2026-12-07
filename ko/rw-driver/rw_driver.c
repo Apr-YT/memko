@@ -222,13 +222,14 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	size_t proc_virt_addr = (size_t)hdr->param2;
 	bool is_force_read = hdr->param3 == 1 ? true : false;
 	size_t size = (size_t)hdr->buf_size;
-	size_t read_size = 0;
+	size_t read_size = 0;   /* 枚举游标：已规划进段、尚未结算的请求偏移 */
+	size_t delivered = 0;  /* 已确认写入用户缓冲、从偏移 0 起连续有效的前缀 */
 	struct task_struct *lock_task;
 	struct mm_struct *lock_mm;
 	int lock_held = 0;
 #ifdef CONFIG_ENABLE_FAST_PHYMEM
 	gg_read_run_t read_run;
-	gg_read_run_init(&read_run, buf);
+	gg_read_run_init(&read_run, buf, gg_kernel_resolve, gg_kernel_copy, NULL);
 #endif
 
 	printk_debug(KERN_INFO "MC_READ_PROCESS_MEMORY\n");
@@ -291,15 +292,26 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 
 
 #ifdef CONFIG_ENABLE_FAST_PHYMEM
-		if (!gg_read_run_append(&read_run, phy_addr, pfn_sz, read_size,
-		                        pte == NULL)) {
-			/* 在线守卫不过：前缀已由 flush 交付；本页不入段，继续枚举下一页。 */
-			gg_read_run_flush(&read_run);
+		{
+			int ar = gg_read_run_append(&read_run, phy_addr, pfn_sz, read_size,
+			                            pte == NULL);
+			if (ar == 0) {
+				/* 源侧空洞：已攒前缀先 flush 交付；本页及之后既不再写也不计入。 */
+				gg_read_run_flush(&read_run);
+				break;
+			}
+			if (ar < 0) {
+				/* 目的侧短拷：前缀已由 flush 记账，闭合后停止枚举。 */
+				break;
+			}
 		}
 #else
 		{
 			char *lpOutBuf = (char *)(buf + read_size);
-			read_ram_physical_addr(false, phy_addr, lpOutBuf, pfn_sz);
+			size_t n = read_ram_physical_addr(false, phy_addr, lpOutBuf, pfn_sz);
+			delivered += n;
+			if (n < pfn_sz)
+				break;
 		}
 #endif
 
@@ -309,8 +321,9 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 		read_size += pfn_sz;
 	}
 #ifdef CONFIG_ENABLE_FAST_PHYMEM
-	/* 枚举结束：把最后一段一次性投出去。 */
+	/* 枚举结束：把最后一段一次性投出去；交付量由状态机记账。 */
 	gg_read_run_flush(&read_run);
+	delivered = gg_read_run_delivered(&read_run);
 #endif
 	if (lock_held) {
 		up_read_mmap_lock(lock_mm);
@@ -318,7 +331,7 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	if (lock_mm) {
 		mmput(lock_mm);
 	}
-	return read_size;
+	return (ssize_t)delivered;
 }
 
 static ssize_t OnCmdWriteProcessMemory(struct ioctl_request *hdr, char __user* buf) {
