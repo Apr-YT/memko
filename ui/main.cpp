@@ -940,12 +940,17 @@ static void do_read_one(uint64_t addr) {
         logf("[读] %s 失败: %s", a, r.err.c_str());
         return;
     }
-    /* memko_read 返回 {bytes, value} —— **没有 value_hex**（这里以前取 value_hex，
-     * 日志一直是 "0x?"）。value 可能是无符号/有符号，也可能是 float/double，
-     * 所以按 JSON 类型分支打印，别硬转 int64。 */
+    /* memko_read 的整数类型**返回 value_hex**（见 agentd/cmd_mem.c 里 send_ok 之前的
+     * 那段：value 走 JSON double，qword ≥ 2^53 会丢低位，0xFFFFFFFFFFFFFFF0 会回成
+     * 18446744073709552000）。所以整数一律以 value_hex 为准，抄地址才不会抄错。
+     * 这里曾有一版注释断言"memko_read 没有 value_hex"，据此只打了 value —— 那句是错的，
+     * 上面那段 hex 是 2026-12-07 审查补的，不是没有。 */
     const json_t v = r.data.contains("value") ? r.data["value"] : json_t(nullptr);
     const int nb = r.data.value("bytes", 0);
-    if (v.is_number_unsigned())
+    const std::string vh = r.data.value("value_hex", std::string());
+    if (!vh.empty() && g_app.type_idx <= 3) {
+        logf("[读] %s = %llu (%s, %d 字节)", a, strtoull(vh.c_str(), nullptr, 0), vh.c_str(), nb);
+    } else if (v.is_number_unsigned())
         logf("[读] %s = %llu (0x%llx, %d 字节)", a,
              static_cast<unsigned long long>(v.get<uint64_t>()),
              static_cast<unsigned long long>(v.get<uint64_t>()), nb);
@@ -1535,6 +1540,22 @@ static bool track_read_one(int idx) {
     return true;
 }
 
+/* 自动刷新走分片。全量一轮的代价是「条数 ×（链长 + 1）」次**同步** wire 往返：
+ * 64 条三级链 = 192 次，0.5 秒一次全甩在同一帧上，界面会一顿一顿，而且这些往返
+ * 发生在 UI 线程里，没有任何东西能让它让路。分片把同样的请求摊到多帧：
+ * 每批 8 条，64 条约 4 秒走完一轮，够"看着值在变"，单帧最多 8×(链长+1) 次往返。
+ * 手动「刷新全部」仍是全量——那是用户显式点的，宁可等，也要一次看齐。 */
+static size_t g_track_cursor = 0;
+
+static void track_refresh_slice(size_t n) {
+    const size_t total = g_app.tracks.size();
+    if (total == 0) return;
+    const size_t cnt = n < total ? n : total;
+    for (size_t k = 0; k < cnt; k++)
+        track_read_one(static_cast<int>((g_track_cursor + k) % total));
+    g_track_cursor = (g_track_cursor + cnt) % total;
+}
+
 /* quiet = 自动刷新：0.5 秒一轮的日志会把有用信息顶没，失败原因留在 t.err 上 */
 static void track_refresh_all(bool quiet = false) {
     if (!g_app.sess) {
@@ -1696,7 +1717,7 @@ static void view_maybe_auto_refresh() {
     do_view();
 }
 
-/* 自动刷新：只在窗口开着、连着、没有长任务在跑时，每 500ms 全刷一遍。
+/* 自动刷新：只在窗口开着、连着、没有长任务在跑时，每 500ms 刷一批。
  * 放在这里而不是 draw 里，是为了让"什么时候不发请求"只有一处判断。 */
 static void track_maybe_auto_refresh() {
     if (!g_app.track_auto || !g_app.show_track || !g_app.sess) return;
@@ -1705,7 +1726,7 @@ static void track_maybe_auto_refresh() {
     const double now = ImGui::GetTime();
     if (now - g_app.t_track < 0.5) return;
     g_app.t_track = now;
-    track_refresh_all(/*quiet=*/true);
+    track_refresh_slice(8);
 }
 
 /* 结果页自动刷新：CE 看"值在变"就是靠反复读。1 秒一次整页现场读，
