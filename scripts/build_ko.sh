@@ -391,7 +391,8 @@ build_one() {
 
   if [ -n "$DEV_KO_DIR" ]; then
     echo "  CRC 修补（设备厂商模块映射）"
-    python3 "$ROOT/scripts/patch_ko_versions.py" "$DEV_KO_DIR" "$OUT_DIR/$name.ko"
+    python3 "$ROOT/scripts/patch_ko_versions.py" "$DEV_KO_DIR" "$OUT_DIR/$name.ko" \
+      || die "$name 的 CRC 修补未完成（缺设备内核 CRC 表时构建必须失败，不能带着缺失的符号出库）"
   else
     echo "  [WARN] 未设 DEV_KO_DIR，跳过 CRC 修补"
   fi
