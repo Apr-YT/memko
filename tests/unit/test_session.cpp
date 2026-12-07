@@ -136,6 +136,15 @@ int main() {
 
         r = s.call_tool("memko_read_bytes", json_t{{"addr", "-1"}, {"len", 4}});
         check(error_code_of(r) == GGERR_BAD_REQUEST, "f1) memko_read_bytes addr=\"-1\" rejected");
+
+        // 落盘分支（save_to）原先自带一份内联地址解析，漏了前导 '-'："-0x1000" 会被
+        // 当成 2^64-4096 的合法地址放行。现在与非落盘分支共用 parse_addr，且在碰设备之前就拒。
+        fake.clear();
+        r = s.call_tool("memko_read_bytes",
+                        json_t{{"addr", "-0x1000"}, {"len", 4}, {"save_to", "f1_neg.bin"}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST,
+              "f1) save_to addr=\"-0x1000\" -> GGERR_BAD_REQUEST");
+        check(fake.count() == 0, "f1) save_to 负地址一条都没有发到设备");
     }
 
     // ---- f2) force 参数已永久禁用 ----
@@ -194,6 +203,40 @@ int main() {
         r = s.call_tool("memko_ghost_swipe",
                         json_t{{"x1", 0}, {"y1", 0}, {"x2", 16383}, {"y2", 16383}, {"ms", 1}});
         check(error_code_of(r) != GGERR_BAD_REQUEST, "g1) ghost_swipe 边界值（16383 / ms=1）被放行");
+    }
+
+    // ---- h1) save_to 长度上限：超过 max_save_bytes 的在碰设备和建文件之前就拒 ----
+    // len 直接来自调用方，笔误多打几个零会让分段循环打上万次设备调用。上限来自配置，
+    // 这里把它调小到 1KB，并验证边界：恰好等于上限必须放行（把 > 写成 >= 会被这条抓到）。
+    // 另起一个假 agentd：它一次只服务一条连接，而会话析构不会关闭连接（agent_client_t
+    // 没有析构函数）——与上面的会话 s 共用一个假端时，后来者只能等到重连预算耗尽。
+    {
+        fake::FakeAgentd fake_small;
+        if (!fake_small.start()) {
+            std::printf("FAIL: h1 fake agentd cannot listen on 127.0.0.1\n");
+            return 1;
+        }
+        gg::server_config_t cfg_small = cfg;
+        cfg_small.agent_port = fake_small.port();
+        cfg_small.max_save_bytes = 1024;
+        cfg_small.export_dir = "build/pc/_test_session_exports";
+        gg::session_t s_small(cfg_small);
+        json_t r = s_small.call_tool(
+            "memko_read_bytes", json_t{{"addr", "0x1000"}, {"len", 1025}, {"save_to", "h1.bin"}});
+        check(error_code_of(r) == GGERR_BAD_REQUEST,
+              "h1) save_to len=1025 > max 1024 -> GGERR_BAD_REQUEST");
+        check(fake_small.count() == 0, "h1) 超限长度一条都没有发到设备");
+
+        r = s_small.call_tool("memko_read_bytes",
+                              json_t{{"addr", "0x1000"}, {"len", 1024}, {"save_to", "h1.bin"}});
+        check(error_code_of(r) != GGERR_BAD_REQUEST, "h1) save_to len=1024 == max 被放行");
+        check(fake_small.count() == 1 && fake_small.last().cmd == GGCMD_READ_BYTES &&
+                  fake_small.last().params.value("len", -1LL) == 1024,
+              "h1) 边界值真的发到了设备（一条 READ_BYTES，len=1024）");
+        /* 假 agentd 不回 hex：整段按缺失补 0，留在 .part，不升级成正式文件。
+         * 临时目录在 build/ 下（不入库），用完把文件删掉。 */
+        std::remove("build/pc/_test_session_exports/h1.bin.part");
+        fake_small.stop();
     }
 
     fake.stop();
