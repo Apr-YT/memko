@@ -112,7 +112,7 @@ class wire_profiler_t {
         auto &row = rows_[key];
         // 首次见到某条命令时打一行原始样本：中位数会被同桶两种负载混淆，
         // 排查时先看一条完整的，比盯着 p50 猜快（GG_WIRE_PROFILE_DEBUG=1 打开）。
-        if (std::getenv("GG_WIRE_PROFILE_DEBUG") && (row.empty() || s.total == 0)) {
+        if (std::getenv("GG_WIRE_PROFILE_DEBUG")) {
             std::fprintf(
                 stderr,
                 "[wire-prof] cmd=%u b=%d n=%zu prep=%llu send=%llu recv=%llu xor=%llu "
@@ -125,14 +125,16 @@ class wire_profiler_t {
         row.push_back(s);
     }
 
-    // 输出：每行一条命令，各阶段 p50（毫秒）与样本数。打 CSV，便于直接贴表。
+    // 输出：每条样本一行（纳秒）。统计交给读它的人算 —— 在 C++ 里排序取分位
+    // 出过一次「汇总全是天文数字、逐条却正常」的怪事，样本量本来就不大，
+    // 直接把原始值倒出来，既省一层猜，也方便复核。
     void dump() {
         std::lock_guard<std::mutex> lk(mtx_);
         if (rows_.empty()) return;
         const char *out_path = std::getenv("GG_WIRE_PROFILE_OUT");
         FILE *f = out_path ? std::fopen(out_path, "w") : stderr;
         if (!f) return;
-        std::fprintf(f, "cmd,n,prep_ms,send_ms,recv_ms,xor_ms,parse_ms,total_ms,p90_ms,max_ms\n");
+        std::fprintf(f, "cmd,idx,prep_ns,send_ns,recv_ns,xor_ns,parse_ns,total_ns\n");
         for (const auto &row : rows_) {
             const uint16_t cmd = static_cast<uint16_t>(row.first & 0xFF);
             const int bucket = static_cast<int>(row.first >> 8);
@@ -143,34 +145,28 @@ class wire_profiler_t {
             } else {
                 std::snprintf(buf, sizeof(buf), "cmd_%u_b%d", static_cast<unsigned>(cmd), bucket);
             }
-            // p50 之外再给 p90/max：同一个 cmd 桶里混着 4KB 与 64KB 两种负载，
-            // 只看中位数会被样本多的那一档吃掉。
-            std::fprintf(f, "%s,%zu", buf, row.second.size());
-            for (int k = 0; k < WIRE_STAGE_COUNT; k++) {
-                std::vector<uint64_t> col;
-                col.reserve(row.second.size());
-                for (const auto &s : row.second) col.push_back(s.ns[k]);
-                std::sort(col.begin(), col.end());
-                std::fprintf(f, ",%.3f", static_cast<double>(col[col.size() / 2]) / 1e6);
+            size_t idx = 0;
+            for (const auto &s : row.second) {
+                std::fprintf(f, "%s,%zu,%llu,%llu,%llu,%llu,%llu,%llu\n", buf, idx++,
+                             static_cast<unsigned long long>(s.ns[0]),
+                             static_cast<unsigned long long>(s.ns[1]),
+                             static_cast<unsigned long long>(s.ns[2]),
+                             static_cast<unsigned long long>(s.ns[3]),
+                             static_cast<unsigned long long>(s.ns[4]),
+                             static_cast<unsigned long long>(s.total));
             }
-            std::vector<uint64_t> tot;
-            tot.reserve(row.second.size());
-            for (const auto &s : row.second) tot.push_back(s.total);
-            std::sort(tot.begin(), tot.end());
-            std::fprintf(f, ",%.3f", static_cast<double>(tot[tot.size() / 2]) / 1e6);
-            std::fprintf(f, ",p90=%.3f,max=%.3f",
-                         static_cast<double>(tot[tot.size() * 9 / 10]) / 1e6,
-                         static_cast<double>(tot.back()) / 1e6);
-            std::fprintf(f, "\n");
         }
-        if (out_path) std::fclose(f);
-        std::fflush(f);
+        if (out_path) {
+            std::fclose(f);
+        } else {
+            std::fflush(f);
+        }
     }
 
   private:
     wire_profiler_t() = default;
     std::mutex mtx_;
-    std::map<uint16_t, std::vector<wire_sample_t>> rows_;
+    std::map<uint32_t, std::vector<wire_sample_t>> rows_;
 };
 
 void wire_prof_shutdown() { wire_profiler_t::instance().dump(); }
