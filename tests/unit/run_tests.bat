@@ -216,20 +216,21 @@ rem   So with PYEXE=python the [WARN] branch always won and BOTH structural guar
 rem   were silently skipped on every machine (local and CI), reporting a false green.
 rem   Now: probe to a FULL PATH, require a real python 3, and FAIL loudly if none is
 rem   found instead of passing silently. Override with GG_SKIP_GUARDRAILS=1 if needed.
+rem Collect Python 3 candidates (full paths). Ruff preference mirrors check_fast.ps1:
+rem among all installs, pick one that already carries ruff; if none does, keep the
+rem first valid Python 3 and let the ruff guard FAIL loudly instead of skipping.
+set "PYCNT=0"
+call :probe_collect python
+call :probe_collect python3
+call :probe_collect py
+if defined GG_PYTHON call :probe_collect "%GG_PYTHON%"
+for /d %%d in ("%LOCALAPPDATA%\Programs\Python\Python3*") do call :probe_collect "%%d\python.exe"
+for /d %%d in ("%USERPROFILE%\.workbuddy\binaries\python\versions\*") do call :probe_collect "%%d\python.exe"
+for /d %%d in ("%ProgramFiles%\Python3*") do call :probe_collect "%%d\python.exe"
+
 set "PYEXE="
-call :probe_py python
-if not defined PYEXE call :probe_py python3
-if not defined PYEXE call :probe_py py
-if not defined PYEXE if defined GG_PYTHON call :probe_py "%GG_PYTHON%"
-if not defined PYEXE (
-  for /d %%d in ("%LOCALAPPDATA%\Programs\Python\Python3*") do if not defined PYEXE call :probe_py "%%d\python.exe"
-)
-if not defined PYEXE (
-  for /d %%d in ("%USERPROFILE%\.workbuddy\binaries\python\versions\*") do if not defined PYEXE call :probe_py "%%d\python.exe"
-)
-if not defined PYEXE (
-  for /d %%d in ("%ProgramFiles%\Python3*") do if not defined PYEXE call :probe_py "%%d\python.exe"
-)
+for /l %%i in (1,1,%PYCNT%) do if not defined PYEXE call :pick_ruff %%i
+if not defined PYEXE if %PYCNT% GEQ 1 set "PYEXE=%PYCAND1%"
 
 rem UTF-8 mode: python output must not die on non-GBK chars under cmd ANSI codepage
 set "PYTHONUTF8=1"
@@ -390,18 +391,18 @@ echo === code rules: naming / casts / resources / error codes / format ===
 "%PYEXE%" "%ROOT%\scripts\check_code_rules.py"
 if errorlevel 1 ( echo [FAIL] code rules: new violations - see output above & exit /b 1 )
 
-rem Python guard 1: format and lint, decided entirely by ruff.toml. Skipped loudly when
-rem ruff is absent -- a silent skip would look like a pass.
+rem Python guard 1: format and lint, decided entirely by ruff.toml. When ruff is absent
+rem this guard FAILS (exit /b 1) instead of skipping; a silent skip would look like a pass.
 echo === python: ruff format + lint ===
-"%PYEXE%" -m ruff --version >nul 2>nul
+"%PYEXE%" -m ruff --version >nul
 if errorlevel 1 (
-  echo [SKIP] ruff 未安装，Python 格式与 lint 未检查（python -m pip install ruff）
-) else (
-  "%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
-  if errorlevel 1 ( echo [FAIL] python format: run ruff format & exit /b 1 )
-  "%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
-  if errorlevel 1 ( echo [FAIL] python lint: see output above & exit /b 1 )
+  echo [FAIL] ruff 未安装（解释器 %PYEXE 无 ruff 模块），Python 格式与 lint 未检查；安装: python -m pip install ruff==0.9.9
+  exit /b 1
 )
+"%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
+if errorlevel 1 ( echo [FAIL] python format: run ruff format & exit /b 1 )
+"%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
+if errorlevel 1 ( echo [FAIL] python lint: see output above & exit /b 1 )
 
 rem Python guard 2: what ruff cannot see -- main()/sys.exit contract, swallowed
 rem exceptions, dropped stderr, missing encoding=/newline= on text IO.
@@ -413,8 +414,8 @@ echo [OK] all unit tests passed
 endlocal
 exit /b 0
 
-:probe_py
-rem %~1 = command name (PATH lookup) or full path. Accept only python 3; sets PYEXE.
+:probe_collect
+rem %~1 = bare command (PATH lookup) or full path; append valid Python 3 to PYCAND*.
 set "CAND="
 if "%~1"=="" exit /b 0
 if exist "%~1" (
@@ -423,6 +424,18 @@ if exist "%~1" (
   for /f "delims=" %%p in ('where "%~1" 2^>nul') do if not defined CAND set "CAND=%%p"
 )
 if not defined CAND exit /b 0
-"%CAND%" -c "import sys;sys.exit(0 if sys.version_info[0]==3 else 1)" >nul 2>nul
+"%CAND%" -c "import sys;sys.exit(0 if sys.version_info[0]==3 else 1)" >nul
+if not errorlevel 1 call :append_cand "%CAND%"
+exit /b 0
+
+:append_cand
+set /a PYCNT+=1
+call set "PYCAND%PYCNT%=%~1"
+exit /b 0
+
+:pick_ruff
+rem %~1 = candidate index; set PYEXE when that interpreter carries ruff.
+call set "CAND=%%PYCAND%~1%%"
+"%CAND%" -m ruff --version >nul
 if not errorlevel 1 set "PYEXE=%CAND%"
 exit /b 0

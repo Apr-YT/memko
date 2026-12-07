@@ -223,8 +223,8 @@ foreach ($c in $selected) {
     }
 }
 
-# ruff：与 bat 一样，未安装时明确 SKIP，不静默当通过
-$ruff = & $PyExe -m ruff --version 2>$null
+# ruff：未安装时 FAIL（计入 $failed，exit 1），不再 [SKIP] 当通过
+$ruff = & $PyExe -m ruff --version
 if ($LASTEXITCODE -eq 0) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     & $PyExe -m ruff format --check (Join-Path $Root 'scripts') (Join-Path $Root 'tests\unit') (Join-Path $Root 'tests\bench')
@@ -241,7 +241,8 @@ if ($LASTEXITCODE -eq 0) {
         $failed += 'ruff'
     }
 } else {
-    Write-Host "[SKIP] ruff 未安装，Python 格式与 lint 未检查"
+    Write-Host "[FAIL] ruff 未安装（解释器 $PyExe 无 ruff 模块），Python 格式与 lint 未检查；安装: python -m pip install ruff==0.9.9"
+    $failed += 'ruff'
 }
 
 $total.Stop()
