@@ -288,9 +288,11 @@ static inline size_t fast_read_paddr(size_t phy_addr, void *dst, size_t size, bo
 	 * 【P1 2026-12-06 实测结论】试过把整段直接交给 fast_read_linear 做跨页
 	 * memcpy，真机上 64MB 搜索从 31ms 恶化到 75ms、read_failed 23MB：跨页
 	 * copy_to_user 一旦遇到短拷就整段中止，上层再逐页补读等于同一段读两遍。
-	 * 收益上限本身也只有 1.3~1.4×（见 BENCH.md §3.1），不值得这个失败面，
-	 * 因此保留按页循环。要再动这条路，先把「物理读」与「拷回用户」分开：
-	 * 内核 bounce 里跨页 memcpy，最后一次性 copy_to_user。 */
+	 * 收益上限本身也只有 1.3~1.4×（见 BENCH.md §3.1），不值得这个失败面。
+	 *
+	 * 【P1 2026-12-07】读路径合并落地为 gg_read_run_*：逐页过守卫后攒成已
+	 * 验证连续段，段关闭一次性直投，短拷只重投尾部一次。本函数保留为
+	 * 线性连续性假设不成立时的逐页回退路径，不在新读路径上调用。 */
 	while (realRead < size) {
 		size_t sz = size_inside_page(phy_addr, size - realRead);
 		void *kv = (void *)__va(phy_addr);
@@ -304,6 +306,115 @@ static inline size_t fast_read_paddr(size_t phy_addr, void *dst, size_t size, bo
 		phy_addr += sz;
 	}
 	return realRead;
+}
+
+/* --------------------------------------------------------------------------
+ * 连续段直投上下文（P1 2026-12-07，v2 方案 b）
+ *
+ * 背景：fast_read_paddr 现状每页一次 copy_to_user。这里把枚举层逐页给出的物理
+ * 页攒成"已验证连续段"，段关闭时一次性拷回用户；短拷只重投未交付尾部一次。
+ *
+ * 不漏读 / 不越界的强保证（人眼可核）：
+ *   - 每一页并入段之前都单独过 pfn_to_online_page(virt_to_pfn(...)) 守卫，
+ *     与 fast_read_linear 同口径；守卫不过的页不入段。
+ *   - 段内源地址范围 [src, src + len) 里的每一页，都是并入当时验过在线的页；
+ *     续段只认 pfn == 末页 pfn + 1，且大页 / 普通页类型一致。
+ *   - 源首地址由本页 __va(phy_addr) 自算，不做"假设连续直接跳地址"；跨度是
+ *     各页 pfn_sz 累加，每一步都有守卫记录在段状态里。
+ *
+ * 生命周期：调用栈局部量，随本次 read() 结束销毁；无静态共享、不加新锁。
+ * ------------------------------------------------------------------------*/
+typedef struct gg_read_run {
+	char __user *user_buf;   /* 本次请求用户缓冲基址 */
+	unsigned long src;       /* 段首线性映射地址（本页 __va(phy_addr) 自算） */
+	size_t len;              /* 段内已攒字节数 */
+	size_t user_off;         /* 段在 user_buf 中的起始偏移 */
+	unsigned long last_pfn;  /* 末页 pfn（virt_to_pfn 口径） */
+	bool thp;                /* 段首是否 PMD 大页（pte == NULL） */
+	bool active;
+} gg_read_run_t;
+
+static inline void gg_read_run_init(gg_read_run_t *run, char __user *user_buf)
+{
+	run->user_buf = user_buf;
+	run->active = false;
+	run->len = 0;
+}
+
+/*
+ * 把当前段一次性拷回用户；短拷只对尾部重投 1 次。
+ *
+ * 安全口径：
+ *   - 重投发生在同一把 mmap 读锁内（枚举层持锁贯穿整个 while），源段不会在
+ *     中途被 munmap 释放；不跨锁、不取新 mm 引用。
+ *   - 重投仍短拷：按实际交付前缀结束，不整段判失败、不整段重读；上层按短读
+ *     自行推进，与现状短读分支兼容。
+ *   - 返回本次 flush 实际交付字节；枚举层本轮不上报该值（返回口径同 HEAD，
+ *     见设计风险节 R-1），返回值仅供后续接线审计。
+ */
+static inline size_t gg_read_run_flush(gg_read_run_t *run)
+{
+	size_t delivered = 0;
+
+	if (!run->active || run->len == 0)
+		return 0;
+
+	/* 首次直投：源是段首线性地址，跨度 len；段内每页并入时都过过守卫。 */
+	size_t remaining = x_copy_to_user(run->user_buf + run->user_off,
+	                                  (const void *)run->src, run->len);
+	delivered = run->len - remaining;
+
+	if (remaining > 0) {
+		/* 尾部重投：只投未交付部分，源不重读物理页；上限 1 次。 */
+		size_t tail = x_copy_to_user(run->user_buf + run->user_off + delivered,
+		                             (const void *)run->src + delivered, remaining);
+		delivered += remaining - tail;
+		/* 仍短拷：到此为止，前缀已交付；不回整段失败。 */
+	}
+
+	run->active = false;
+	run->len = 0;
+	return delivered;
+}
+
+/*
+ * 把一页并入段；不连续 / 类型不一致时先 flush 旧段再起新段。
+ *
+ * phy_addr : 本页物理地址（枚举层已过 P3 / 可读判定）
+ * sz       : 本页本次读取字节数（size_inside_page 结果，<= PAGE_SIZE）
+ * user_off : 本页在 user_buf 中的偏移（= 当前 read_size）
+ * thp      : 本页是否 PMD 大页（pte == NULL）
+ *
+ * 返回 1 = 本页已入段（或新段已起）；0 = 在线守卫不过，本页未入段，调用方
+ *     先 flush 前缀再继续枚举下一页。
+ */
+static inline int gg_read_run_append(gg_read_run_t *run, size_t phy_addr,
+                                     size_t sz, size_t user_off, bool thp)
+{
+	unsigned long kv = (unsigned long)__va(phy_addr);
+	unsigned long pfn = virt_to_pfn((void *)kv);
+
+	/* 与 fast_read_linear 同口径守卫（memstart_addr 教训见该函数注释）：
+	 * MMIO 空洞 / reserved / pfn 越界在此拦下，不能假设连续就直接算地址。 */
+	if (!pfn_to_online_page(pfn))
+		return 0;
+
+	if (run->active && run->thp == thp && pfn == run->last_pfn + 1) {
+		run->len += sz;
+		run->last_pfn = pfn;
+		return 1;
+	}
+
+	/* 断段：旧段先一次性投出去，再以本页起新段。 */
+	gg_read_run_flush(run);
+
+	run->src = kv;
+	run->len = sz;
+	run->user_off = user_off;
+	run->last_pfn = pfn;
+	run->thp = thp;
+	run->active = true;
+	return 1;
 }
 
 static inline size_t fast_write_paddr(size_t phy_addr, const void *src,
