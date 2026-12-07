@@ -211,7 +211,7 @@ static void post_batch(const std::shared_ptr<batch_job_t> &j, const char *label)
 // 批量冻结：搜索结果往往是"同一个值的多个副本"，真正要冻的是全部。
 // 逐个 freeze（驱动侧一条命令一次），带上限防止误点把设备冻死。
 // do_* 是同步入口（CLI --write-all / AI 指令用），post_* 是界面按钮用的。
-void do_freeze_all() {
+static void do_freeze_all() {
     if (!g_app.sess || g_app.hits.empty()) {
         logf("[批量冻结] 没有结果");
         return;
