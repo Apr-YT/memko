@@ -2280,6 +2280,7 @@ struct pp_job_t {
     char type[8] = "qword";
     int depth = 2;
     int lookback = 0x1000;
+    bool autosave = false; /* 从结果表发起：完成后自动挑一条链入簿 */
 };
 
 static void snapshot_pp(pp_job_t *j) {
@@ -2307,6 +2308,8 @@ static std::string file_basename(const std::string &p) {
     const size_t slash = p.find_last_of('/');
     return slash == std::string::npos ? p : p.substr(slash + 1);
 }
+
+static void pp_save_to_track(const ptr_path_row_t &c); /* 定义在下面（apply 要用） */
 
 /* agentd 回的 offset 是 "+24"/"-32" 这种带符号十进制；nodes 的 addr/value 是十六进制。
  * 字段名以 agentd/cmd_analyze.c::h_pointer_path 为准：
@@ -2363,6 +2366,22 @@ static void apply_pointer_path(pp_job_t *j) {
          static_cast<unsigned>(j->lookback), warn.empty() ? "" : "；结果被 cap 截断");
     if (approx)
         logf("[路径] %zu 条链拿不到模块基址（模块列表未就绪），这些只显示、不许入簿", approx);
+
+    /* 从结果表发起的：自动把第一条"偏移相对模块基址"的链存进地址簿。
+     * 只挑第一条 —— 一次回溯可能几十条，替用户猜第三条没有意义；不合意的
+     * 可以去 F3 表里手动选。没有可用锚点时要说明，而不是静默什么都不做。 */
+    if (j->autosave) {
+        const ptr_path_row_t *pick = nullptr;
+        for (const auto &c : g_app.pp_chains)
+            if (!c.module.empty() && c.offset_exact) {
+                pick = &c;
+                break;
+            }
+        if (pick)
+            pp_save_to_track(*pick);
+        else
+            logf("[路径] 没找到模块锚点（值可能只被堆/匿名段引用），只能在 F3 里看逐级结果");
+    }
 }
 
 /* 把一条链拼成本项目地址簿的表达式：模块+段内偏移, off0, off1, ...
@@ -2394,7 +2413,48 @@ static void pp_save_to_track(const ptr_path_row_t &c) {
         return;
     }
     const std::string expr = pp_expr(c);
+    /* 先解析出这条链指向的**值地址**，再看簿子里有没有它。注意不能用 c.anchor：
+     * 锚点是模块里那个指针槽，不是链终点；地址簿里存的是终点。 */
+    uint64_t resolved = 0;
+    std::string err;
+    if (!resolve_addr_expr(expr, &resolved, &err)) {
+        logf("[路径] 链条目解析失败，不入簿: %s", err.c_str());
+        return;
+    }
+    /* 这个地址已经在簿里（多半是"加入地址簿"时的绝对地址）：直接升级成链，
+     * 而不是回一句"已在簿中"。同一个地址，链严格优于绝对地址 —— 重启后还活着。 */
+    const int old = track_find(resolved);
+    if (old >= 0) {
+        track_row_t &t = g_app.tracks[static_cast<size_t>(old)];
+        snprintf(t.expr, sizeof(t.expr), "%s", expr.c_str());
+        t.chained = !expr_is_plain_addr(t.expr);
+        t.err[0] = '\0';
+        track_save();
+        logf("[地址簿] %s 升级为链条目 %s", t.addr_hex.c_str(), expr.c_str());
+        track_read_one(old);
+        ui_publish("track_upgrade");
+        return;
+    }
     track_add_expr(expr.c_str(), "", g_app.type_idx);
+}
+
+/* 结果表右键「回溯并存为链条目」和 F3 的按钮共用同一条回溯路径，
+ * 只是这里带了 autosave：完成时自动挑一条链入簿。 */
+static void post_path_for_addr(uint64_t addr, bool autosave) {
+    if (!g_app.sess || addr == 0) return;
+    auto j = std::make_shared<pp_job_t>();
+    snprintf(j->addr, sizeof(j->addr), "0x%llx", static_cast<unsigned long long>(addr));
+    snprintf(j->module, sizeof(j->module), "%s", g_app.pp_module);
+    snprintf(j->type, sizeof(j->type), "%s", g_app.pp_type_idx == 0 ? "qword" : "dword");
+    j->depth = g_app.pp_depth < 1 ? 1 : (g_app.pp_depth > 6 ? 6 : g_app.pp_depth);
+    j->lookback =
+        g_app.pp_lookback < 0 ? 0 : (g_app.pp_lookback > 0x10000 ? 0x10000 : g_app.pp_lookback);
+    j->autosave = autosave;
+    gg::session_t *sess = g_app.sess.get();
+    const std::string addr_s = j->addr;
+    g_runner.post(
+        "回溯并存为链条目 " + addr_s, [sess, j] { exec_pointer_path(sess, j.get()); },
+        [j] { apply_pointer_path(j.get()); });
 }
 
 static void do_pointer_path() {
@@ -3726,6 +3786,9 @@ static void draw_results() {
                         track_add(h.addr, "", ty, h.disp.empty() ? nullptr : h.disp.c_str());
                         g_app.show_track = true;
                     }
+                    /* 绝对地址只活到这次运行；同一个地址回溯成"模块+偏移"才跨重启。
+                     * 慢操作（每级全内存扫描），点了先入队，日志会说结果。 */
+                    if (ImGui::MenuItem("回溯并存为链条目")) post_path_for_addr(h.addr, true);
                     if (ImGui::MenuItem("复制地址")) copy_text(h.addr_hex);
                     if (ImGui::MenuItem("复制值")) copy_text(h.disp);
                     if (ImGui::MenuItem("复制 hex")) copy_text(h.value_hex);
@@ -4146,6 +4209,9 @@ int main(int argc, char **argv) {
             fflush(stdout);
             return 2;
         }
+        /* 先把现有地址簿读进来：无窗口模式也要"在真簿子上操作"。
+         * 不读的话 track_save 会拿一条记录覆盖掉用户攒的整本簿子。 */
+        track_load();
         pp_job_t j;
         snprintf(j.addr, sizeof(j.addr), "%s", auto_path_addr);
         snprintf(j.module, sizeof(j.module), "%s", g_app.pp_module);
@@ -4187,6 +4253,8 @@ int main(int argc, char **argv) {
             fflush(stdout);
             return 2;
         }
+        /* 同 --pointer-path：先读现有簿子，否则 track_save 会把整本覆盖成这一条 */
+        track_load();
         track_add_expr(auto_track_expr, auto_track_label, auto_track_type);
         for (size_t i = 0; i < g_app.tracks.size(); i++) {
             const track_row_t &t = g_app.tracks[i];
