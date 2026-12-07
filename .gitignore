@@ -15,7 +15,8 @@ ko/**/*.mod.c
 ko/**/*.cmd
 ko/**/*.order
 ko/**/*.symvers
-# 真机调试的中间产物（设备 BTF 7.8MB、试编的 .ko、设备 config）不入库；
+# 真机调试的中间产物（设备 BTF 7.8MB、试编的 .ko）不入库；
+# 设备内核 config 例外：按机型归档在 ko/configs/，构建默认读那里。
 # 其中 fix_modc.py 是 modpost 空表缺陷的修补脚本，保留在本地即可，需要时按
 # docs/archive/audit/RWPROC33_2026-10-22.md 复现。
 build/ko/_dev/

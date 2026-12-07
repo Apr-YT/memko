@@ -19,7 +19,8 @@
 #
 # 环境变量（优先于 ko/build.env）：
 #   KERN_SRC       GKI 源码树
-#   DEVICE_CONFIG  设备 /proc/config.gz 解出的 config
+#   DEVICE_MODEL   机型名，到 ko/configs/ 里取 <release>_<机型>.config（默认见 build.env）
+#   DEVICE_CONFIG  设备 config 的显式路径或机型名；设了就压过 DEVICE_MODEL
 #   DEV_KO_DIR     设备厂商 .ko 目录，默认 build/devmod/all，用于 CRC 映射
 #   NDK            可选；不设则用 PATH 里的 clang
 #   OUT_DIR        可选，默认 build/ko
@@ -33,19 +34,62 @@ _saved_kern="${KERN_SRC:-}"; _saved_conf="${DEVICE_CONFIG:-}"
 _saved_devko="${DEV_KO_DIR:-}"; _saved_ndk="${NDK:-}"; _saved_out="${OUT_DIR:-}"
 _saved_rel="${TARGET_KERNEL_RELEASE:-}"; _saved_sub="${SUBLEVEL:-}"
 _saved_loc="${LOCALVERSION:-}"; _saved_size="${STRUCT_MODULE_SIZE:-}"
+_saved_model="${DEVICE_MODEL:-}"
 [ -f "$ROOT/ko/build.env" ] && . "$ROOT/ko/build.env"
 TARGET_KERNEL_RELEASE="${_saved_rel:-${TARGET_KERNEL_RELEASE:-}}"
 SUBLEVEL="${_saved_sub:-${SUBLEVEL:-}}"
 LOCALVERSION="${_saved_loc:-${LOCALVERSION:-}}"
 STRUCT_MODULE_SIZE="${_saved_size:-${STRUCT_MODULE_SIZE:-}}"
 KERN_SRC="${_saved_kern:-${KERN_SRC:-/root/kernel_common-android16-6.12}}"
-DEVICE_CONFIG="${_saved_conf:-${DEVICE_CONFIG:-/mnt/c/Windows/Temp/ggdeck_verify/device.config}}"
+LEGACY_DEVICE_CONFIG="/mnt/c/Windows/Temp/ggdeck_verify/device.config"
+DEVICE_CONFIG="${_saved_conf:-${DEVICE_CONFIG:-}}"
+DEVICE_CONFIG_DIR="$ROOT/ko/configs"
+DEVICE_MODEL="${_saved_model:-${DEVICE_MODEL:-}}"
 DEV_KO_DIR="${_saved_devko:-${DEV_KO_DIR:-$ROOT/build/devmod/all}}"
 NDK="${_saved_ndk:-${NDK:-}}"
 OUT_DIR="${_saved_out:-${OUT_DIR:-$ROOT/build/ko}}"
 JOBS="$(nproc)"
 
 die() { echo "[ERR] $*" >&2; exit 1; }
+
+# 归档件查找：ko/configs/<kernel.release>_<机型>.config，按机型后缀匹配。
+# 必须恰好命中 1 个 —— 命中 0 个说明机型写错，命中多个说明归档命名有歧义，
+# 两种都直接报错，不猜。
+find_device_config() {
+  local token="$1" f
+  local hits=()
+  for f in "$DEVICE_CONFIG_DIR"/*_"$token".config; do
+    [ -f "$f" ] && hits+=("$f")
+  done
+  [ "${#hits[@]}" -eq 1 ] || return 1
+  printf '%s\n' "${hits[0]}"
+}
+
+# 设备 config 解析顺序：显式 DEVICE_CONFIG（路径或机型名）> DEVICE_MODEL > 旧临时路径。
+# 以前默认指向系统临时目录里的一份，那文件随时可能被清掉，换机也看不出来用的谁。
+resolve_device_config() {
+  local picked
+  if [ -n "${_saved_conf:-}" ]; then
+    [ -f "$DEVICE_CONFIG" ] && return 0
+    picked="$(find_device_config "$DEVICE_CONFIG")" ||
+      die "DEVICE_CONFIG=$DEVICE_CONFIG 不是文件，在 ko/configs/ 里也没唯一定位到该机型"
+    DEVICE_CONFIG="$picked"
+    return 0
+  fi
+  if [ -n "${DEVICE_MODEL:-}" ]; then
+    picked="$(find_device_config "$DEVICE_MODEL")" ||
+      die "ko/configs/ 里没有唯一的 $DEVICE_MODEL 配置；核对该目录与 ko/build.env 的 DEVICE_MODEL"
+    DEVICE_CONFIG="$picked"
+    return 0
+  fi
+  if [ -f "$LEGACY_DEVICE_CONFIG" ]; then
+    DEVICE_CONFIG="$LEGACY_DEVICE_CONFIG"
+    echo "[ko] [WARN] 未设 DEVICE_MODEL，退回临时目录的 config（可能被清理）：$DEVICE_CONFIG"
+    return 0
+  fi
+  die "没有设备 config：设 ko/build.env 的 DEVICE_MODEL，或用 DEVICE_CONFIG=<路径|机型> 指定"
+}
+resolve_device_config
 
 # 版本三元组从设备真值推导，避免每换一个 KMI 就改一次 build.env。
 # 优先级：显式值 > 设备 vendor ko 的 vermagic > 内核树 kernel.release
