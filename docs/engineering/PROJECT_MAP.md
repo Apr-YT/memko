@@ -10,12 +10,12 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（31,214 行，不含测试与第三方）
+## 2. 进程边界与代码量（31,551 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
 | PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,372 |
-| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 4,131 |
+| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 4,468 |
 | 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,646 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 262 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,803 |

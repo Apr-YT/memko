@@ -172,11 +172,26 @@ struct track_row_t {
     char label[64] = "";  /* 人给这格起的名（血量/金币/坐标…） */
     int type_idx = 2;     /* 每行各自记类型：地址簿经常混着 dword 与 float */
     char value[48] = "";  /* 上次读到的值（只用于展示与"变了没"的比较） */
+    char hex[24] = "";    /* 整型的精确十六进制；qword 走 JSON 数字会丢精度，靠它兜底 */
     char edit[48] = "";   /* 写入 / 冻结用的输入缓冲，默认填上次读到的值 */
     char err[96] = "";    /* 上一次解析/读取失败的原因（空 = 正常），给 tooltip 用 */
     bool frozen = false;  /* 本地记账：本窗口冻的才置位，外部冻的不认领 */
     bool changed = false; /* 最近一次刷新与上次读到的值不同 */
     bool ok = false;      /* 上次读成功（失败时值列显示 —） */
+};
+
+/* pointer_path 的一条链：锚点落在模块段内，module_offset 是"锚点 - 段起点"，
+ * 同版本重开不变；offsets[k] 是第 k 级"指针值 → 下一级地址"的带符号偏移。
+ * 这份结构化数据比 agentd 回的 CE 风格 expr 更好用：能直接拼成本项目的
+ * "模块+off, off..." 表达式，也能逐级展示。 */
+struct ptr_path_row_t {
+    std::string module;         /* 模块名（路径尾名），地址表达式里用的就是它 */
+    std::string path;           /* 完整路径，tooltip 用 */
+    uint64_t anchor = 0;        /* 锚点绝对地址（本次运行有效） */
+    uint64_t module_offset = 0; /* 锚点 - 模块**基址**（不是段起点，见 apply） */
+    bool offset_exact = true;   /* false = 拿不到模块基址，用的是段内偏移，不可复用 */
+    int depth = 0;
+    int64_t offsets[6] = {0, 0, 0, 0, 0, 0}; /* GG_CHAIN_MAX_DEPTH */
 };
 
 struct app_t {
@@ -250,6 +265,13 @@ struct app_t {
     char track_new_label[64] = "";
     char track_new_expr[160] = "";
     int track_new_type = 2;
+    /* F3 的 pointer_path（回溯到模块锚点）：每加一级就是一次全内存扫描，走异步；
+     * 结果留成结构化行，才能「一键存成地址簿的链条目」而不是让人手抄偏移。 */
+    std::vector<ptr_path_row_t> pp_chains;
+    char pp_module[64] = "";
+    int pp_depth = 2;
+    int pp_lookback = 0x1000;
+    int pp_type_idx = 0; /* 0 = qword（64 位进程默认） */
     /* 地址簿只在这些条件下才有意义：attach 了目标、没在跑长任务。
      * 刷新时机的判定写在 track_maybe_auto_refresh() 里，别在 draw 里散着判。 */
     std::vector<module_row_t> modules;
@@ -1027,6 +1049,22 @@ static bool parse_addr_token(const std::string &s, uint64_t *out) {
     return true;
 }
 
+/* 偏移可以是负数：CE 的 offset 就是带符号的，对象成员在堆对象里向左、
+ * 或锚点取的是对象尾部时都会出现负偏移。地址本身不允许负，所以只在这里放开符号。 */
+static bool parse_off_token(const std::string &s, int64_t *out) {
+    std::string t = str_trim(s);
+    if (t.empty()) return false;
+    bool neg = false;
+    if (t[0] == '+' || t[0] == '-') {
+        neg = t[0] == '-';
+        t = str_trim(t.substr(1));
+    }
+    uint64_t v = 0;
+    if (!parse_addr_token(t, &v)) return false;
+    *out = neg ? -static_cast<int64_t>(v) : static_cast<int64_t>(v);
+    return true;
+}
+
 /* 是否"单个绝对地址"（没有模块名、没有解引用级）。只有它是 false 的行才需要
  * 每次刷新重新解析 —— 绝对地址在簿子里就该原样用，不必白跑一趟模块列表。 */
 static bool expr_is_plain_addr(const std::string &expr) {
@@ -1156,8 +1194,8 @@ static bool resolve_addr_expr(const std::string &expr_in, uint64_t *out_addr, st
     }
 
     for (size_t i = 1; i < parts.size(); i++) {
-        uint64_t off = 0;
-        if (!parse_addr_token(parts[i], &off)) {
+        int64_t off = 0;
+        if (!parse_off_token(parts[i], &off)) {
             *err = "第 " + std::to_string(i) + " 级偏移不是数值";
             return false;
         }
@@ -1178,7 +1216,9 @@ static bool resolve_addr_expr(const std::string &expr_in, uint64_t *out_addr, st
             *err = "第 " + std::to_string(i) + " 级指针为空（上一级地址可能已变）";
             return false;
         }
-        cur = p + off;
+        /* 负数偏移按补码回绕相加：p - 0x20 用 uint64 运算就是 p + (uint64)-0x20，
+         * 与设备端 offset 的 int64 语义一致，不另做饱和处理。 */
+        cur = p + static_cast<uint64_t>(off);
     }
     if (cur == 0) {
         *err = "解析结果为空地址";
@@ -1469,7 +1509,14 @@ static bool track_read_one(int idx) {
     const json_t v = r.data.contains("value") ? r.data["value"] : json_t(nullptr);
     char now[48];
     now[0] = '\0';
-    if (v.is_number_unsigned()) {
+    t.hex[0] = '\0';
+    const std::string vh = r.data.value("value_hex", std::string());
+    /* qword 的 JSON value 被降成 double，超过 2^53 就不是原值（真机上 0x7e47...
+     * 直接变成 1.516816e+19）。整型一律以 value_hex 为准，十进制只是给人看的。 */
+    if (!vh.empty() && t.type_idx <= 3) {
+        snprintf(t.hex, sizeof(t.hex), "%s", vh.c_str());
+        snprintf(now, sizeof(now), "%llu", strtoull(vh.c_str(), nullptr, 0));
+    } else if (v.is_number_unsigned()) {
         snprintf(now, sizeof(now), "%llu", static_cast<unsigned long long>(v.get<uint64_t>()));
     } else if (v.is_number_integer()) {
         snprintf(now, sizeof(now), "%lld", static_cast<long long>(v.get<int64_t>()));
@@ -2221,6 +2268,161 @@ static void post_pointer_scan() {
         [j] { apply_pointer_scan(j.get()); });
 }
 
+/* ---- pointer_path：从目标地址逐级回溯，直到落进模块段 ----
+ * 单级 pointer_scan 只能回答"谁指向它"，可堆地址每次启动都变；只有把链拉到
+ * 模块锚点（基址稳定）才值得存。每级一次全内存扫描，2 级就可能十几秒 —— 必须
+ * 异步。结果留成结构化行，而不是一段文本：下一步就是「一键存成地址簿的链条目」，
+ * 手抄 6 级偏移不是人干的事。 */
+struct pp_job_t {
+    tool_result_t tr;
+    char addr[64] = "";
+    char module[64] = "";
+    char type[8] = "qword";
+    int depth = 2;
+    int lookback = 0x1000;
+};
+
+static void snapshot_pp(pp_job_t *j) {
+    snprintf(j->addr, sizeof(j->addr), "%s", g_app.ptr_addr);
+    snprintf(j->module, sizeof(j->module), "%s", g_app.pp_module);
+    snprintf(j->type, sizeof(j->type), "%s", g_app.pp_type_idx == 0 ? "qword" : "dword");
+    j->depth = g_app.pp_depth < 1 ? 1 : (g_app.pp_depth > 6 ? 6 : g_app.pp_depth);
+    int lb = g_app.pp_lookback;
+    if (lb < 0) lb = 0;
+    if (lb > 0x10000) lb = 0x10000;
+    j->lookback = lb;
+}
+
+static void exec_pointer_path(gg::session_t *sess, pp_job_t *j) {
+    json_t a{{"addr", j->addr},
+             {"type", j->type},
+             {"depth", j->depth},
+             {"lookback", j->lookback},
+             {"cap", 200}};
+    if (j->module[0]) a["module"] = j->module;
+    j->tr = call_tool(sess, "memko_pointer_path", a);
+}
+
+static std::string file_basename(const std::string &p) {
+    const size_t slash = p.find_last_of('/');
+    return slash == std::string::npos ? p : p.substr(slash + 1);
+}
+
+/* agentd 回的 offset 是 "+24"/"-32" 这种带符号十进制；nodes 的 addr/value 是十六进制。
+ * 字段名以 agentd/cmd_analyze.c::h_pointer_path 为准：
+ *   {chains:[{depth, module, anchor, module_offset, expr, nodes:[{addr,value,offset}]}], ...}
+ *
+ * 一个必须纠正的细节：agentd 的 module_offset 是"锚点 - 该映射段起点"，而锚点
+ * 常常落在 .data/.bss —— 段起点比模块基址高出整个 LOAD 偏移，直接拿它拼
+ * "模块+偏移"会整条链跑偏。所以这里用 anchor 减模块基址重算；模块列表拿不到时
+ * 保留段内偏移并把 offset_exact 置 false（UI 标红、拒绝入簿），不静默存一条歪链。 */
+static void apply_pointer_path(pp_job_t *j) {
+    g_app.pp_chains.clear();
+    if (!j->tr.ok) {
+        logf("[路径] 失败: %s", j->tr.err.c_str());
+        return;
+    }
+    const auto &d = j->tr.data;
+    const bool have_mods = d.contains("chains") && d["chains"].is_array() && load_modules_sync();
+    if (d.contains("chains") && d["chains"].is_array()) {
+        for (const auto &c : d["chains"]) {
+            ptr_path_row_t row;
+            row.path = c.value("module", std::string());
+            row.module = file_basename(row.path);
+            row.anchor = strtoull(c.value("anchor", std::string("0")).c_str(), nullptr, 0);
+            row.module_offset =
+                strtoull(c.value("module_offset", std::string("0")).c_str(), nullptr, 0);
+            row.offset_exact = false;
+            if (have_mods && !row.module.empty()) {
+                for (const auto &m : g_app.modules)
+                    if (m.name == row.module && m.base && row.anchor >= m.base) {
+                        row.module_offset = row.anchor - m.base;
+                        row.offset_exact = true;
+                        break;
+                    }
+            }
+            row.depth = c.value("depth", 0);
+            if (row.depth > 6) row.depth = 6;
+            if (c.contains("nodes") && c["nodes"].is_array()) {
+                int k = 0;
+                for (const auto &nd : c["nodes"]) {
+                    if (k >= 6) break;
+                    row.offsets[k++] = static_cast<int64_t>(
+                        strtoll(nd.value("offset", std::string("0")).c_str(), nullptr, 0));
+                }
+            }
+            g_app.pp_chains.push_back(row);
+        }
+    }
+    const std::string warn = d.value("warning", std::string());
+    size_t approx = 0;
+    for (const auto &c : g_app.pp_chains)
+        if (!c.offset_exact) approx++;
+    logf("[路径] %s 深度 %d → %zu 条链（锚点 %lld 个，lookback 0x%x）%s", j->addr, j->depth,
+         g_app.pp_chains.size(), static_cast<long long>(d.value("anchors", 0)),
+         static_cast<unsigned>(j->lookback), warn.empty() ? "" : "；结果被 cap 截断");
+    if (approx)
+        logf("[路径] %zu 条链拿不到模块基址（模块列表未就绪），这些只显示、不许入簿", approx);
+}
+
+/* 把一条链拼成本项目地址簿的表达式：模块+段内偏移, off0, off1, ...
+ * 与 resolve_addr_expr 的语义一一对应：base+off0 处读指针，逐级加偏移。 */
+static std::string pp_expr(const ptr_path_row_t &c) {
+    char buf[40];
+    std::string s = c.module;
+    snprintf(buf, sizeof(buf), "+0x%llx", static_cast<unsigned long long>(c.module_offset));
+    s += buf;
+    for (int k = 0; k < c.depth; k++) {
+        if (c.offsets[k] >= 0)
+            snprintf(buf, sizeof(buf), ", 0x%llx", static_cast<unsigned long long>(c.offsets[k]));
+        else
+            snprintf(buf, sizeof(buf), ", -0x%llx", static_cast<unsigned long long>(-c.offsets[k]));
+        s += buf;
+    }
+    return s;
+}
+
+/* 存进地址簿：直接走 track_add_expr —— 它当场解析一遍，解析不通就不入簿，
+ * 所以「存进去的链条目一定可读」。值类型沿用当前搜索类型（链指向的就是那个值）。 */
+static void pp_save_to_track(const ptr_path_row_t &c) {
+    if (c.module.empty()) {
+        logf("[路径] 没有模块锚点（匿名段不能当链终点）");
+        return;
+    }
+    if (!c.offset_exact) {
+        logf("[路径] 这条链的偏移不是相对模块基址算的，存下去会跑偏（先开 F2 刷新模块列表再回溯）");
+        return;
+    }
+    const std::string expr = pp_expr(c);
+    track_add_expr(expr.c_str(), "", g_app.type_idx);
+}
+
+static void do_pointer_path() {
+    if (!g_app.sess) return;
+    if (!g_app.ptr_addr[0]) {
+        logf("[路径] 先填地址");
+        return;
+    }
+    pp_job_t j;
+    snapshot_pp(&j);
+    exec_pointer_path(g_app.sess.get(), &j);
+    apply_pointer_path(&j);
+}
+static void post_pointer_path() {
+    if (!g_app.sess) return;
+    if (!g_app.ptr_addr[0]) {
+        logf("[路径] 先填地址");
+        return;
+    }
+    auto j = std::make_shared<pp_job_t>();
+    snapshot_pp(j.get());
+    gg::session_t *sess = g_app.sess.get();
+    const std::string addr = j->addr;
+    g_runner.post(
+        "回溯指针路径 " + addr, [sess, j] { exec_pointer_path(sess, j.get()); },
+        [j] { apply_pointer_path(j.get()); });
+}
+
 static void draw_modules_window() {
     if (!g_app.show_modules) return;
     ImGui::SetNextWindowSize(ImVec2(620, 440), ImGuiCond_FirstUseEver);
@@ -2308,6 +2510,20 @@ static void draw_pointer_window() {
     ImGui::SetNextItemWidth(90);
     ImGui::DragInt("深度", &g_app.ptr_depth, 1.0f, 1, 32);
 
+    /* 「回溯到模块」与上面的手动追链是两件事：那个从地址往下解引用，这个从地址
+     * 往上找"谁指向它"，直到落进模块段。参数各管各的，不共用输入。 */
+    ImGui::SetNextItemWidth(140);
+    ImGui::InputTextWithHint("##ppm", "模块过滤（可空）", g_app.pp_module, sizeof(g_app.pp_module));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100);
+    ImGui::DragInt("回溯级数", &g_app.pp_depth, 1.0f, 1, 6);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(100);
+    ImGui::DragInt("lookback", &g_app.pp_lookback, 16.0f, 0, 0x10000, "0x%x");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(80);
+    ImGui::Combo("##ppt", &g_app.pp_type_idx, "qword\0dword\0");
+
     ImGui::BeginDisabled(g_runner.busy());
     if (ImGui::Button("解析符号")) post_resolve_symbol();
     ImGui::SameLine();
@@ -2316,13 +2532,68 @@ static void draw_pointer_window() {
     ImGui::BeginDisabled(g_app.hit_total <= 0);
     if (ImGui::Button("扫描谁指向结果集")) post_pointer_scan();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("回溯到模块")) post_pointer_path();
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("清空")) g_app.analysis_out.clear();
+    if (ImGui::Button("清空")) {
+        g_app.analysis_out.clear();
+        g_app.pp_chains.clear();
+    }
 
     ImGui::TextDisabled("扫描依赖当前搜索结果（%lld 条），先搜再扫。"
                         "结果格式：容器地址 -> 它指向的结果地址。",
                         static_cast<long long>(g_app.hit_total));
+
+    /* 回溯结果单独一屏：这是唯一能「存成长期可用条目」的产物，混在纯文本
+     * 分析日志里就没法点。 */
+    if (!g_app.pp_chains.empty()) {
+        ImGui::Separator();
+        ImGui::TextDisabled("%zu 条链落在模块段内 —— 「入簿」会当场解析，读不通不入簿",
+                            g_app.pp_chains.size());
+        if (ImGui::BeginTable("ppchain", 4,
+                              ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders |
+                                  ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable,
+                              ImVec2(0, 150))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("模块", ImGuiTableColumnFlags_WidthFixed, 150);
+            ImGui::TableSetupColumn("段内偏移", ImGuiTableColumnFlags_WidthFixed, 110);
+            ImGui::TableSetupColumn("级", ImGuiTableColumnFlags_WidthFixed, 36);
+            ImGui::TableSetupColumn("表达式 / 入簿", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < g_app.pp_chains.size(); i++) {
+                const ptr_path_row_t &c = g_app.pp_chains[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                if (!c.offset_exact)
+                    ImGui::TextColored(ImVec4(0.9f, 0.6f, 0.35f, 1.0f), "%s (段内偏移)",
+                                       c.module.empty() ? "(无锚点)" : c.module.c_str());
+                else
+                    ImGui::TextUnformatted(c.module.empty() ? "(无锚点)" : c.module.c_str());
+                if (ImGui::IsItemHovered()) {
+                    if (!c.path.empty())
+                        ImGui::SetTooltip("%s", c.path.c_str());
+                    else if (!c.offset_exact)
+                        ImGui::SetTooltip("拿不到模块基址，只能显示、不能入簿");
+                }
+                ImGui::TableSetColumnIndex(1);
+                ImGui::Text("+0x%llx", static_cast<unsigned long long>(c.module_offset));
+                ImGui::TableSetColumnIndex(2);
+                ImGui::Text("%d", c.depth);
+                ImGui::TableSetColumnIndex(3);
+                const std::string expr = pp_expr(c);
+                ImGui::TextUnformatted(expr.c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", expr.c_str());
+                ImGui::SameLine();
+                ImGui::BeginDisabled(c.module.empty() || !c.offset_exact);
+                if (ImGui::SmallButton("入簿")) pp_save_to_track(c);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    }
     ImGui::Separator();
 
     ImGui::BeginChild("anout", ImVec2(0, 0), ImGuiChildFlags_Borders);
@@ -2815,9 +3086,12 @@ static void draw_track_window() {
                                       t.err[0] ? t.err : "还没读到值（未 attach / 地址失效）");
             } else if (t.changed) {
                 ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "%s", t.value);
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("上次刷新时值变了");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("上次刷新时值变了%s%s", t.hex[0] ? "\n" : "",
+                                      t.hex[0] ? t.hex : "");
             } else {
                 ImGui::TextUnformatted(t.value);
+                if (t.hex[0] && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t.hex);
             }
 
             ImGui::TableSetColumnIndex(4);
@@ -3770,6 +4044,28 @@ static void load_fonts() {
     printf("[字体] 未找到中文字体，界面中文会显示为方块\n");
 }
 
+/* 无窗口模式（--track-add / --pointer-path）共用：建会话 + attach。
+ * 失败时已经打印原因，调用方直接按退出码返回即可。 */
+static bool headless_attach(int pid) {
+    if (pid <= 0) {
+        printf("需要 --pid <目标进程>\n");
+        return false;
+    }
+    gg::server_config_t cfg;
+    if (!load_config(&cfg)) return false;
+    g_app.ai_context = false; /* 本进程没有界面，别让 AI 误判"界面在跑" */
+    g_app.sess = std::make_unique<gg::session_t>(cfg);
+    const tool_result_t at = call_tool(g_app.sess.get(), "memko_attach", json_t{{"pid", pid}});
+    if (!at.ok) {
+        printf("[attach] pid=%d 失败: %s\n", pid, err_text(at.err).c_str());
+        return false;
+    }
+    g_app.target_pid = pid;
+    g_app.target_name = at.data.value("name", std::string());
+    printf("[attach] pid=%d %s\n", pid, g_app.target_name.c_str());
+    return true;
+}
+
 int main(int argc, char **argv) {
     SetProcessDPIAware();
 
@@ -3783,6 +4079,8 @@ int main(int argc, char **argv) {
     char auto_track_expr[160] = "";
     char auto_track_label[64] = "";
     int auto_track_type = 2;
+    char auto_path_addr[64] = ""; /* --pointer-path：回溯到模块锚点并打印各条链 */
+    int auto_path_save = -1;      /* --path-save N：把第 N 条链存进地址簿 */
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--pid") && i + 1 < argc)
             auto_pid = atoi(argv[++i]);
@@ -3816,6 +4114,18 @@ int main(int argc, char **argv) {
             i++;
         } else if (!strcmp(argv[i], "--search"))
             auto_search = true;
+        else if (!strcmp(argv[i], "--pointer-path") && i + 1 < argc)
+            snprintf(auto_path_addr, sizeof(auto_path_addr), "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--path-depth") && i + 1 < argc)
+            g_app.pp_depth = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--path-lookback") && i + 1 < argc)
+            g_app.pp_lookback = static_cast<int>(strtol(argv[++i], nullptr, 0));
+        else if (!strcmp(argv[i], "--path-module") && i + 1 < argc)
+            snprintf(g_app.pp_module, sizeof(g_app.pp_module), "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--path-type") && i + 1 < argc)
+            g_app.pp_type_idx = !strcmp(argv[i + 1], "dword") ? 1 : 0;
+        else if (!strcmp(argv[i], "--path-save") && i + 1 < argc)
+            auto_path_save = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--value") && i + 1 < argc)
             snprintf(g_app.value_input, sizeof(g_app.value_input), "%s", argv[++i]);
         else if (!strcmp(argv[i], "--type") && i + 1 < argc) {
@@ -3828,28 +4138,55 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* --pointer-path：回溯到模块锚点，打印每条链拼出的地址表达式；配合
+     * --path-save N 直接把第 N 条存进地址簿。与 --track-add 同理：F3 的
+     * 「回溯到模块 → 入簿」是 GUI 操作，回归验证要能不开窗口跑。 */
+    if (auto_path_addr[0]) {
+        if (!headless_attach(auto_pid)) {
+            fflush(stdout);
+            return 2;
+        }
+        pp_job_t j;
+        snprintf(j.addr, sizeof(j.addr), "%s", auto_path_addr);
+        snprintf(j.module, sizeof(j.module), "%s", g_app.pp_module);
+        snprintf(j.type, sizeof(j.type), "%s", g_app.pp_type_idx == 0 ? "qword" : "dword");
+        j.depth = g_app.pp_depth < 1 ? 1 : (g_app.pp_depth > 6 ? 6 : g_app.pp_depth);
+        int lb = g_app.pp_lookback;
+        j.lookback = lb < 0 ? 0 : (lb > 0x10000 ? 0x10000 : lb);
+        exec_pointer_path(g_app.sess.get(), &j);
+        apply_pointer_path(&j);
+        for (size_t i = 0; i < g_app.pp_chains.size(); i++) {
+            const ptr_path_row_t &c = g_app.pp_chains[i];
+            printf("[chain] %zu module=%s+0x%llx depth=%d expr=%s\n", i,
+                   c.module.empty() ? "(none)" : c.module.c_str(),
+                   static_cast<unsigned long long>(c.module_offset), c.depth, pp_expr(c).c_str());
+        }
+        if (auto_path_save >= 0) {
+            if (auto_path_save < static_cast<int>(g_app.pp_chains.size())) {
+                pp_save_to_track(g_app.pp_chains[static_cast<size_t>(auto_path_save)]);
+                for (size_t i = 0; i < g_app.tracks.size(); i++) {
+                    const track_row_t &t = g_app.tracks[i];
+                    printf("[row] expr=%s addr=%s value=%s ok=%d%s%s\n", t.expr, t.addr_hex.c_str(),
+                           t.value, t.ok ? 1 : 0, t.err[0] ? " err=" : "", t.err);
+                }
+            } else {
+                printf("[path] --path-save %d 越界（共 %zu 条）\n", auto_path_save,
+                       g_app.pp_chains.size());
+            }
+        }
+        fflush(stdout);
+        return g_app.pp_chains.empty() ? 1 : 0;
+    }
+
     /* --track-add：把一条地址 / 指针链表达式加进地址簿，打印解析结果后退出。
      * 为什么留这个入口：地址簿的添加入口是 GUI 操作，脚本点不到；链条目的解析
      * （模块基址 + 解引用）是这里最容易错的一段，回归时必须能自动化验证。
      * 不建窗口、不写 context.json —— 本进程不是"界面在跑"，别让 AI 误判。 */
     if (auto_track_expr[0]) {
-        if (auto_pid <= 0) {
-            printf("--track-add 需要 --pid <目标进程>\n");
+        if (!headless_attach(auto_pid)) {
+            fflush(stdout);
             return 2;
         }
-        gg::server_config_t cfg;
-        if (!load_config(&cfg)) return 2;
-        g_app.ai_context = false;
-        g_app.sess = std::make_unique<gg::session_t>(cfg);
-        const tool_result_t at =
-            call_tool(g_app.sess.get(), "memko_attach", json_t{{"pid", auto_pid}});
-        if (!at.ok) {
-            printf("[attach] pid=%d 失败: %s\n", auto_pid, at.err.c_str());
-            fflush(stdout);
-            return 1;
-        }
-        g_app.target_pid = auto_pid;
-        g_app.target_name = at.data.value("name", std::string());
         track_add_expr(auto_track_expr, auto_track_label, auto_track_type);
         for (size_t i = 0; i < g_app.tracks.size(); i++) {
             const track_row_t &t = g_app.tracks[i];

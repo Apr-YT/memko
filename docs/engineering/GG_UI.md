@@ -124,6 +124,16 @@ select / read / export / refresh）。
 3. `memko_pointer_scan` 返回 `hits:[{container,target,ptype}]`。字段名以
    `agentd` 的 handler 为准，别猜。
 
+**F3 第四个动作：回溯到模块**（`memko_pointer_path`）：给一个目标地址，逐级找"谁指向它"，
+直到容器落在**文件映射段**（.so/.dex/.apk）——匿名段、`[heap]`、`[stack]` 不能当锚点。
+深度每加一级就是一次全内存扫描，所以走异步；参数是「回溯级数」1~6、`lookback`（默认
+0x1000）和可选的模块过滤。结果是一张表，每条带「入簿」：拼成
+`模块+偏移, off0, off1...` 直接存进地址簿（见 §10），省掉手抄 6 级偏移。
+
+一个必须纠正的坑：agentd 返回的 `module_offset` 是"锚点 − **该映射段起点**"，而锚点常落在
+`.data/.bss`；段起点比模块基址高出整个 LOAD 偏移，直接拿去拼"模块+偏移"会让整条链跑偏。
+UI 用 `anchor − 模块列表里的模块基址` 重算，拿不到基址的行标成「段内偏移」、入簿按钮禁用。
+
 ## 8. 改 UI 前先看的坑
 
 1. **imgui 必须用稳定 tag**（v1.91.9）。master（1.93 WIP）时字体加载成功、`nfonts=1`
@@ -166,9 +176,13 @@ select / read / export / refresh）。
 **为什么一定要支持链**：绝对地址在游戏重启后全变野指针，而"血量/金币"这类值的
 稳定表达是"对象基址 + 成员偏移"。存链之后，重开游戏只要点一次"刷新全部"。
 
-**添加口**：窗口顶部"标签 / 表达式 / 类型 → 添加"就是 CE 的 Add Address Manually。
+**添加口**：窗口顶部"标签 / 表达式 / 类型 → 添加"就是 CE 的 Add Address Manually；
+另一条路是 F3「回溯到模块」结果里的「入簿」（§7），偏移不用手抄。
 链条目当场解析（必要时现拉一次模块列表），解析不通 —— 模块找不到、指针为空、
 读指针失败 —— 就不入簿：存一条永远读不出来的僵尸地址比拒绝更糟。入簿后立刻读一次值。
+
+整型的显示以 `value_hex` 为准：qword 走 JSON 数字会被降成 double（超过 2^53 就变形），
+值列显示精确十进制、tooltip 给十六进制。
 
 **失败怎么显示**：值列 `—`，tooltip 给具体原因（第几级、空指针还是读不到）；地址列
 链条目带 `*` 前缀，还没解析出来时显示 `(待解析)`。自动 500ms 刷新不写日志，否则
@@ -178,7 +192,9 @@ select / read / export / refresh）。
 
 ```bat
 build\pc\memko-ui.exe --pid 2419 --track-add "libc.so+0x0" --track-label elf --track-type dword
+build\pc\memko-ui.exe --pid 2419 --pointer-path 0x7e475b7a40 --path-depth 1 --path-lookback 0 --path-save 0 --type qword
 ```
 
-只做"连接 → attach → 加一条 → 打印 `[row] expr=... addr=... value=... ok=`"，不建窗口、
-不写 `context.json`；退出码 0 = 入簿成功，1 = 解析/入簿失败。
+第一条做"连接 → attach → 加一条 → 打印 `[row] ...`"；第二条做"回溯到模块 → 打印
+`[chain] module+off expr=...` → 把第 N 条入簿"，参数 `--path-depth / --path-lookback /
+--path-module / --path-type`。两条都不建窗口、不写 `context.json`；退出码 0 = 成功。
