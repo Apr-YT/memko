@@ -11,7 +11,7 @@
 **别把这段挪回解析之后**。验证：`--safe` 下 write/freeze/shell 必须回 `code=13 SAFE_MODE`，
 search 正常。
 
-## 2. 开机顺序与通道自愈：先等 KO 节点，重试线程只兜启动窗口
+## 2. 开机顺序与通道自愈：先等 KO 节点，运行期失效也能翻状态
 
 开机唯一启动入口是设备上的 `/data/adb/service.d/99-gg-ko.sh`（源 `scripts/ko-boot.sh`）：
 `sleep 20` 等 `/data` fbe 解密 → insmod 两个模块 → 再 `GG_NODE_WAIT_SEC=10` 调
@@ -23,6 +23,13 @@ agentd 内 `driver_retry_loop` 常驻后台线程：`state==ST_UNAVAILABLE` 时�
 `g_eng.mtx` 内走 `driver_reconnect()`（close → attach → self-test → anon fd 校验）；
 健康 5s 一轮，连续失败退避 2/4/8/16/30s 封顶，成功复位 5s。
 
+运行期谁来翻 state：`rwproc_call_ex` 的失败分支按 errno 分类（`is_channel_errno`）。
+`EBADF` / `ENODEV` / `ENOTTY` / `EIO` / `ENXIO` / `ETIMEDOUT` 算"通道级"——它们说明
+fd 或内核线程已经不可用；连续 `GG_CHAN_FAIL_STREAK_MAX`（3）次就写
+`state=ST_UNAVAILABLE` 并打一行 `driver channel: 3 连续通道级失败`，重试线程下一轮
+（≤5s）接管，重建 fd、重开句柄。业务错误（`ESRCH`/`EINVAL`/`EFAULT`/`ENOSPC`/
+`EPERM`）不计入，还会把计数清零：内核能回业务错误，说明通道是活的。
+
 **不能这么改**：
 
 - **不要把 agentd 启动挪到 KO 加载之前**（再放一个排序靠前的 service.d 脚本，或让
@@ -30,9 +37,14 @@ agentd 内 `driver_retry_loop` 常驻后台线程：`state==ST_UNAVAILABLE` 时�
   UNAVAILABLE；虽然有重试线程兜底，开机竞态窗口会被重新打开。
 - **不要删 `driver_retry_loop`**。删掉后"节点迟到"的冷启动只能手工 stop/start 才
   恢复，回到 2026-12-07 之前的行为。
-- **不要拿重试线程替代显式重连**。它只在 `state==ST_UNAVAILABLE` 时动作：运行期
-  `driver_read` / `driver_write` 失败不会翻 state，通道静默失效它发现不了。这种情况
-  仍要手工 `memko_kernel_status` `op=reconnect` 或重启 agentd，别指望线程自愈。
+- **不要拿重试线程替代显式重连**。它只在 `state==ST_UNAVAILABLE` 时动作，而 state
+  现在由"连续 3 次通道级失败"翻转；偶发一次失败、业务错误都不会触发。真怀疑通道
+  坏了仍可手工 `memko_kernel_status` `op=reconnect`，但不必重启 agentd。
+- **不要把阈值调成 1，也不要把业务 errno 塞进 `is_channel_errno`**。目标进程在搜索
+  途中退出、个别页被回收都会让批里零星命令拿到 ESRCH/EINVAL；阈值 1 会让一次这样
+  的失败立刻触发重连，而重连持 `g_eng.mtx`，正在跑的搜索会被短暂堵塞。
+- **不要在调用点直接调 `driver_reconnect`**：`rwproc_call_ex` 持着 `g_rwproc_mtx`
+  （通常还有 `g_eng.mtx`），在那里重连会撞锁。只翻 `state`，重连交给线程。
 
 **改完怎么验**（真机闭环口径见 PROJECT_MAP）：
 

@@ -88,9 +88,17 @@ ENOENT，首轮自检置 `ST_UNAVAILABLE`；旧实现进程不自愈，只能 st
 self-test → anon fd 存活校验）。连续失败指数退避 2 → 4 → 8 → 16 → 30s 封顶，
 重连成功复位 5s。
 
-**已知限制**：`driver_read` / `driver_write` 运行期失败不会把 state 翻成
-`ST_UNAVAILABLE`，所以"启动后通道静默失效"不会被该线程发现，仍需手工
-`op=reconnect` 或重启 agentd；本线程只覆盖"启动时节点未就位 / 节点迟到"。
+**运行期失效谁来翻状态**：`rwproc_call_ex` 的失败分支按 errno 分类。`EBADF` /
+`ENODEV` / `ENOTTY` / `EIO` / `ENXIO` / `ETIMEDOUT` 属通道级（fd 或内核线程已不可用），
+连续 3 次就把 `state` 写 `ST_UNAVAILABLE` 并打 `driver channel: N 连续通道级失败`，
+重试线程下一轮（≤5s）接管，重建 fd 与进程句柄。业务错误（`ESRCH` / `EINVAL` /
+`EFAULT` / `ENOSPC` / `EPERM`）不计入且清零计数：内核能回业务错误说明通道还活着。
+判死时只写 state、不在调用点重连 —— 调用点持着 `g_rwproc_mtx`（通常还有 `g_eng.mtx`），
+在那里重连会撞锁。
+
+**已知边界**：共享环（`rwproc_ring`）建起来时数据面是纯内存提交，不经 ioctl，环超时
+（`GG_RING_TIMEOUT_MS`）会先拆环回落 ioctl，之后的失败才计入上面的判据。所以"环本身
+静默坏掉"表现为一次 10s 超时 + 回落，而不是零延迟发现。
 
 **判"驱动好不好"别看 `/proc/modules`**：模块隐藏后那里查不到名字。
 唯一判据是 `memko_kernel_status` 的自检状态加一次真实 attach 读写。
