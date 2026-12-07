@@ -226,6 +226,10 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	struct task_struct *lock_task;
 	struct mm_struct *lock_mm;
 	int lock_held = 0;
+#ifdef CONFIG_ENABLE_FAST_PHYMEM
+	gg_read_run_t read_run;
+	gg_read_run_init(&read_run, buf);
+#endif
 
 	printk_debug(KERN_INFO "MC_READ_PROCESS_MEMORY\n");
 
@@ -254,7 +258,6 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	while (read_size < size) {
 		size_t phy_addr = 0;
 		size_t pfn_sz = 0;
-		char *lpOutBuf = NULL;
 		pte_t *pte;
 
 		bool old_pte_can_read;
@@ -287,14 +290,28 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 		printk_debug(KERN_INFO "pfn_sz:%zu\n", pfn_sz);
 
 
-		lpOutBuf = (char*)(buf + read_size);
-		read_ram_physical_addr(false, phy_addr, lpOutBuf, pfn_sz);
+#ifdef CONFIG_ENABLE_FAST_PHYMEM
+		if (!gg_read_run_append(&read_run, phy_addr, pfn_sz, read_size,
+		                        pte == NULL)) {
+			/* 在线守卫不过：前缀已由 flush 交付；本页不入段，继续枚举下一页。 */
+			gg_read_run_flush(&read_run);
+		}
+#else
+		{
+			char *lpOutBuf = (char *)(buf + read_size);
+			read_ram_physical_addr(false, phy_addr, lpOutBuf, pfn_sz);
+		}
+#endif
 
 		if (is_force_read && old_pte_can_read == false) {
 			change_pte_read_status(pte, false);
 		}
 		read_size += pfn_sz;
 	}
+#ifdef CONFIG_ENABLE_FAST_PHYMEM
+	/* 枚举结束：把最后一段一次性投出去。 */
+	gg_read_run_flush(&read_run);
+#endif
 	if (lock_held) {
 		up_read_mmap_lock(lock_mm);
 	}
