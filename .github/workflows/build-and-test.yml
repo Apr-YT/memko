@@ -53,9 +53,9 @@ jobs:
         with:
           python-version: '3.12'
 
-      # run_tests.bat 里有 ruff 与 clang-format 两道护栏；工具缺失时它们会打印
-      # [SKIP] / NOT CHECKED 而不是失败 —— 那样 CI 全绿但等于没检查。这里装固定
-      # 版本，让 16 道护栏在 CI 里真正生效。版本与本地一致（见 code-rules job 注释）。
+      # run_tests.bat 里有 ruff 与 clang-format 两道护栏；工具缺失时它们直接 FAIL，
+      # 不再 [SKIP] / NOT CHECKED 当通过 —— 那样 CI 全绿但等于没检查。这里装固定
+      # 版本，让护栏在 CI 里真正生效。版本与本地一致（见 code-rules job 注释）。
       - name: Install pinned lint tools
         shell: pwsh
         run: |
@@ -185,8 +185,8 @@ jobs:
           python -m pip install --disable-pip-version-check ruff==0.9.9 clang-format==21.1.0
           echo "$(python -c 'import sysconfig; print(sysconfig.get_path("scripts"))')" >> "$GITHUB_PATH"
 
-      # 工具缺失会让 check_code_rules.py 把格式标成 NOT CHECKED 却不失败；
-      # 这一步失败即 job 失败，保证格式检查真的跑过。
+      # 工具缺失时 check_code_rules.py 直接 FAIL（退出码 2），不再标 NOT CHECKED
+      # 却不失败；这一步失败即 job 失败，保证格式检查真的跑过。
       - name: Tool versions
         run: |
           python -m ruff --version
