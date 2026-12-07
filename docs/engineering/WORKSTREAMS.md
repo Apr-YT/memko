@@ -11,11 +11,17 @@
 | 工作流 | 分支 | 独占目录 | 独占资源 |
 |---|---|---|---|
 | 集成 | `master` | 仓库根（只合并，不写业务代码） | `master` 分支、`-FixDocs`、发版 |
-| 界面 | `workstream/ui` | `ui/` | 唯一一台能跑 UI 的显示环境 |
-| 设备端 | `workstream/agentd` | `agentd/`、`shared/` | **设备**（整台，见 §4） |
+| 界面 | `workstream/ui` | `ui/`（已按子系统分文件，可按文件再分主人，见 §2） | 唯一一台能跑 UI 的显示环境 |
+| 设备端 | `workstream/agentd` | `agentd/`、`shared/`（未建树期间由集成在 `master` 上代改） | **设备**（整台，见 §3） |
 | 驱动 | `workstream/ko` | `ko/` | **设备**、WSL 内核树 |
 | 服务端 | `workstream/server` | `server/` | — |
-| 文档与工具 | `workstream/docs` | `docs/`、`scripts/`、`tests/` | `PROJECT_MAP` 数字（见 §3） |
+| 文档与工具 | `workstream/docs` | `docs/`；`scripts/`、`tests/` 里**跨流的护栏**（`check_*.py`、`check_fast.ps1`、`run_tests.bat` 的清单） | — |
+
+**某条流自己的测试和脚本归该流，不归文档流**，并且和它的代码放在同一个提交里。
+例子：驱动流的 `tests/unit/test_read_run.c`（`78b5827`）、界面流的
+`tests/tools/ui_split/`（`d6e305a`）和 `scripts/build_ui.bat`（`e064e64`）。
+把这些划给文档流，等于一条流每加一个单测都要跨树找人，实际也没人照做。
+`PROJECT_MAP` 的数字不属于任何一条流，只在全部合并后由集成重算（见 §3）。
 
 跨流的文件（谁都不许私自改，要走集成）：
 
@@ -26,14 +32,25 @@
 
 **设备端流暂未单独建树**（分支名留给 `workstream/agentd`）。原因是 `agentd/` 的改动
 经常同时要动 `ko/` 头文件里的命令码，两条流都得改同一处时，分树只是多一次跨树同步。
-需要时按 §4 补一条 `git worktree add`，再把 `agentd/`、`shared/` 的所有权从
-"共用"改成"独占"即可。
+在它建树之前，`agentd/`、`shared/` 没有主人，改动一律由集成在 `master` 上做，
+这是集成"不写业务代码"的唯一例外。需要时按 §4 补一条 `git worktree add`，
+再把所有权改成"独占"即可。
 
-## 2. 为什么界面只能一个主人
+## 2. 界面怎么分主人
 
-`ui/main.cpp` 是单文件（三千多行），两个人同时改必然冲突，而且冲突点在同一个
-函数里，合并时没法判断谁的语义对。想再多开一路，得先把它拆成
-`ui/track.cpp` / `ui/results.cpp` 这类分文件——那是独立的一次重构，不是并行手段。
+`ui/main.cpp` 原先是四千多行的单文件，两个人同时改必然冲突在同一批函数里。
+它现在已经拆完（`0f9288c`）：`main.cpp` 只剩入口和主循环，其余按子系统分成
+`app_state` / `tool_layer` / `conn` / `search` / `view` / `track` / `batch` / `pointer` /
+`ai_link` / `gui` 十个文件。所以界面流内部可以再按文件分组并行，例如：
+
+- 窗口与交互：`gui`、`app_state`
+- 连接与调用：`conn`、`tool_layer`、`ai_link`
+- 搜索与查看：`search`、`view`
+- 跟踪与批量：`track`、`batch`、`pointer`
+
+约束仍然是一条：**同一个文件同一时间只有一个主人**。几个子系统共用的状态结构
+（`app_state`）和 `main.cpp` 谁都不许顺手改，要改就在集成里单独提一次。
+拆分的验收契约见 `UI_SPLIT_SPEC.md`。
 
 ## 3. 共享资源怎么串行
 
@@ -48,7 +65,11 @@ pwsh scripts/device_lease.ps1 -Action acquire -Serial <序列号> -Purpose "验�
 pwsh scripts/device_lease.ps1 -Action release
 ```
 
-租约写在仓库根的 `.device.lease`（不入库）。已被别人占用时会拒绝，并打印占用者、
+租约文件只有一份，固定在**主工作树** `D:\compile\Memko\.device.lease`（不入库）。
+脚本按 git 的公共目录定位主树，所以从任何一棵工作树里执行，看到的都是同一份租约。
+（此前的写法是"脚本所在树的根目录"，每棵树各有一份，驱动流在 `Memko-ko` 里租下设备，
+界面流在 `Memko-ui` 里查到的却是"空闲"，租约等于没有。）
+已被别人占用时会拒绝，并打印占用者、
 用途和起始时间；超过 2 小时视为过期（进程可能已死），可用 `-Force` 抢占并在
 日志里留下记录。
 
@@ -100,7 +121,7 @@ pwsh scripts/worktree_bootstrap.ps1 -Target D:\compile\Memko-srv
 
 脚本只补缺失项，重复跑无副作用。
 
-**当前实际存在的四棵**（`git worktree list` 为准）：
+**当前实际存在的五棵**（含主树，以 `git worktree list` 为准）：
 
 | 树 | 分支 |
 |---|---|
@@ -111,6 +132,10 @@ pwsh scripts/worktree_bootstrap.ps1 -Target D:\compile\Memko-srv
 | `D:\compile\Memko-ui` | `workstream/ui` |
 
 设备端流按 §1 末尾的说明暂未建树。
+
+`D:\compile` 下还有几个**不是工作树**的目录，不要在里面改代码：
+`Memko-assets`（设备截图、临时产物）、`Memko-verify`（一轮评审留下的仓库副本与
+冒烟结果）。要确认某个目录是不是工作树，看 `git worktree list`，不要看目录名。
 
 ## 5. 合并协议
 

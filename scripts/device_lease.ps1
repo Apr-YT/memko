@@ -6,7 +6,8 @@
   deploy.ps1 会停 agentd、rmmod 驱动、必要时让设备重启；run_itest 会改设备上的
   状态。两个会话同时做，设备会坏在没人认领的时刻，而且事后查不出是谁。
 
-  租约文件：<仓库根>\.device.lease（不入库）。acquire 时写入持有者、用途、时间；
+  租约文件：主工作树根目录的 .device.lease（不入库，全仓库只有这一份，
+  在任何工作树里执行都读写同一个文件）。acquire 时写入持有者、用途、时间；
   release 删除；status 打印。已占用时拒绝，超过 StaleHours 视为过期可抢占。
 
 .EXAMPLE
@@ -26,7 +27,16 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path $PSScriptRoot -Parent
-$LeasePath = Join-Path $Root ".device.lease"
+# 租约必须全仓库只有一份。工作树里跑本脚本时，$Root 是那棵树自己的根，
+# 每棵树各写一份租约，就等于两条流互相看不见、同时占用同一台设备。
+# 所以一律定位到主工作树（.git 所在目录）去读写。
+$MainRoot = $Root
+$commonDir = git -C $Root rev-parse --path-format=absolute --git-common-dir 2>$null
+if ($LASTEXITCODE -eq 0 -and $commonDir) {
+    if (-not [System.IO.Path]::IsPathRooted($commonDir)) { $commonDir = Join-Path $Root $commonDir }
+    $MainRoot = Split-Path $commonDir -Parent
+}
+$LeasePath = Join-Path $MainRoot ".device.lease"
 if (-not $Owner) { $Owner = "$env:COMPUTERNAME\$env:USERNAME" }
 
 function Read-Lease {
