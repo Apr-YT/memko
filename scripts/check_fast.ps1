@@ -113,6 +113,27 @@ if ($missing.Count -gt 0 -or $extra.Count -gt 0) {
 # 所以这里不做「猜」：定位不到行号或同一 token 出现多次的，留给人工。
 function Invoke-DocFix {
     param([string]$Py, [string]$Repo)
+
+    # 前置：被统计的源码目录必须干净。
+    # check_doc_numbers.py 数的是**工作区文件**的行数，不是 HEAD 的行数。带未提交的
+    # 源码改动跑 -FixDocs，等于把别人的半成品行数写进文档：干净树随后读到 HEAD 的数字
+    # 对不上，所有工作树的 doc-numbers 一起变红，而报错位置离原因很远。已实测两次
+    # （ui/main.cpp 4064 行、4528 行各一次）。这里硬拦，不靠人记。
+    $dirty = @()
+    if (Test-Path -LiteralPath (Join-Path $Repo '.git')) {
+        $dirty = @(
+            & git -C $Repo status --porcelain -- ui agentd server ko shared 2>$null |
+                Where-Object { $_ -match '\.(c|cc|cpp|cxx|h|hpp|hxx)$' }
+        )
+    }
+    if ($dirty.Count -gt 0) {
+        Write-Host "[fix] 拒绝改写 PROJECT_MAP：工作区有未提交的源码改动"
+        foreach ($d in $dirty) { Write-Host "  $d" }
+        Write-Host "  文档数的是工作区行数，不是 HEAD 行数；带在制改动改写会把这个数写进文档，"
+        Write-Host "  让所有干净工作树的 doc-numbers 变红。提交这些改动后再跑 -FixDocs。"
+        return $false
+    }
+
     $checker = Join-Path $Repo 'tests\unit\check_doc_numbers.py'
     $docPath = Join-Path $Repo 'docs\engineering\PROJECT_MAP.md'
     $utf8 = New-Object System.Text.UTF8Encoding($false)
