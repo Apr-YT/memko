@@ -216,21 +216,27 @@ rem   So with PYEXE=python the [WARN] branch always won and BOTH structural guar
 rem   were silently skipped on every machine (local and CI), reporting a false green.
 rem   Now: probe to a FULL PATH, require a real python 3, and FAIL loudly if none is
 rem   found instead of passing silently. Override with GG_SKIP_GUARDRAILS=1 if needed.
-rem Collect Python 3 candidates (full paths). Ruff preference mirrors check_fast.ps1:
-rem among all installs, pick one that already carries ruff; if none does, keep the
-rem first valid Python 3 and let the ruff guard FAIL loudly instead of skipping.
+rem Explicit GG_PYTHON wins: it is used as-is; if it lacks ruff the ruff guard
+rem FAILs naming that interpreter instead of substituting another install.
+set "PYEXE="
+if defined GG_PYTHON call :probe_ggexe "%GG_PYTHON%"
+if defined PYEXE goto :py_chosen
+
+rem Otherwise collect Python 3 candidates (full paths) and prefer one that already
+rem carries ruff; if none does, keep the first valid Python 3 and let the ruff
+rem guard FAIL loudly instead of skipping.
 set "PYCNT=0"
 call :probe_collect python
 call :probe_collect python3
 call :probe_collect py
-if defined GG_PYTHON call :probe_collect "%GG_PYTHON%"
 for /d %%d in ("%LOCALAPPDATA%\Programs\Python\Python3*") do call :probe_collect "%%d\python.exe"
 for /d %%d in ("%USERPROFILE%\.workbuddy\binaries\python\versions\*") do call :probe_collect "%%d\python.exe"
 for /d %%d in ("%ProgramFiles%\Python3*") do call :probe_collect "%%d\python.exe"
 
-set "PYEXE="
 for /l %%i in (1,1,%PYCNT%) do if not defined PYEXE call :pick_ruff %%i
 if not defined PYEXE if %PYCNT% GEQ 1 set "PYEXE=%PYCAND1%"
+
+:py_chosen
 
 rem UTF-8 mode: python output must not die on non-GBK chars under cmd ANSI codepage
 set "PYTHONUTF8=1"
@@ -396,7 +402,7 @@ rem this guard FAILS (exit /b 1) instead of skipping; a silent skip would look l
 echo === python: ruff format + lint ===
 "%PYEXE%" -m ruff --version >nul
 if errorlevel 1 (
-  echo [FAIL] ruff 未安装（解释器 %PYEXE 无 ruff 模块），Python 格式与 lint 未检查；安装: python -m pip install ruff==0.9.9
+  echo [FAIL] ruff not installed: interpreter %PYEXE% has no ruff module; Python format/lint not checked. Install: python -m pip install ruff==0.9.9
   exit /b 1
 )
 "%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
@@ -412,6 +418,16 @@ if errorlevel 1 ( echo [FAIL] python rules: see output above & exit /b 1 )
 
 echo [OK] all unit tests passed
 endlocal
+exit /b 0
+
+:probe_ggexe
+rem %~1 = explicit GG_PYTHON full path; accept only a real Python 3, keep priority.
+set "CAND="
+if "%~1"=="" exit /b 0
+if exist "%~1" set "CAND=%~1"
+if not defined CAND exit /b 0
+"%CAND%" -c "import sys;sys.exit(0 if sys.version_info[0]==3 else 1)" >nul
+if not errorlevel 1 set "PYEXE=%CAND%"
 exit /b 0
 
 :probe_collect
