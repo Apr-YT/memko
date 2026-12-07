@@ -199,6 +199,15 @@ echo === test_watch ===
 "%ROOT%\build\pc\test_watch.exe"
 if errorlevel 1 ( echo [FAIL] test_watch & exit /b 1 )
 
+rem read-run segment state machine: delivered-prefix accounting, source/destination hole closure.
+rem Header-only machine shared with the KO build; mock resolve/copy drive the same source.
+gcc -O2 -Wall -I"%ROOT%" -o "%ROOT%\build\pc\test_read_run.exe" ^
+  "%ROOT%\tests\unit\test_read_run.c"
+if errorlevel 1 ( echo [FAIL] test_read_run build & exit /b 1 )
+echo === test_read_run ===
+"%ROOT%\build\pc\test_read_run.exe"
+if errorlevel 1 ( echo [FAIL] test_read_run & exit /b 1 )
+
 rem POSIX branch syntax guardrail: local build takes _WIN32, real agent_client.cpp POSIX timeout branches
 rem cannot compile here; use a minimal stub header to -fsyntax-only an X1 timeout logic copy.
 g++ -std=c++17 -fsyntax-only -Wall -I"%ROOT%\tests\unit\posix_stub" ^

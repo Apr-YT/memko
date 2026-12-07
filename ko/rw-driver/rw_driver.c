@@ -222,7 +222,8 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	size_t proc_virt_addr = (size_t)hdr->param2;
 	bool is_force_read = hdr->param3 == 1 ? true : false;
 	size_t size = (size_t)hdr->buf_size;
-	size_t read_size = 0;
+	size_t read_size = 0;   /* 枚举游标：已规划进段、尚未结算的请求偏移 */
+	size_t delivered = 0;  /* 已确认写入用户缓冲、从偏移 0 起连续有效的前缀 */
 	struct task_struct *lock_task;
 	struct mm_struct *lock_mm;
 	int lock_held = 0;
@@ -277,40 +278,57 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 		 * read_failed=10,485,760，64MB 档少掉 4 MB。phy_addr != 0 且 pte == NULL
 		 * 只可能是大页：真没映射时上面 phy_addr == 0 已经 break 了。 */
 		old_pte_can_read = pte ? is_pte_can_read(pte) : 1;
+		/* 本页是否被 force 改过可读：只有置过 true 的页才需要在离开前复原。
+		 * 否则下面提前跳出的分支会把 PTE 停在被改状态，无人复原。 */
+		bool pte_flipped = false;
 		if (is_force_read) {
 			if (!old_pte_can_read) {
 				if (!change_pte_read_status(pte, true)) { break; }
-
+				pte_flipped = true;
 			}
 		} else if (!old_pte_can_read) {
 			break;
-		} 
+		}
 
 		pfn_sz = size_inside_page(phy_addr, ((size - read_size) > PAGE_SIZE) ? PAGE_SIZE : (size - read_size));
 		printk_debug(KERN_INFO "pfn_sz:%zu\n", pfn_sz);
 
-
+		/* 本页读取是否成功；失败也要先复原 PTE 再跳出，不在中途留改动。 */
+		int read_ok = 1;
 #ifdef CONFIG_ENABLE_FAST_PHYMEM
-		if (!gg_read_run_append(&read_run, phy_addr, pfn_sz, read_size,
-		                        pte == NULL)) {
-			/* 在线守卫不过：前缀已由 flush 交付；本页不入段，继续枚举下一页。 */
-			gg_read_run_flush(&read_run);
+		{
+			int ar = gg_read_run_append(&read_run, phy_addr, pfn_sz, read_size,
+			                            pte == NULL);
+			if (ar == 0) {
+				/* 源侧空洞：已攒前缀先 flush 交付；本页及之后既不再写也不计入。 */
+				gg_read_run_flush(&read_run);
+				read_ok = 0;
+			} else if (ar < 0) {
+				/* 目的侧短拷：前缀已由 flush 记账，闭合后停止枚举。 */
+				read_ok = 0;
+			}
 		}
 #else
 		{
 			char *lpOutBuf = (char *)(buf + read_size);
-			read_ram_physical_addr(false, phy_addr, lpOutBuf, pfn_sz);
+			size_t n = read_ram_physical_addr(false, phy_addr, lpOutBuf, pfn_sz);
+			delivered += n;
+			if (n < pfn_sz)
+				read_ok = 0;
 		}
 #endif
 
-		if (is_force_read && old_pte_can_read == false) {
+		if (pte_flipped)
 			change_pte_read_status(pte, false);
-		}
+
+		if (!read_ok)
+			break;
 		read_size += pfn_sz;
 	}
 #ifdef CONFIG_ENABLE_FAST_PHYMEM
-	/* 枚举结束：把最后一段一次性投出去。 */
+	/* 枚举结束：把最后一段一次性投出去；交付量由状态机记账。 */
 	gg_read_run_flush(&read_run);
+	delivered = gg_read_run_delivered(&read_run);
 #endif
 	if (lock_held) {
 		up_read_mmap_lock(lock_mm);
@@ -318,7 +336,7 @@ static ssize_t read_process_memory(struct pid * proc_pid_struct, struct ioctl_re
 	if (lock_mm) {
 		mmput(lock_mm);
 	}
-	return read_size;
+	return (ssize_t)delivered;
 }
 
 static ssize_t OnCmdWriteProcessMemory(struct ioctl_request *hdr, char __user* buf) {

@@ -100,6 +100,7 @@
 
 #include "api_proxy.h"
 #include "phy_mem.h"
+#include "gg_read_run.h"
 
 /* --------------------------------------------------------------------------
  * 【多版本兼容】page 临时映射 API
@@ -309,112 +310,43 @@ static inline size_t fast_read_paddr(size_t phy_addr, void *dst, size_t size, bo
 }
 
 /* --------------------------------------------------------------------------
- * 连续段直投上下文（P1 2026-12-07，v2 方案 b）
+ * 连续段攒段 / 直投的内核适配层
  *
- * 背景：fast_read_paddr 现状每页一次 copy_to_user。这里把枚举层逐页给出的物理
- * 页攒成"已验证连续段"，段关闭时一次性拷回用户；短拷只重投未交付尾部一次。
+ * 纯状态机在 gg_read_run.h（内核 / PC 单测共用同一份，不含 linux 头文件）。
+ * 内核构建下状态机不存函数指针，append/flush 直接调用这里的两个
+ * static __always_inline 直连实现，读循环里没有每页一次的间接调用：
+ *   - resolve：与 fast_read_linear 同口径的在线守卫（memstart_addr 教训见
+ *     该函数注释），并回传本页线性映射源指针与 pfn；
+ *   - copy：x_copy_to_user 直投用户缓冲。
  *
  * 不漏读 / 不越界的强保证（人眼可核）：
- *   - 每一页并入段之前都单独过 pfn_to_online_page(virt_to_pfn(...)) 守卫，
- *     与 fast_read_linear 同口径；守卫不过的页不入段。
+ *   - 每一页并入段之前都单独过 pfn_to_online_page(virt_to_pfn(...)) 守卫；
  *   - 段内源地址范围 [src, src + len) 里的每一页，都是并入当时验过在线的页；
  *     续段只认 pfn == 末页 pfn + 1，且大页 / 普通页类型一致。
- *   - 源首地址由本页 __va(phy_addr) 自算，不做"假设连续直接跳地址"；跨度是
- *     各页 pfn_sz 累加，每一步都有守卫记录在段状态里。
  *
  * 生命周期：调用栈局部量，随本次 read() 结束销毁；无静态共享、不加新锁。
  * ------------------------------------------------------------------------*/
-typedef struct gg_read_run {
-	char __user *user_buf;   /* 本次请求用户缓冲基址 */
-	unsigned long src;       /* 段首线性映射地址（本页 __va(phy_addr) 自算） */
-	size_t len;              /* 段内已攒字节数 */
-	size_t user_off;         /* 段在 user_buf 中的起始偏移 */
-	unsigned long last_pfn;  /* 末页 pfn（virt_to_pfn 口径） */
-	bool thp;                /* 段首是否 PMD 大页（pte == NULL） */
-	bool active;
-} gg_read_run_t;
-
-static inline void gg_read_run_init(gg_read_run_t *run, char __user *user_buf)
+static __always_inline bool gg_run_kernel_resolve(size_t phy_addr,
+                                                  unsigned long *out_pfn,
+                                                  const void **out_src)
 {
-	run->user_buf = user_buf;
-	run->active = false;
-	run->len = 0;
-}
+	void *kv = (void *)__va(phy_addr);
+	unsigned long pfn = virt_to_pfn(kv);
 
-/*
- * 把当前段一次性拷回用户；短拷只对尾部重投 1 次。
- *
- * 安全口径：
- *   - 重投发生在同一把 mmap 读锁内（枚举层持锁贯穿整个 while），源段不会在
- *     中途被 munmap 释放；不跨锁、不取新 mm 引用。
- *   - 重投仍短拷：按实际交付前缀结束，不整段判失败、不整段重读；上层按短读
- *     自行推进，与现状短读分支兼容。
- *   - 返回本次 flush 实际交付字节；枚举层本轮不上报该值（返回口径同 HEAD，
- *     见设计风险节 R-1），返回值仅供后续接线审计。
- */
-static inline size_t gg_read_run_flush(gg_read_run_t *run)
-{
-	size_t delivered = 0;
-
-	if (!run->active || run->len == 0)
-		return 0;
-
-	/* 首次直投：源是段首线性地址，跨度 len；段内每页并入时都过过守卫。 */
-	size_t remaining = x_copy_to_user(run->user_buf + run->user_off,
-	                                  (const void *)run->src, run->len);
-	delivered = run->len - remaining;
-
-	if (remaining > 0) {
-		/* 尾部重投：只投未交付部分，源不重读物理页；上限 1 次。 */
-		size_t tail = x_copy_to_user(run->user_buf + run->user_off + delivered,
-		                             (const void *)run->src + delivered, remaining);
-		delivered += remaining - tail;
-		/* 仍短拷：到此为止，前缀已交付；不回整段失败。 */
-	}
-
-	run->active = false;
-	run->len = 0;
-	return delivered;
-}
-
-/*
- * 把一页并入段；不连续 / 类型不一致时先 flush 旧段再起新段。
- *
- * phy_addr : 本页物理地址（枚举层已过 P3 / 可读判定）
- * sz       : 本页本次读取字节数（size_inside_page 结果，<= PAGE_SIZE）
- * user_off : 本页在 user_buf 中的偏移（= 当前 read_size）
- * thp      : 本页是否 PMD 大页（pte == NULL）
- *
- * 返回 1 = 本页已入段（或新段已起）；0 = 在线守卫不过，本页未入段，调用方
- *     先 flush 前缀再继续枚举下一页。
- */
-static inline int gg_read_run_append(gg_read_run_t *run, size_t phy_addr,
-                                     size_t sz, size_t user_off, bool thp)
-{
-	unsigned long kv = (unsigned long)__va(phy_addr);
-	unsigned long pfn = virt_to_pfn((void *)kv);
-
-	/* 与 fast_read_linear 同口径守卫（memstart_addr 教训见该函数注释）：
-	 * MMIO 空洞 / reserved / pfn 越界在此拦下，不能假设连续就直接算地址。 */
+	/* 与 fast_read_linear 同口径守卫：MMIO 空洞 / reserved / pfn 越界在此拦下，
+	 * 不能假设连续就直接算地址。 */
 	if (!pfn_to_online_page(pfn))
-		return 0;
+		return false;
 
-	if (run->active && run->thp == thp && pfn == run->last_pfn + 1) {
-		run->len += sz;
-		run->last_pfn = pfn;
-		return 1;
-	}
+	*out_pfn = pfn;
+	*out_src = kv;
+	return true;
+}
 
-	/* 断段：旧段先一次性投出去，再以本页起新段。 */
-	gg_read_run_flush(run);
-
-	run->src = kv;
-	run->len = sz;
-	run->user_off = user_off;
-	run->last_pfn = pfn;
-	run->thp = thp;
-	run->active = true;
-	return 1;
+static __always_inline size_t gg_run_kernel_copy(char __user *dst, const void *src,
+                                                 size_t len)
+{
+	return x_copy_to_user(dst, src, len);
 }
 
 static inline size_t fast_write_paddr(size_t phy_addr, const void *src,

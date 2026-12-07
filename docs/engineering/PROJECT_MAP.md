@@ -10,7 +10,7 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（31,767 行，不含测试与第三方）
+## 2. 进程边界与代码量（31,928 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
@@ -18,10 +18,10 @@ PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI a
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 4,556 |
 | 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,646 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 262 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,931 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 40 | 10,092 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧主要文件与行数见 §4 内核侧表；`brk_driver.c` 与 phy_mem 系列头文件占大头。
+内核侧 10,092 行里 `brk_driver.c`（1,471）与 `phy_mem*.h`（916）占大头。
 
 ## 3. 通信链路
 
@@ -89,18 +89,16 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（39 文件 / 9,931 行）
+### 内核侧 `ko/`（40 文件 / 10,092 行）
 
 下表只列主要文件，全量文件数与行数以 §2 为准。
 
 | 目录 | 文件 | 行数 | 职责 |
 |---|---|---:|---|
-| `rw_driver/` | `rw_driver.c` | 1064 | 命令分发、页表遍历读物理内存 |
+| `rw_driver/` | `rw_driver.c` | 1082 | 命令分发、页表遍历读物理内存 |
 | | `memko_touch.c` | 295 | 复用真实触屏 input_dev 注入触摸事件 |
 | | `proc_maps.h` | 312 | VMA 遍历（单一实现）、maps 输出；19 份历史版本已归档到 `ko/legacy/` |
-| | `phy_mem.h` | 386 | 页表项权限判断与虚拟地址→物理地址换算 |
-| | `phy_mem_fast.h` | 446 | 连续物理页直读/直写（_fast 变体，CONFIG_ENABLE_FAST_PHYMEM 分段） |
-| | `phy_mem_auto_offset.h` | 152 | 物理地址自动偏移换算（pgd_offset 重定义） |
+| | `phy_mem*.h` | 916 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` | 686 | 隐蔽性（`kallsyms_lookup_api.h` 只在 brk 侧） |
 | `brk_driver/` | `brk_driver.c` | 1471 | perf_event 断点、多槽位、step-over、命中缓冲 |
@@ -108,9 +106,9 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 845 | 通道、动态数组、寄存器 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` + `kallsyms_lookup_api.h` | 892 | 隐蔽性 |
 
-`ko/` 是唯一事实源；`build/rwProcMem33/` 已冻结废弃；`check_ko_src_sync.py` 只识别"有人改了废弃目录"，不做两边一致性对账。
+快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 42 个源文件一致。
 
-## 5. 工具面
+## 5. 工具面（63 个）
 
 数字以 `check_dispatch_consistency.py` 输出为准（当前 schema 63 / session 63）。
 
@@ -216,7 +214,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
-| PC 单测 | ✅ | `tests\unit\run_tests.bat`，20 个源 / 4,808 行 |
+| PC 单测 | ✅ | `tests\unit\run_tests.bat`，21 个源 / 5,011 行 |
 | 结构护栏 | ✅ | 19 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 快速预检 | ✅ | `scripts\check_fast.ps1`：秒级复跑上面那批 Python 护栏（不编译 C），清单与 `run_tests.bat` 强制同步；`-FixDocs` 机械对齐 PROJECT_MAP 数字并复核 |
 | 单测单跑 | ✅ | `scripts\run_one_test.ps1 <测试名>`：gcc 命令从 `run_tests.bat` 解析（flags 不漂移），退出码按 32 位解码，`-Diagnose` 以 `-g -O0` 重编译并给 gdb 回溯 |
@@ -230,24 +228,24 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 当前产物：`memko-mcp.exe`、`memko-ui.exe`、`memko-agentd`（ELF64 AArch64 PIE，
 仅 NEEDED `libc.so`/`libdl.so`）、
-`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（64,728 B）、
+`build/ko_built/rw-driver_6.12.69-android16-6-4k.ko`（64,768 B）、
 `brk-driver_6.12.69-android16-6-4k.ko`（70,768 B）。
 
 ## 8. 测试覆盖
 
-**unit**（20 个源，19 个可执行 + 1 个仅语法检查 `test_wire_posix_syntax`）：`test_wire`（头布局）、
+**unit**（21 个源，20 个可执行 + 1 个仅语法检查 `test_wire_posix_syntax`）：`test_wire`（头布局）、
 `test_wire_io`（真 socket 假 agentd，验失败语义 d1–d3）、`test_wire_malformed`、
 `test_session`、`test_tool_payloads`（真 `call_tool` → 假 agentd）、`test_net_guard`、
 `test_protocol`、`test_results_page`、`test_search`、`test_aob`、`test_parallel`、
 `test_process_maps`、`test_freeze`、`test_dump`、`test_watch`、`test_elfsym`、
-`test_version`、`test_shell_security`、`test_async_runner`。
+`test_version`、`test_shell_security`、`test_async_runner`、`test_read_run`（读段状态机前缀记账）。
 
 **结构护栏 19 道**：工具表一致、kernel-only、rwproc 锁内拷贝、内核读写锁逐条
 return 配平（`tests\unit\check_kernel_lock_balance.py`）、日志不带密钥变量
 （`tests\unit\check_stderr_secrets.py`）、ko 分配后判空
 （`tests\unit\check_kmalloc_null.py`）、hwbp detail buf_size、
 标量命令不走 `call_ex`、工具参数双向覆盖、驱动命令码三方同步、驱动 key 明文、
-KO 改错地方护栏、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言、
+ko 快照同步、stale 引用（`scripts\check_stale_refs.py`）、本文件的数字断言、
 编码规则（`scripts\check_code_rules.py`，走基线棘轮）
 （`tests\unit\check_doc_numbers.py`）、wire 命令码三方一致
 （`tests\unit\check_wire_dispatch.py`：`wire_protocol.h` 定义 / `server/` 发出 /
@@ -266,6 +264,7 @@ KO 改错地方护栏、stale 引用（`scripts\check_stale_refs.py`）、本文
 | 读路径 `force` | `is_force_read`（`rw_driver.c:223`，参数 `param3==1`）永久禁用，本机内核 panic。**与 insmod `force=1`（`:786` 强占锁，在用）同名不同物**，别混 |
 | 冻结容量 | 256 槽 / 100ms 全量重写，与搜索共用 `g_rwproc_mtx` |
 | 多客户端共享结果集 | `g_eng` 单例，PC 端会话锁串行化整次调用 |
+| KO 源码双份 | `ko/` 快照 + `build/rwProcMem33/` 工作副本，护栏比对 |
 | pagemap 驻留筛选 | 只真机生效，Windows 单测走 fallback 分支 |
 | 硬件断点 | 6 槽、16 句柄、1024 命中上限；agentd 层 bp fd 单值，多客户端共享 |
 | 32 位目标 | 不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED` |

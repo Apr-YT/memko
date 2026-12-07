@@ -418,8 +418,11 @@ governor=performance，agentd 绑 cpu7（mask 80）；每档 20 次取样取 p50
 - **短拷未交付面放大**：段化后单次短拷的未交付范围从"当前 1 页"扩到"本次 flush 段尾
   若干页"；返回值仍按枚举长度上报，与 HEAD 同口径（既有缺陷类，本轮未改；如实上报交付
   字节留作后续单独一轮）。
-- **大页类型未区分**：匿名 THP 与 devmap PMD leaf 都标 `pte == NULL`，类型标志不区分
-  二者；混合区间未在靶内复现。
+- **大页类型未区分（THP / devmap）**：匿名 THP 与 devmap PMD leaf 都标
+  `pte == NULL`，类型标志不区分二者；混合区间未在靶内复现。设备 config 实证
+  `CONFIG_ZONE_DEVICE=n`、`CONFIG_DEV_DAX=n`，devmap 帧在当前机器上无法实例化，
+  这条路当前走不到；这不是已建的代码防线。依据、将来开 `ZONE_DEVICE` 时的防线位置与
+  待补项见 BACKLOG 同条目。
 - **legacy 慢路径未交叉编译验证**：`#else` 分支的旧逐页路径构建开关恒开，本轮没有
   单独关掉 fast 路径编一遍验证。
 
