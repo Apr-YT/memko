@@ -1,0 +1,8 @@
+{
+  "ko": "rw-driver_6.12.69-android16-6-4k.ko",
+  "sha256": "877df92bbdabb9010bc74905ea2f40769fcf55d4ebfc4c5d02208bb3bb90257a",
+  "src_hash": "77bf0cd66370fb5d",
+  "src_commit": "nogit",
+  "src_dir": "ko/rw-driver",
+  "built_utc": "20261207T082937Z"
+}
