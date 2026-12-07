@@ -13,7 +13,7 @@
 | 集成 | `master` | 仓库根（只合并，不写业务代码） | `master` 分支、`-FixDocs`、发版 |
 | 界面 | `workstream/ui` | `ui/` | 唯一一台能跑 UI 的显示环境 |
 | 设备端 | `workstream/agentd` | `agentd/`、`shared/` | **设备**（整台，见 §4） |
-| 驱动 | `workstream/ko` | `ko/`、`build/rwProcMem33/` | **设备**、WSL 内核树 |
+| 驱动 | `workstream/ko` | `ko/` | **设备**、WSL 内核树 |
 | 服务端 | `workstream/server` | `server/` | — |
 | 文档与工具 | `workstream/docs` | `docs/`、`scripts/`、`tests/` | `PROJECT_MAP` 数字（见 §3） |
 
@@ -74,10 +74,10 @@ pwsh scripts/device_lease.ps1 -Action release
 那会把本流的行数推上主干，把干净树弄红。正确做法是留着红，合并后由集成统一重算。
 只有 `doc-numbers` 一项红、其余全绿，就是这个状态；别的项红才是真问题。
 
-### KO 工作副本
+### KO 源码事实源
 
-`build/rwProcMem33/` 是驱动源码的唯一可编辑处，`ko/` 是入库快照，靠
-`sync_ko_src.py` 单向回写。所以驱动流独占这两处，别人不许碰。
+`ko/rw-driver`、`ko/brk-driver` 是驱动源码的唯一可编辑处；`build/rwProcMem33/`
+已冻结废弃、不可编辑。所以驱动流只独占 `ko/`，别人不许碰。
 
 ## 4. worktree 与初始化
 

@@ -49,8 +49,9 @@ KO 必须用设备 config 在 WSL 里编。`scripts/ko_layout_assert.h` 把设�
 构建前先编探针模块，不匹配就 `GG_LAYOUT mismatch` 退出——宁可编不出来，也不给你一个读错字段的模块。
 版本三元组与 `STRUCT_MODULE_SIZE` 在 `ko/build.env` 留空即自动推导。换内核不用手改。
 
-内核模块的工作副本在 `build/rwProcMem33/`（上游克隆，不入库），入库的是 `ko/rw-driver/` 与
-`ko/brk-driver/` 快照。改完工作副本要 `python scripts/sync_ko_src.py .` 回写，否则快照护栏会失败。
+`ko/rw-driver/` 与 `ko/brk-driver/` 是 KO 源码的唯一事实源，直接在 `ko/` 里改；构建在
+`build/ko_work/` 里做，产物落 `build/ko_built/`。`build/rwProcMem33/` 已冻结废弃、不可再
+编辑，没有回写这一步。
 
 ## 部署与运行
 
@@ -127,7 +128,7 @@ itest 用自带的二进制链同一份 `driver.c`，但不是设备上跑的 ag
 agentd/   设备端（C, NDK arm64, root）：搜索/读写/冻结/监视/驱动对接
 server/   PC 端（C++17）：MCP 协议、会话、wire 客户端
 ui/       PC 界面（C++17 + imgui）
-ko/       内核模块源码快照（rw-driver 内存 / brk-driver 断点）与上游资料
+ko/       内核模块源码事实源（rw-driver 内存 / brk-driver 断点）与上游资料
 shared/   wire 协议唯一事实源（wire_protocol.h）
 tests/    unit / integration / regression
 scripts/  构建、部署、测试、KO 同步与校验

@@ -210,7 +210,7 @@ rmmod brk_driver; rmmod rw_driver     →   两条都 rc=0，exit 依次跑完
 - **换 KO 做 A/B 不能只换 `.ko` 文件**：`deploy.ps1` 拒绝不是由当前源码编出的产物
   （`stale artifact`），而它的流程是先 `rmmod` 再部署——被拒后设备上**没有驱动**，
   agentd 的 `unhide` 等命令会一直没人应答，bench 表现为命中 0 或挂住。
-  正确顺序是"工作副本切源码 → `build_ko.bat` → 部署"；模块已卸载时不要再发 `unhide`。
+  正确顺序是"在 `ko/` 里改源码 → `build_ko.bat` → 部署"；模块已卸载时不要再发 `unhide`。
 - 换完 KO 后 agentd 手里的 fd 全指向死 inode，要么重启 agentd，要么
   `memko_kernel_status{"op":"reconnect"}` 热重连。热重连不动 `session_pid`，
   但已装载的 hwbp 属于旧模块实例，**要重新 set**。
@@ -219,7 +219,7 @@ rmmod brk_driver; rmmod rw_driver     →   两条都 rc=0，exit 依次跑完
 
 ```
 scripts\build_ko.bat all          # 布局 assert 必须打印 16 项 OK；CRC 修补 missing=0
-tests\unit\run_tests.bat          # 结构护栏（含命令码三方同步、ko 快照一致）
+tests\unit\run_tests.bat          # 结构护栏（含命令码三方同步、KO 改错地方护栏）
 scripts\deploy.ps1                # 部署 + insmod
 tests\integration\run_itest.ps1   # ITEST ALL PASS
 scripts\check_stealth.sh          # 全 PASS（项数随 ko 包数量浮动，不写死）

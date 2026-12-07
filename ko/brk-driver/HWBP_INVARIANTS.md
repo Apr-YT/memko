@@ -60,13 +60,13 @@
 
 ```bash
 cd <内核源码树>
-make M=<仓库根>/build/rwProcMem33/hwBreakpointProcModule/brk_driver modules
+make M=<仓库根>/ko/brk-driver modules
 ```
 
 `<仓库根>` 是 WSL 里看到的仓库路径，形如 `/mnt/d/compile/Memko`（不要照抄旧笔记里的
-`/mnt/d/project/workbuddy/` —— 仓库已迁走）。这里的 `build/rwProcMem33/` 与
-`hwBreakpointProcModule/` 是上游克隆的原样目录名，与入库快照 `ko/brk-driver` 不同名，
-两者靠 `scripts/check_ko_src_sync.py` 的 `PAIRS` 表配对。
+`/mnt/d/project/workbuddy/` —— 仓库已迁走）。`ko/brk-driver/` 是断点模块的事实源
+目录，`build/ko_work/brk-driver/` 是构建临时目录；旧的
+`build/rwProcMem33/hwBreakpointProcModule/` 已冻结废弃，不再参与编译。
 
 必须按顺序验：
 

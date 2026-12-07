@@ -5,8 +5,8 @@ build/*
 # 生成/复用方法见 docs/archive/RWPROC33_PORTING.md §十一。改动前先读那一节。
 !build/ko/
 # 注意：build/rwProcMem33/ 是上游 rwProcMem33-afei 的 git 克隆（有自己的 .git、未推送提交
-# 与本地修复），**故意不整体入库**（否则会被当成 gitlink）。其中的模块源码以快照形式
-# 存放在 ko/rw-driver/ 与 ko/brk-driver/，两边漂移由 scripts/check_ko_src_sync.py 检测。
+# 与本地修复），**冻结保留、不参与编译**。ko/ 为 KO 源码唯一事实源；
+# 护栏只抓有人改废弃目录（scripts/check_ko_src_sync.py）。
 # KO 源码快照目录内的编译产物不入库
 ko/**/*.o
 ko/**/*.ko

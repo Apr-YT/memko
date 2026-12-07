@@ -23,7 +23,7 @@
       这类写法不在范围内。
     - 只认「第一条语句」。先做别的再判空、或者由调用方判空，都按违规处理 ——
       本仓库现有写法全部是紧挨着判，没有例外，所以不设白名单。
-    - 只扫 ko/ 快照；build/rwProcMem33 下的工作副本由 check_ko_src_sync.py 保证一致。
+    - 只扫 `ko/rw-driver`、`ko/brk-driver`（`ko/` 是唯一事实源）。
 
 用法: python check_kmalloc_null.py <gg-root>
 退出码: 0=通过, 1=违反, 2=参数/IO 错误

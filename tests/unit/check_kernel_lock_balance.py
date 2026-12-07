@@ -22,7 +22,7 @@
     - 同一函数先后加两把不同的同类锁会合并计数，只影响「换锁对象」的写法。
     - 函数名以 down_ / up_ 开头的是锁包装（只加不解或只解不加），跳过。
     - 确实要「加锁后留给调用方去解」的函数写进 ALLOW 并写明理由。
-    - 只扫 ko/ 快照；build/rwProcMem33 下的工作副本由 check_ko_src_sync.py 保证一致。
+    - 只扫 `ko/rw-driver`、`ko/brk-driver`（`ko/` 是唯一事实源）。
 
 用法: python check_kernel_lock_balance.py <gg-root>
 退出码: 0=通过, 1=违反, 2=参数/IO 错误

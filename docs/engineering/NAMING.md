@@ -44,9 +44,9 @@
 `brk-driver` ↔ `hwBreakpointProcModule/brk_driver`）。顺带一个好处：护栏不再去比上游那 142 个
 示例文件，覆盖范围从 182 个降到 40 个，正是参与构建的那份源码。
 
-`build_ko.sh` 最初只改了 `mksrc`（快照 Makefile 的路径），`dir)` 仍指 `build/rwProcMem33/`
-——那儿是上游克隆的落地处。2026-12-07 起工作副本不再使用，`dir)` 一并切到
-`ko/rw-driver` / `ko/brk-driver`，构建落在 `build/ko_work/`（见 `AGENTS.md` 约定）。
+`build_ko.sh` 的 `dir)` 现指 `ko/rw-driver` / `ko/brk-driver`（ko/ 是唯一事实源），
+`mksrc` 取驱动 Makefile；构建落在 `build/ko_work/`，产物落 `build/ko_built/`
+（见 `AGENTS.md` 约定）。`build/rwProcMem33/` 已冻结废弃，不再被构建链引用。
 
 ### A2. 上游项目名占着目录名（已改）
 
@@ -561,7 +561,8 @@ Makefile 指回仓库路径，那会把构建机绝对路径写进 `.ko` 的 `.r
 
 同步了 5 个脚本：`build_ko.sh`（`mksrc`）、`check_ko_shared.py`（`BASE_REL` + 3 对相对路径）、
 `check_ko_src_sync.py` 与 `sync_ko_src.py`（改成 `PAIRS` 显式配对）、
-`check_kernel_cmd_sync.py`（`KO_REL`）。`build_ko.sh` 的 `dir)` 不动——那里指工作副本。
+`check_kernel_cmd_sync.py`（`KO_REL`）。`build_ko.sh` 的 `dir)` 现指 `ko/rw-driver` /
+`ko/brk-driver`（2026-12-07 迁移后切到事实源，不再指工作副本）。
 
 **怎么验的**：重排前后各编一次两个 `.ko`，二进制逐字节相同：
 
@@ -617,7 +618,7 @@ D9（63 个工具名统一，新旧名并存一个周期）、C1（`GHOST` → `
 - `scripts/install_ko.sh` 的 `rwNova33*` 兼容分支：设备上可能还留着上一版 KO。
 - `docs/archive/`、`ko/upstream.tar.gz`、`docs/research/`：历史留档与上游原样。
 - `build/rwProcMem33/` 及各脚本里的 `rwProcMem33Module/rw_driver`：上游克隆的目录形状
-  由上游决定，`PAIRS` 表负责与快照配对（见 D16 的同类论证）。
+  仅作历史保留；`PAIRS` 表只用于识别废弃目录被改动，不再做双份对账（见 D16 的同类论证）。
 
 ### 还剩一处不属于四波范围
 

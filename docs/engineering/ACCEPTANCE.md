@@ -15,7 +15,7 @@
 | 6 | 工具面一致 | `schema N / session N` 且 N 相等 | `python tests\unit\check_dispatch_consistency.py` |
 | 7 | 工具参数 | `ERR 0`（WARN 逐条解释） | `python tests\unit\check_tool_params.py` |
 | 8 | 驱动命令码三方同步 | `ko/` 头 = `ko/` 实现 = `agentd/driver.h`，已知分叉外无 ERR | `python tests\unit\check_kernel_cmd_sync.py` |
-| 9 | KO 快照同步 | `OK (40 source files identical)` | `python scripts\check_ko_src_sync.py` |
+| 9 | KO 改错地方护栏 | 废弃目录零改动（`OK: 废弃目录与冻结基线一致`） | `python scripts\check_ko_src_sync.py` |
 | 10 | MCP 冒烟 | stdio 起真进程，`tools/list` 项数与 schema 一致（63） | `tests\regression\test_stdio_smoke.py` |
 
 ## 2. 必须真机（设备端改动才算闭环）

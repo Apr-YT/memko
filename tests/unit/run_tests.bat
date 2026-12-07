@@ -322,14 +322,12 @@ goto :gg_key_done
 :gg_key_skip
 echo [SKIP] driver key plaintext guard - no key in env / configs\agentd.local.conf
 :gg_key_done
-rem KO source snapshot guard: ko/rw-driver and ko/brk-driver must stay identical to
-rem the sources in build/rwProcMem33 (the upstream clone, whose dir names are fixed by
-rem upstream). The module source is the foundation of the whole kernel channel and used
-rem to exist ONLY inside an ignored directory - one lost laptop away from unrecoverable.
-rem Skipped (OK) when the working copy is absent.
-echo === ko source snapshot: ko/rw-driver,ko/brk-driver vs build/rwProcMem33 ===
+rem KO wrong-place guard: catch anyone who edited the retired build/rwProcMem33/
+rem clone instead of ko/. ko/ (ko/rw-driver, ko/brk-driver) is the only source of truth.
+rem Passes (OK) when the retired clone is absent.
+echo === KO wrong-place guard: ko/rw-driver,ko/brk-driver (ko/ is source of truth) ===
 "%PYEXE%" "%ROOT%\scripts\check_ko_src_sync.py" "%ROOT%"
-if errorlevel 1 ( echo [FAIL] ko source snapshot drifted - run scripts\sync_ko_src.py & exit /b 1 )
+if errorlevel 1 ( echo [FAIL] KO source edited in retired build/rwProcMem33/ - move changes back to ko/ & exit /b 1 )
 
 rem Stale reference guard: renamed or deleted paths must not survive in comments,
 rem docstrings, .gitignore or docs. Compilers, build scripts and symbol greps are

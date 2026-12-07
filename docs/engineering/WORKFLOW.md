@@ -67,7 +67,7 @@
 | 新增工具名 | `check_tool_refs` | 全仓引用 |
 | 新增驱动命令码 | `check_kernel_cmd_sync` | 三处头文件与实现 |
 | 改 wire 命令 | `check_wire_dispatch` | 定义、发出方、case |
-| 改 `ko/` | `check_ko_src_sync` | 先 sync 回写快照 |
+| 改 `ko/` | `check_ko_src_sync` | 无回写步骤，护栏应报绿 |
 
 从改到收尾都没红过一次，说明这次改动要么没碰到护栏，要么护栏根本没管它——两种都该停下来看一眼。
 

@@ -26,7 +26,7 @@
 | **部署自证** | deploy 之后用哈希比对 + driver self-test 证明"设备上跑的确实是这一版" | 部署成功、脚本跑完了 | `README.md` 部署段 |
 | **护栏** | `tests/unit/check_*.py` 这类跨文件一致性检查，挂在 `run_tests.bat` | 单测（护栏不是单测） | `PROJECT_MAP.md` §8 |
 | **真机闭环** | deploy → itest 才算完成；编译绿、护栏绿都不算 | 测过了、跑通了 | `ACCEPTANCE.md` §2 |
-| **源码事实源** | `ko/rw-driver`、`ko/brk-driver` 是 KO 源码唯一事实源，`build_ko.sh` 直接读；`build/rwProcMem33/` 是已废弃的上游克隆，只作历史保留 | 快照、工作副本 | `AGENTS.md` 约定 |
+| **源码事实源** | `ko/rw-driver`、`ko/brk-driver` 是 KO 源码唯一事实源，`build_ko.sh` 直接读；`build/rwProcMem33/` 是已冻结废弃的上游克隆，不可再编辑 | 快照、工作副本 | `AGENTS.md` 约定 |
 | **探针** | 绕过 MCP，直接从设备读数据的临时二进制或脚本 | 测试程序、demo | `DEVICE_PROBE.md` |
 | **靶场** | 真机验证用的真实目标（游戏或靶子进程），不是测试环境 | 测试服、沙箱 | `archive/` 实战记录 |
 
