@@ -1,0 +1,15 @@
+{
+  "note": "67 functions expected to drop `static` (t -> T) after the split, per ui-split-spec.md section 4. Name = demangled base identifier before '('.",
+  "exported": [
+    "logf",
+    "call_tool", "format_bits", "type_idx_from_name", "parse_num", "value_syntax_ok",
+    "load_config", "refresh_procs", "post_refresh_procs", "do_connect", "post_connect", "attach_pid", "post_attach",
+    "refresh_results", "do_exact_search", "post_exact_search", "do_range_search", "post_range_search", "do_unknown_init", "post_unknown_init", "do_refine", "post_refine", "do_undo", "do_clear", "do_read_one", "do_write", "do_freeze", "do_unfreeze", "results_maybe_auto_refresh",
+    "copy_text", "err_text", "resolve_addr_expr", "expr_is_plain_addr", "take_modules_json", "load_modules_sync", "track_save", "track_load", "track_find", "track_add", "track_add_expr", "track_read_one", "add_page_to_track", "track_maybe_auto_refresh", "draw_track_window",
+    "do_view", "view_maybe_auto_refresh", "draw_view_window",
+    "do_copy_addrs", "do_export", "post_freeze_all", "do_write_all", "post_write_all",
+    "apply_pointer_path", "exec_pointer_path", "do_pointer_chain", "do_pointer_scan", "do_resolve_symbol", "post_path_for_addr", "pp_expr", "pp_save_to_track", "draw_modules_window", "draw_pointer_window",
+    "ui_publish", "ui_tick",
+    "draw_ui", "save_layout", "load_layout"
+  ]
+}
