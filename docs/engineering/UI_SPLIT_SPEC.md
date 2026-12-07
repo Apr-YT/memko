@@ -104,18 +104,57 @@ ui: do_freeze_all 恢复文件内 static（拆分时误导出）
 - 不上设备、不截图验证界面（本机 D3D 截图为白屏，`HEAD` 版对照同样白，已确认两次）。
 - 不 push、不合并 master。
 
-## 6. 复核怎么跑
+## 6. 复核怎么跑（工具在 `tests/tools/ui_split/`）
+
+工具与本文一起入库，**不要只信"当时全绿"**。全部命令在仓库根执行；退出码 0 = 通过，
+1 = 不通过，2 = 用法/环境错误；`--json` 给机读结果；工具不在仓库内写临时文件。
+`g++` / `nm` 用 MinGW64（`D:\Kiln\mingw64\bin`），Python 3.13。
+
+| 判据 | 命令 | 期望输出（首行/末行） |
+|---|---|---|
+| 构建 | `cmd /c scripts\build_ui.bat` | `[OK] ...\build\pc\memko-ui.exe` |
+| 函数体逐字节 | `python tests/tools/ui_split/func_hash.py diff --before 5dac5d1:ui/main.cpp --after ui` | `[diff] before=149 after=149 missing=0 extra=0 hash_mismatch=0` |
+| 全集符号 diff | `python tests/tools/ui_split/sym_diff.py --before-exe <A 侧 exe> --after-exe build\pc\memko-ui.exe --json sym.json` | `[sym-diff] {...}`，键含 `t_to_T / T_to_t / b_to_B / d_to_D / other_change` 与 `only_before / only_after` 分桶 |
+| 导出符号名 | `python tests/tools/ui_split/export_check.py names --before-nm before.nm.txt --after-nm after.nm.txt` | 末行 `{"identical": 45, "a_inlined": 22, "missing_b": 0, "sig_diff": 0}` |
+| `-Wall` 告警 | `python tests/tools/ui_split/warn_scan.py scan --root . --json warn.json` | `[warn-scan] 2 warnings, 2 distinct` |
+| 告警比对 | `python tests/tools/ui_split/warn_scan.py diff before.json after.json` | `[warn-diff] before=2 after=2 only_before=0 only_after=0` |
+| 护栏 | `pwsh -NoProfile -File scripts\check_fast.ps1` | 只有 `doc-numbers` 红（`ui/` 文件数/行数变了，`PROJECT_MAP` 由集成重算） |
+| 逐提交可构建 | `pwsh tests/tools/ui_split/verify_commits.ps1 -BaseSha 5dac5d1 -HeadSha 4fefb95` | 每提交一行 `DONE <sha> build=0 func=0 ...`，末行 `commits=12 failures=0` |
+
+A 侧产物怎么来：`git archive 5dac5d1` 导出到别处跑一次 `build_ui.bat`
+（`third_party/imgui` 已入库，不需要 bootstrap）。两边符号表用同一条命令生成：
 
 ```powershell
-# 1 构建
-cmd /c scripts\build_ui.bat
-# 2 符号（与 5dac5d1 的产物比对，见 docs/engineering/PROJECT_MAP.md 同级的 worktree 说明）
-& D:\Kiln\mingw64\bin\nm.exe --defined-only -C build\pc\memko-ui.exe | Sort-Object
-# 3 护栏（只允许 doc-numbers 红）
-pwsh -NoProfile -File scripts\check_fast.ps1
-# 4 告警（build_ui.bat 用 -w，需另跑一次带 -Wall 的编译）
-#    同一组 -I 与 -O2 -std=c++17，逐个 ui\*.cpp 只编译不链接，收集 warning:
+& D:\Kiln\mingw64\bin\nm.exe --defined-only -C <exe> | Sort-Object > <side>.nm.txt
 ```
 
-函数体逐字节比对需要一份拆分前的 `ui/main.cpp`：取 `5dac5d1:ui/main.cpp` 即可
-（`git show 5dac5d1:ui/main.cpp`）。
+**`sym_diff` 的口径**（别改成只比全局符号——那是错的）：`nm --defined-only -C` 全集，
+主键 = 归一化 demangle 名 + 类型字母 + 绑定（小写 = local，大写 = global，`w/v` = weak），
+同名同键多次出现按多重集计数。`t→T` / `T→t` / 符号消失 / 符号新增各自单列。
+它的 `unexplained` 桶**不是失败**，是"需要人看一眼"的桶：判定标准是桶里每条都能归到
+下面的三类之一，而不是计数为 0。
+
+允许的差异只有三类：
+1. 导出函数 `t`（local）→ `T`（global）；
+2. `g_app` / `g_runner` 由局部变全局（`b`→`B`），`TYPE_NAMES` / `REGION_NAMES`（`d`→`D`）；
+3. 编译单元边界造成的内联消失与 COMDAT 重排：`[clone .constprop.N]` / `[clone .cold]` 增减、
+   `nlohmann` / `std` 模板实例在 TU 间的 weak/global 归属变化、`.text.*` 分节重排。
+
+第四类（我们自己的函数消失、`T`→`t`、签名变化）**一条都不允许**。
+
+## 7. 证据快照（2026-12-07，`5dac5d1..87fb154`）
+
+| 项 | 结果 |
+|---|---|
+| 函数体 | 149/149 逐字节相同，missing=0 extra=0 mismatch=0 |
+| 逐提交构建 | 12/12 exit=0（第 13 个只改 docs） |
+| 导出符号名 | 67 个：45 两侧同名同签名 + 22 基线被内联无独立符号，0 缺失、0 签名变化 |
+| 符号全集 | before 20,477 键 / after 20,666 键；`t→T` 62（39 个自有函数 + 23 个模板实例）、`T→t` 6（全是模板，自有函数 0）、`b→B` 2、`d→D` 2、other 12；only_before 108 / only_after 297，全部落在第 6 节三类 |
+| `-Wall` | 2 = 2（`do_pointer_path`、`do_freeze_all`，均 `-Wunused-function`；两者 `-O2` 下都不发射代码，两侧符号表都搜不到） |
+| 护栏 | 仅 `doc-numbers` 红 |
+| 产物 | 4,698,970 → 4,921,170 字节（+4.73%），归因为内联消失与模板实例重复，**未做 section 级字节归因** |
+
+`do_freeze_all` 是这次唯一被抓住的真错误：它全仓无调用点，基线是 `static` + 未使用
+（`-O2` 不发射代码，只在 `-Wall` 里报一句）；拆分时被误导出成 `T`，符号表因此多出一条，
+函数体比对完全看不出来。`ff5e8a4` 那一步 `nm | grep do_freeze_all` 能看到 `T do_freeze_all()`，
+`4fefb95` 之后消失——这条就是"为什么 `sym_diff` 必须比全集"的活证据。
