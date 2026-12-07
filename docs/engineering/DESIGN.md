@@ -123,6 +123,7 @@ Session::mtx_        整次 tools/call 持锁（含规范化、落盘）
 | conn_thread | ≤ 8（`GG_MAX_CLIENTS`） | 收帧 → dispatch → 写响应 |
 | freeze_loop | 每会话 1 | 每 100ms 回写冻结值 |
 | search worker | 每次搜索 4 | 分片扫描 |
+| driver_retry_loop | 1 | 通道自愈重连：`ST_UNAVAILABLE` 时在 `g_eng.mtx` 内走 `driver_reconnect()`；健康 5s 一轮，连续失败退避 2/4/8/16/30s 封顶 |
 
 没有广播线程（事件子系统已删）。
 
@@ -130,7 +131,7 @@ Session::mtx_        整次 tools/call 持锁（含规范化、落盘）
 
 | 锁 | 保护 | 持有者 |
 |---|---|---|
-| `g_eng.mtx` | 全部引擎操作（搜索、结果集、会话、maps 缓存） | dispatch 主路径 |
+| `g_eng.mtx` | 全部引擎操作（搜索、结果集、会话、maps 缓存） | dispatch 主路径、`driver_retry_loop` 重试线程 |
 | `g_rwproc_buf` 的 `g_rwproc_mtx` | 共享缓冲的"写请求 → read → 拷出" | 搜索 worker、freeze 线程、handler |
 | `g_send_mtx` | 单 fd 上帧头与负载不交错 | `send_frame` |
 | `f->mtx` | 冻结注册表 | freeze 线程与 handler |

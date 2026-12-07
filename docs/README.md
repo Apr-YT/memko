@@ -37,7 +37,7 @@
 | 文件 | 用途 |
 |---|---|
 | [PROJECT_MAP.md](engineering/PROJECT_MAP.md) | 现状唯一入口：进程边界、链路、各模块行数、63 工具面、驱动命令、构建/测试能力、债务。 |
-| [ARCHITECTURE.md](engineering/ARCHITECTURE.md) | 组件划分与数据流、KO 加载与通道解耦、已删链路、部署物。 |
+| [ARCHITECTURE.md](engineering/ARCHITECTURE.md) | 组件划分与数据流、KO 加载与开机启动顺序、已删链路、部署物。 |
 | [DESIGN.md](engineering/DESIGN.md) | 跨组件不变量：信任边界、失败语义、锁层级、会话身份、单帧上限、限额表。 |
 | [PROTOCOL.md](engineering/PROTOCOL.md) | wire 协议（20B 头 + JSON + AUTH + 分片）与驱动协议（33B 头、两组命令码、命中条目）。 |
 | [ACCEPTANCE.md](engineering/ACCEPTANCE.md) | 验收清单与"不算完成"的四种情况。 |

@@ -40,23 +40,57 @@ AI client ──MCP(JSON-RPC)──▶ memko-mcp ─┐
 负载混淆是**自适应**的：PC 端收到首个带 `GGWF_ENC` 的响应后才给请求加 XOR，
 所以新 server 对旧 agentd 仍可用。`enc_on_` 是连接级状态，重连即归零。
 
-## 3. KO 加载与 agentd 解耦
+## 3. KO 加载与 agentd 启动顺序
 
-加载由部署脚本负责，agentd **不做 insmod**（模块隐藏，重复 insmod 会 EEXIST）：
+加载由部署脚本负责，agentd **不做 insmod**（模块隐藏，重复 insmod 会 EEXIST）。
+
+部署时 `install_ko.sh`（su -c）：
 
 ```
-install_ko.sh（部署时执行，su -c）
 1. uname -r 截出 x.y.z，只 insmod 文件名版本与之相等的那份
 2. SELinux 仅加载期间临时 permissive，结束立即恢复 enforcing
 3. /proc/modules 里 grep 不到属正常；重复 insmod 的 EEXIST 视为已加载
+```
 
-agentd 启动
+**开机顺序**（2026-12-07 起）：唯一自启入口是设备上的
+`/data/adb/service.d/99-gg-ko.sh`（源 `scripts/ko-boot.sh`），流程为
+
+```
+1. sleep 20 等 /data fbe 解密（模块本身不依赖用户态，太早 insmod 赶在解密前读不到盘）
+2. 逐个 insmod 内存 / 断点两个模块
+3. GG_NODE_WAIT_SEC=10 sh start_agentd.sh start   # 开机唯一拉起 agentd 的入口
+```
+
+- 历史遗留的 `/data/adb/service.d/90gdm.sh`（旧 `start_agentd.sh autostart` 产物）
+  文件名排序在 99 之前，会抢在 insmod 之前把 agentd 拉起；`deploy.ps1` 装好
+  99-gg-ko.sh 后删除它，service.d 下其它脚本一律不动。
+- `start` 在 spawn 前先轮询 `/proc/$NK_MEM`：默认最多 60s（`GG_NODE_WAIT_SEC` 覆盖），
+  每 5s 打一次进度；超时只 `[WARN]` 照样拉起，交给 agentd 内重试线程兜底。
+  `restart` 子命令就是 stop 再 start，含节点等待与就绪轮询。
+
+**为什么必须等节点**：开机阶段 `/data` 要先 fbe 解密、模块要逐个 insmod，proc 节点
+出现晚于用户态进程启动。节点不存在时 `rwproc_attach` 打开 `/proc/<key>/<key>` 直接
+ENOENT，首轮自检置 `ST_UNAVAILABLE`；旧实现进程不自愈，只能 stop/start。
+
+**agentd 启动后的握手**：
+
+```
 1. 按 NK_MEM / NK_BRK（agentd.conf，旧键名前缀兼容）open /proc/<key>/<key>
    ---- key 由 insmod proc_key=<hex> 传入，不是编译期常量
 2. INIT_DEVICE_INFO（必须首个命令）
 3. driver_self_test：open 自身 + 回环读写静态变量 → 通过则 state=ST_DRIVER
 4. 尝试升级匿名通道（两个模块各一次），拿到则关掉 proc fd
 ```
+
+**自愈路径**：`main.c` 常驻一个 `driver_retry_loop` 后台线程。通道健康时 5s 一轮
+不动作；`state==ST_UNAVAILABLE` 时在 `g_eng.mtx` 内走与手工
+`memko_kernel_status` `op=reconnect` 同一条 `driver_reconnect()`（close → attach →
+self-test → anon fd 存活校验）。连续失败指数退避 2 → 4 → 8 → 16 → 30s 封顶，
+重连成功复位 5s。
+
+**已知限制**：`driver_read` / `driver_write` 运行期失败不会把 state 翻成
+`ST_UNAVAILABLE`，所以"启动后通道静默失效"不会被该线程发现，仍需手工
+`op=reconnect` 或重启 agentd；本线程只覆盖"启动时节点未就位 / 节点迟到"。
 
 **判"驱动好不好"别看 `/proc/modules`**：模块隐藏后那里查不到名字。
 唯一判据是 `memko_kernel_status` 的自检状态加一次真实 attach 读写。

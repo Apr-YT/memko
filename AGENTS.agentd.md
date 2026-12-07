@@ -11,7 +11,38 @@
 **别把这段挪回解析之后**。验证：`--safe` 下 write/freeze/shell 必须回 `code=13 SAFE_MODE`，
 search 正常。
 
-## 2. 会话身份：只有 starttime 可靠
+## 2. 开机顺序与通道自愈：先等 KO 节点，重试线程只兜启动窗口
+
+开机唯一启动入口是设备上的 `/data/adb/service.d/99-gg-ko.sh`（源 `scripts/ko-boot.sh`）：
+`sleep 20` 等 `/data` fbe 解密 → insmod 两个模块 → 再 `GG_NODE_WAIT_SEC=10` 调
+`start_agentd.sh start`。历史遗留的 `90gdm.sh`（旧 autostart 产物）由 `deploy.ps1`
+安装 99 脚本后删除；`start` 自己先轮询 `/proc/$NK_MEM`（默认 60s，
+`GG_NODE_WAIT_SEC` 覆盖，超时只 WARN 继续拉起），`restart` 子命令就是 stop 再 start。
+
+agentd 内 `driver_retry_loop` 常驻后台线程：`state==ST_UNAVAILABLE` 时在
+`g_eng.mtx` 内走 `driver_reconnect()`（close → attach → self-test → anon fd 校验）；
+健康 5s 一轮，连续失败退避 2/4/8/16/30s 封顶，成功复位 5s。
+
+**不能这么改**：
+
+- **不要把 agentd 启动挪到 KO 加载之前**（再放一个排序靠前的 service.d 脚本，或让
+  99 脚本先 spawn agentd 再 insmod）。节点未就位时 attach 直接 ENOENT，首轮自检判
+  UNAVAILABLE；虽然有重试线程兜底，开机竞态窗口会被重新打开。
+- **不要删 `driver_retry_loop`**。删掉后"节点迟到"的冷启动只能手工 stop/start 才
+  恢复，回到 2026-12-07 之前的行为。
+- **不要拿重试线程替代显式重连**。它只在 `state==ST_UNAVAILABLE` 时动作：运行期
+  `driver_read` / `driver_write` 失败不会翻 state，通道静默失效它发现不了。这种情况
+  仍要手工 `memko_kernel_status` `op=reconnect` 或重启 agentd，别指望线程自愈。
+
+**改完怎么验**（真机闭环口径见 PROJECT_MAP）：
+
+- 重启设备后看 `ko-boot.log`：两个模块 `insmod rc=0`，末尾 `agentd start rc=0`。
+- 看 `agentd.log`：通道健康时没有 retry 噪音；触发过不可用的，能看到
+  driver retry / reconnect 行，节点就位后恢复 `channel OK`。
+- 退避节奏：不可用后按 2/4/8/16/30s 重试，成功一轮复位 5s；线程创建失败只记
+  WARNING，不影响主流程。
+
+## 3. 会话身份：只有 starttime 可靠
 
 判"还是不是同一个进程"只能用 `(pid, process_starttime())`。`comm`、`uid`、maps 都能被
 新进程复用成一样。attach 记录、dispatch 每请求校验、`freeze_loop` 每轮校验，
@@ -20,7 +51,7 @@ search 正常。
 真机两条分支都实测过：目标退出 → `exited (expected=...)`；新进程占住同一 pid →
 `reused by another process (...)`，读写均 `NO_SESSION`。
 
-## 3. dispatch 的四道闸，顺序不能动
+## 4. dispatch 的四道闸，顺序不能动
 
 1. **握手门**：未认证只放行 `AUTH` 与 `PING`。位置在 payload 解析之后、safe_mode 之前——
    `AUTH` 要读 `{"p":{"key":...}}`，且认证失败时不该泄露 safe_mode / 驱动状态。
@@ -31,7 +62,7 @@ search 正常。
 
 `cmd_proc.c` 的 `session_guard()` 必须在 `lock(mtx)` 之后、`switch` 之前。
 
-## 4. 搜索：瓶颈是请求次数，不是驱动
+## 5. 搜索：瓶颈是请求次数，不是驱动
 
 驱动内每页约 916ns（页表遍历 357ns + 物理读 559ns），341MB 全量理论 80ms。
 但曾经实测 3.2s：`rw-p` 堆里大量页"映射了但从未 touch"，驱动读它们失败，而
@@ -101,7 +132,7 @@ pagemap 只跳确定为 absent 的页，因此不漏。
    **集合**逐地址比对（数量相等不够，要比集合）
 4. 模糊：init → refine → undo 状态机走通，remaining 数合理
 
-## 5. 结果集与冻结：落盘要么全对，要么不动
+## 6. 结果集与冻结：落盘要么全对，要么不动
 
 结果集是**全局单例**（`g_eng`），PC 端用会话锁把整次工具调用串行化。这意味着
 UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结果集是已知缺口。
@@ -116,7 +147,7 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 - 冻结容量 256 槽 + 100ms 全量重写（约 2560 次驱动写/秒），与搜索共用 `rwproc_mtx`，
   满载互相拖慢。
 
-## 6. 区域快照与比较：残缺即失败
+## 7. 区域快照与比较：残缺即失败
 
 - **dump 遇短读报错并删文件**，不能"顺手优化"成补 0——补零备份恢复时会把假零写回目标进程。
 - **restore 前全量校验 FNV**，文件损坏拒绝写回；没有 force 逃生口（强写在设备内核上 panic）。
@@ -129,7 +160,7 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
   dump vs live 短读即失败——读不到不能当作"相同"。
 - 前缀（`a`/`b`，最多 16 字节）**在段起点块内抓一次**：段跨块后原指针失效，不能延后补。
 
-## 7. 断点监视：pull 模型，别配推送
+## 8. 断点监视：pull 模型，别配推送
 
 `gg_watch_*` 是拉取式：`watch_set` 装、`watch_poll` 取命中、`watch_clear` 清。
 **事件广播子系统已于 2026-10-23 删除**（`SUBSCRIBE_EVENTS` / `UNSUBSCRIBE_EVENTS` /
@@ -142,7 +173,7 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 表现为"断点能注册、就是没命中"，而 COUNT 正常（它不检查 size）。
 `check_hwbp_detail.py` 守这条。
 
-## 8. 执行外部命令与日志
+## 9. 执行外部命令与日志
 
 - `memko_shell` 是白名单 argv 直执行（fork+execvp，不经 shell），`read` + `waitpid` 双超时，
   超时 SIGKILL 返 `GGERR_TIMEOUT`。不加 shell 语义，避免注入面。
@@ -152,10 +183,10 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 - `search.c` 的 `log_msg` 是 weak 默认实现，为的是单测只链 `search.c` 时不用补 shim。
   新增跨文件依赖时优先考虑 weak 默认实现。
 
-## 9. 文件布局与拆分约定
+## 10. 文件布局与拆分约定
 
-`main.c` 只剩 dispatch、连接生命周期、参数解析 helper，**不再拆**——dispatch 是命令表的
-唯一映射处，拆出去只会让"命令→handler"多跳一层。
+`main.c` 只剩 dispatch、连接生命周期、通道自愈重连线程、参数解析 helper，**不再拆**
+——dispatch 是命令表的唯一映射处，拆出去只会让"命令→handler"多跳一层。
 
 - 所有 handler 声明在 `agentd_internal.h`，**不要在 `cmd_*.c` 里重复前置声明**
   （拆分期出现过重复声明与头文件不一致，编译器不报错）。
@@ -165,7 +196,7 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 - 改 agentd 函数签名要连 `tests/integration/itest.c` 一起 grep：它只在真机跑，
   本地编译不会报错。
 
-## 10. 已知限制（不是 bug）
+## 11. 已知限制（不是 bug）
 
 - 单结果集、单会话：两个客户端不能各看各的进程。
 - `memko_pointer_path` 逐级回溯，depth 级 = depth 次全内存扫描（微信量级单级约 10s），
@@ -173,7 +204,7 @@ UI 一 attach 就会 `session_drop`，AI 建的模糊基线直接没了。多结
 - 32 位目标不支持，attach 直接 `GGERR_ARCH_UNSUPPORTED`。
 - `memko_disassemble` 要求 4 字节对齐：非对齐地址会解出一两条像指令的垃圾然后停住。
 
-## 11. 二进制不得带特征字符串
+## 12. 二进制不得带特征字符串
 
 agentd 二进制 `strings` 不得出现 `memko` / `gg-touch` / `GG_KO` 等特征。
 验证方法见提交 `88d83cc`、`21b246d`。

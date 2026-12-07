@@ -485,10 +485,15 @@ governor=performance，agentd 绑 cpu7（mask 80）；每档 20 次取样取 p50
 ### 3.8.4 顺带纠正：旧版模块"读不到数据"是竞态，不是不兼容
 
 上一轮曾记为"旧版 KO 在当前 agentd 下读不到任何数据，疑似不兼容"。该结论作废。
-真实原因是开机竞态：`boot_completed=1` 就把 agentd 拉起来，而 `service.d/99-gg-ko.sh`
-还在 `sleep 20` 等 `/data` 解密，`rwproc_attach` 打开 `/proc/<key>` 失败，此后
-`driver self-test: UNAVAILABLE`、`rwproc channel unavailable`。这个进程不自愈，
-`start_agentd.sh` 也没有 `restart` 子命令，必须 `stop` 再 `start`。
+真实原因是开机竞态：历史遗留的 `service.d/90gdm.sh` 文件名排序在前，抢在
+`service.d/99-gg-ko.sh` 之前把 agentd 拉起来；后者还在 `sleep 20` 等 `/data`
+解密，`rwproc_attach` 打开 `/proc/<key>` 失败，此后
+`driver self-test: UNAVAILABLE`、`rwproc channel unavailable`。按旧实现进程不自愈，
+只能手工 `stop` 再 `start`。
+
+2026-12-07 已修：开机顺序统一由 `99-gg-ko.sh` 负责（先 insmod 再 start），
+`deploy.ps1` 清理遗留 `90gdm.sh`；`start_agentd.sh` 补了节点等待与 `restart`
+子命令，agentd 内另有重试线程兜底节点迟到（机制见 ARCHITECTURE.md §3）。
 时序修好后旧版读取完全正常（`channel OK`，64 KB 全满）。
 
 ### 3.8.5 代码处置
