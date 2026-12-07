@@ -99,7 +99,7 @@ llvm-readelf.exe -d build/agentd/memko-agentd | grep FLAGS_1    # NOW PIE
 | 编译器 | `clang 18.1.3`（`/usr/lib/llvm-18/bin/clang`） |
 | 工具 | `llvm-ar` / `ld.lld` / `make` / `python3` / `bc` |
 | 内核树 | `/root/kernel_common-android16-6.12`，已 `olddefconfig`，`include/config/kernel.release = 6.12.69-android16-6-4k` |
-| 设备 config | 由 `build_ko.sh` 从 `DEVICE_CONFIG` 读；默认路径缺失时脚本会重新导出 |
+| 设备 config | 由 `build_ko.sh` 从 `DEVICE_CONFIG` 读；已归档机型见 `ko/configs/`（`<kernel.release>_<机型>.config`），不传则用脚本内置的临时目录默认路径 |
 
 `HCS_E_SERVICE_NOT_AVAILABLE` 是 WSL 没起来（`vmcompute` / `hns` 未运行或 Hyper-V 平台能力
 被关），不是编译失败。先 `wsl -d Ubuntu -- uname -a` 自检。
@@ -141,7 +141,8 @@ build/env 自动推导 → 布局断言 → clang 编译 → CRC 修补 → 拷�
 ### 2.3 换设备/换内核
 
 1. `adb exec-out "su -c 'cat /proc/config.gz'" > device_config.gz && gunzip -f device_config.gz`，
-   放到 `build/` 下并在 `ko/build.env` 的 `DEVICE_CONFIG` 指过去。
+   解压后按 `ko/configs/<kernel.release>_<机型>.config` 命名归档进仓库，并在
+   `ko/build.env` 的 `DEVICE_CONFIG` 指过去。
 2. 从设备 `/sys/kernel/btf/vmlinux` 取新的 16 项布局值，更新 `ko_layout_assert.h`。
 3. 拉设备的 `/vendor/lib/modules/*.ko` 到 `DEV_KO_DIR`，供 CRC 映射。
 4. 保持三元组留空，重跑 `build_ko.bat all`。
