@@ -127,6 +127,11 @@ struct hit_row_t {
     std::string addr_hex; // 设备端本来就回字符串，刷新时存下来，别每帧再 snprintf
     std::string value;
     std::string value_hex;
+    /* 值变化（CE 的 "changed" 标记）：刷新时与上一次同地址的值比较得出，
+     * 保留 3 秒高亮；prev_value 存旧值只是为了 tooltip 能说"上次是 xxx"。 */
+    std::string prev_value;
+    bool changed = false;
+    double changed_t = 0.0;
 };
 
 struct module_row_t {
@@ -197,6 +202,11 @@ struct app_t {
     int seen_target_pid = 0; // 用于"attach 成功后自动收起左栏"
 
     std::vector<std::string> log;
+
+    /* ---- 结果页自动刷新（CE 的 "反复读"）----
+     * 默认关：一页 1000 条就是每秒 1000 次现场读，页大时明显吃设备 CPU。 */
+    bool auto_results = false;
+    double t_results = 0.0;
 
     // ---- 模块 / 指针分析（独立窗口，不挤主布局）----
     // 模块列表是 900+ 条（Android 上 boot.oat/framework 一大堆），必须带过滤框。
@@ -487,7 +497,7 @@ static void post_attach(int pid) {
         "attach 进程", [sess, j] { exec_attach(sess, j.get()); }, [j] { apply_attach(j.get()); });
 }
 
-static void refresh_results(int limit) {
+static void refresh_results(int limit, bool quiet = false) {
     if (!g_app.sess) return;
     tool_result_t c = call_tool(g_app.sess.get(), "memko_result_count", json_t::object());
     if (c.ok) g_app.hit_total = c.data.value("count", static_cast<int64_t>(0));
@@ -509,6 +519,18 @@ static void refresh_results(int limit) {
         logf("[结果] 拉取失败: %s", q.err.c_str());
         return;
     }
+
+    /* 值变化高亮的基础：agentd 的 get_results 是**现场读值**（results_get_page
+     * 逐条 memcpy 目标进程内存），所以同一页重拉一次就能看到值有没有动。
+     * 用"地址 → 上次的值"做索引再逐条比：翻页/换结果集时地址整批不同，
+     * 天然不会误标成"变了"。 */
+    std::map<uint64_t, std::string> prev_val;
+    uint64_t keep_sel_addr = 0;
+    if (g_app.hit_sel >= 0 && g_app.hit_sel < static_cast<int>(g_app.hits.size()))
+        keep_sel_addr = g_app.hits[g_app.hit_sel].addr;
+    for (size_t i = 0; i < g_app.hits.size(); i++)
+        prev_val[g_app.hits[i].addr] = g_app.hits[i].value;
+
     g_app.hits.clear();
     if (q.data.contains("results") && q.data["results"].is_array()) {
         for (const auto &it : q.data["results"]) {
@@ -517,14 +539,36 @@ static void refresh_results(int limit) {
             h.addr = strtoull(h.addr_hex.c_str(), nullptr, 0);
             h.value = it.value("value", std::string());
             h.value_hex = it.value("value_hex", std::string());
+            auto pv = prev_val.find(h.addr);
+            if (pv != prev_val.end() && !pv->second.empty() && pv->second != h.value) {
+                h.prev_value = pv->second;
+                h.changed = true;
+                /* 只有界面帧里才有 ImGui 上下文（首帧之前的 init 调用没有），
+                 * 拿不到时间就从 0 起算 —— 高亮会显示到第一次刷新，不会崩。 */
+                h.changed_t = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+            }
             g_app.hits.push_back(h);
         }
     }
+
+    /* 选中行跟着地址走：自动刷新/手动重拉时不该把用户正在看的那一行清掉。
+     * 地址不在新页里（翻页、refine 后被筛掉）才退回"无选中"。 */
     g_app.hit_sel = -1;
+    if (keep_sel_addr) {
+        for (size_t i = 0; i < g_app.hits.size(); i++) {
+            if (g_app.hits[i].addr == keep_sel_addr) {
+                g_app.hit_sel = static_cast<int>(i);
+                break;
+            }
+        }
+    }
     g_app.scroll_to_sel = false;        /* 换了页/换了结果集，别把上一页的滚动目标留给新页 */
     g_app.total_seen = g_app.hit_total; // 本地刚刷过，这个数字就是基准
-    logf("[结果] 总数 %lld，本页 %zu 条（offset=%lld）", static_cast<long long>(g_app.hit_total),
-         g_app.hits.size(), static_cast<long long>(g_app.page_offset));
+    /* 自动刷新每秒一次，不能每秒往日志里塞一行（400 条的环形缓冲区会被它冲干净）。 */
+    if (!quiet)
+        logf("[结果] 总数 %lld，本页 %zu 条（offset=%lld）",
+             static_cast<long long>(g_app.hit_total), g_app.hits.size(),
+             static_cast<long long>(g_app.page_offset));
 }
 
 /* 搜索家族共享的 job：输入在 post 时快照 —— worker 跑的那 0.2s 里用户可能
@@ -1058,6 +1102,18 @@ static void track_maybe_auto_refresh() {
     if (now - g_app.t_track < 0.5) return;
     g_app.t_track = now;
     track_refresh_all();
+}
+
+/* 结果页自动刷新：CE 看"值在变"就是靠反复读。1 秒一次整页现场读，
+ * 页大时是每秒 N 次 memcpy，所以默认关、由用户勾选；跑长任务时让路（
+ * 搜索一旦开始，结果集马上换，这时读到的旧页没有意义）。 */
+static void results_maybe_auto_refresh() {
+    if (!g_app.auto_results || !g_app.sess || g_app.target_pid == 0) return;
+    if (g_app.hits.empty() || g_runner.busy()) return;
+    const double now = ImGui::GetTime();
+    if (now - g_app.t_results < 1.0) return;
+    g_app.t_results = now;
+    refresh_results(g_app.page_limit, /*quiet=*/true);
 }
 
 /* 批量冻结 / 批量写入的共享 job。
@@ -2628,7 +2684,16 @@ static void draw_results() {
                     if (ImGui::IsMouseDoubleClicked(0)) do_read_one(h.addr);
                 }
                 ImGui::TableSetColumnIndex(1);
-                ImGui::TextUnformatted(h.value.c_str());
+                /* 值变化高亮（CE 的 changed）：刷新时比对得出，亮 3 秒后回落。
+                 * 颜色而不是加符号，是为了不改变列宽 —— 值列是定宽的 140。 */
+                const bool hot =
+                    h.changed && (h.changed_t <= 0.0 || ImGui::GetTime() - h.changed_t < 3.0);
+                if (hot)
+                    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "%s", h.value.c_str());
+                else
+                    ImGui::TextUnformatted(h.value.c_str());
+                if (h.changed && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("上次 = %s（本行值在上次刷新时变过）", h.prev_value.c_str());
                 ImGui::TableSetColumnIndex(2);
                 ImGui::TextUnformatted(h.value_hex.c_str());
 
@@ -2755,6 +2820,11 @@ static void draw_result_tools() {
     if (ImGui::Button("导出 CSV")) do_export(true);
     ImGui::SameLine();
     if (ImGui::Button("导出地址")) do_export(false);
+    /* 值变化要看得见，就得反复读；这一项是 CE 里 F5-ish 的"刷新"自动化。 */
+    ImGui::Checkbox("自动 1s 刷新", &g_app.auto_results);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("每秒重读当前页的值，变了的那行值列亮 3 秒。\n"
+                          "一页 N 条 = 每秒 N 次现场读，页大时按需再开。");
 }
 
 static void draw_log(float height) {
@@ -2885,6 +2955,7 @@ static void draw_ui() {
     draw_pointer_window();
     draw_track_window();
     track_maybe_auto_refresh();
+    results_maybe_auto_refresh();
 }
 
 // ===========================================================================
