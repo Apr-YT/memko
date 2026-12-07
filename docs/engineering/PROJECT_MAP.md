@@ -10,15 +10,15 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（30,752 行，不含测试与第三方）
+## 2. 进程边界与代码量（30,789 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
 | PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,372 |
-| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 3,680 |
+| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 3,706 |
 | 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,646 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 262 |
-| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,792 |
+| 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,803 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
 内核侧 9,792 行里 `brk_driver.c`（1,471）与 `phy_mem*.h`（875）占大头。
@@ -89,14 +89,14 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 `agentd_internal.h` 是跨文件声明的唯一来源，新增 handler 只在这里声明。
 
-### 内核侧 `ko/`（39 文件 / 9,792 行）
+### 内核侧 `ko/`（39 文件 / 9,803 行）
 
 下表只列主要文件，全量文件数与行数以 §2 为准。
 
 | 目录 | 文件 | 行数 | 职责 |
 |---|---|---:|---|
 | `rw_driver/` | `rw_driver.c` | 1047 | 命令分发、页表遍历读物理内存 |
-| | `memko_touch.c` | 284 | 复用真实触屏 input_dev 注入触摸事件 |
+| | `memko_touch.c` | 295 | 复用真实触屏 input_dev 注入触摸事件 |
 | | `proc_maps.h` | 312 | VMA 遍历（单一实现）、maps 输出；19 份历史版本已归档到 `ko/legacy/` |
 | | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |

@@ -395,6 +395,37 @@ static bool parse_num(const char *s, uint64_t *out) {
     return true;
 }
 
+/* 值输入的合法性：按类型分别判，不再一律按整数。
+ *
+ * 以前搜索/区间/写值全都用 parse_num 校验，结果浮点类型搜 "1.0" 当场判非法
+ * （真机日志 [搜索] 值非法: 1.0）—— 搜 float 最常用的就是这个写法，等于把
+ * float/double 搜索废掉。设备端本来就收字符串自己解析（memko_search /
+ * memko_write 的 value 都是文本），UI 这里只需要拦明显手误，不该比设备更严。
+ *   byte/word/dword/qword —— 十进制或 0x 十六进制整数
+ *   float/double          —— strtod 能整段吃完即可（小数、科学计数、inf/nan）
+ *   bytes                —— 十六进制串（长度奇偶与上限交给设备端报错） */
+static bool value_syntax_ok(const char *s, int type_idx) {
+    if (!s) return false;
+    while (*s == ' ') s++;
+    if (!*s) return false;
+    if (type_idx == 4 || type_idx == 5) {
+        char *end = nullptr;
+        strtod(s, &end);
+        return end && end != s && *end == 0;
+    }
+    if (type_idx == 6) {
+        for (const char *p = s; *p; p++) {
+            const char c = *p;
+            const bool hex =
+                (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+        }
+        return true;
+    }
+    uint64_t v = 0;
+    return parse_num(s, &v);
+}
+
 // ===========================================================================
 // 业务
 // ===========================================================================
@@ -674,8 +705,7 @@ static void do_exact_search() {
         logf("[搜索] 先 attach 进程");
         return;
     }
-    uint64_t v = 0;
-    if (!parse_num(g_app.value_input, &v)) {
+    if (!value_syntax_ok(g_app.value_input, g_app.type_idx)) {
         logf("[搜索] 值非法: %s", g_app.value_input);
         return;
     }
@@ -691,8 +721,7 @@ static void post_exact_search() {
         logf("[搜索] 先 attach 进程");
         return;
     }
-    uint64_t v = 0;
-    if (!parse_num(g_app.value_input, &v)) {
+    if (!value_syntax_ok(g_app.value_input, g_app.type_idx)) {
         logf("[搜索] 值非法: %s", g_app.value_input);
         return;
     }
@@ -735,8 +764,8 @@ static bool fill_range_job(search_job_t *j) {
     }
     j->range_lo = s.substr(0, dash);
     j->range_hi = s.substr(dash + 1);
-    uint64_t lo = 0, hi = 0;
-    if (!parse_num(j->range_lo.c_str(), &lo) || !parse_num(j->range_hi.c_str(), &hi)) {
+    if (!value_syntax_ok(j->range_lo.c_str(), g_app.type_idx) ||
+        !value_syntax_ok(j->range_hi.c_str(), g_app.type_idx)) {
         logf("[区间] 数值非法: %s", s.c_str());
         return false;
     }
@@ -896,8 +925,7 @@ static void do_read_one(uint64_t addr) {
 
 static void do_write(uint64_t addr) {
     if (!g_app.sess) return;
-    uint64_t v = 0;
-    if (!parse_num(g_app.write_input, &v)) {
+    if (!value_syntax_ok(g_app.write_input, g_app.type_idx)) {
         logf("[写] 值非法: %s", g_app.write_input);
         return;
     }
@@ -1592,8 +1620,7 @@ static void do_write_all() {
         logf("[批量写] 没有结果");
         return;
     }
-    uint64_t v = 0;
-    if (!parse_num(g_app.write_input, &v)) {
+    if (!value_syntax_ok(g_app.write_input, g_app.type_idx)) {
         logf("[批量写] 值非法或为空: \"%s\"", g_app.write_input);
         return;
     }
@@ -1604,8 +1631,7 @@ static void post_write_all() {
         logf("[批量写] 没有结果");
         return;
     }
-    uint64_t v = 0;
-    if (!parse_num(g_app.write_input, &v)) {
+    if (!value_syntax_ok(g_app.write_input, g_app.type_idx)) {
         logf("[批量写] 值非法或为空: \"%s\"", g_app.write_input);
         return;
     }
