@@ -32,7 +32,7 @@ DOC_REL = os.path.join("docs", "engineering", "PROJECT_MAP.md")
 EXPECT_MIN = {
     "layer_rows": 10,  # §2 五层表格：5 层 × 2 个数字
     "section_heads": 6,  # §4 三个小节标题：3 个 × 2 个数字
-    "file_rows": 34,  # §4 表格里的单文件行数（含 memko_touch.c）
+    "file_rows": 37,  # §4 表格里的单文件行数（含 memko_touch.c 与 phy_mem 三文件）
     "header_rows": 4,  # 两行「头文件 N 个」各 2 个数字
     "tools": 3,  # "63 个工具" + "schema 63 / session 63"
     "wire_enum": 1,

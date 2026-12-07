@@ -21,7 +21,7 @@ PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI a
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,931 |
 
 设备端占一半以上，是真正的重心；PC 侧是协议面与参数收敛层。
-内核侧 9,792 行里 `brk_driver.c`（1,471）与 `phy_mem*.h`（875）占大头。
+内核侧主要文件与行数见 §4 内核侧表；`brk_driver.c` 与 phy_mem 系列头文件占大头。
 
 ## 3. 通信链路
 
@@ -98,7 +98,9 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `rw_driver/` | `rw_driver.c` | 1064 | 命令分发、页表遍历读物理内存 |
 | | `memko_touch.c` | 295 | 复用真实触屏 input_dev 注入触摸事件 |
 | | `proc_maps.h` | 312 | VMA 遍历（单一实现）、maps 输出；19 份历史版本已归档到 `ko/legacy/` |
-| | `phy_mem*.h` | 848 | 物理内存换算、大页、pfn 守卫 |
+| | `phy_mem.h` | 386 | 页表项权限判断与虚拟地址→物理地址换算 |
+| | `phy_mem_fast.h` | 446 | 连续物理页直读/直写（_fast 变体，CONFIG_ENABLE_FAST_PHYMEM 分段） |
+| | `phy_mem_auto_offset.h` | 152 | 物理地址自动偏移换算（pgd_offset 重定义） |
 | | `anon_channel.h` + `anon_ring.h` | 654 | 匿名 inode 通道、mmap 共享环 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` | 686 | 隐蔽性（`kallsyms_lookup_api.h` 只在 brk 侧） |
 | `brk_driver/` | `brk_driver.c` | 1471 | perf_event 断点、多槽位、step-over、命中缓冲 |
@@ -106,9 +108,9 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | | `anon_channel.h` + `cvector.h` + `arm64_register_helper.h` | 845 | 通道、动态数组、寄存器 |
 | | `hide_procfs_dir.h` + `cfi_bypass.h` + `anti_ptrace_detection.h` + `kallsyms_lookup_api.h` | 892 | 隐蔽性 |
 
-快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，当前 41 个源文件一致。
+快照（`ko/rw-driver` / `ko/brk-driver`）与工作副本（`build/rwProcMem33/` 下的两个子目录）由 `check_ko_src_sync.py` 按 `PAIRS` 表配对比对，源文件一致（数量以该护栏输出为准）。
 
-## 5. 工具面（63 个）
+## 5. 工具面
 
 数字以 `check_dispatch_consistency.py` 输出为准（当前 schema 63 / session 63）。
 
