@@ -38,6 +38,7 @@ g++ -std=c++17 -O2 -w -static -static-libgcc -static-libstdc++ ^
   "%ROOT%\ui\view.cpp" ^
   "%ROOT%\ui\track.cpp" ^
   "%ROOT%\ui\batch.cpp" ^
+  "%ROOT%\ui\pointer.cpp" ^
   "%ROOT%\ui\ai_link.cpp" ^
   "%ROOT%\server\session.cpp" ^
   "%ROOT%\server\annotations.cpp" ^
