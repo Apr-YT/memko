@@ -149,8 +149,9 @@
 
 不启用 `UP`（pyupgrade）：`"%s" % x` 在日志拼接里没有错，批量改 f-string 有风险。
 
-ruff 未安装时 `run_tests.bat` 打印 `[SKIP]` 并继续——**不静默跳过**，因为静默跳过
-看起来和通过一样。
+ruff / clang-format 缺失时对应护栏直接 **FAIL**，不再 `[SKIP]` 当通过：工具缺失
+属于环境错误，静默跳过看起来和通过一样。唯一显式跳过口子是 `--no-format`（C++
+格式）与 `GG_SKIP_GUARDRAILS=1`（结构护栏），默认关，不另设环境变量静默降级。
 
 ### 脚本契约
 
@@ -216,8 +217,8 @@ if __name__ == "__main__":
 | C 侧 `strcpy` / `sprintf` 等无边界函数 | 同上（`c_banned`） | 0 |
 | C 侧 `atoi` 家族 | 同上（`c_atoi`） | 0 |
 | C 侧 `malloc` 未判 `NULL` | 同上（`c_malloc_check`） | 0 |
-| C++ 格式 | `clang-format --dry-run --Werror` | 0 文件 |
-| Python 格式与 lint | `ruff format --check` + `ruff check` | 0 |
+| C++ 格式 | `clang-format --dry-run --Werror`；工具缺失即 FAIL（显式跳过 `--no-format`） | 0 文件 |
+| Python 格式与 lint | `ruff format --check` + `ruff check`；工具缺失即 FAIL（显式跳过 `GG_SKIP_GUARDRAILS=1`） | 0 |
 | Python 脚本契约 / 吞错 / 编码 | `check_py_rules.py` | 0 |
 | 整数宽度与结构体布局 | **人工审查** + `static_assert` | — |
 | 未定义行为 | `-fsanitize=undefined`（测试构建） | — |
@@ -250,7 +251,7 @@ C++ 侧存量违规冻结在 `tests/unit/code_rules_baseline.json`，判定依�
 2026-12-06 存量整改完成，**基线已清空（0 处）**。此后任何新增违规都会让
 `run_tests.bat` 与 CI 的 `code-rules` job 失败。CI 固定 `ruff==0.9.9` 与
 `clang-format==21.1.0`（本地是 NDK 21.0.0，实测两者对全部 48 个源文件判定一致），
-避免工具缺失时护栏被静默跳过。
+工具缺失时护栏按 FAIL 处理，不会被静默跳过。
 
 Python 侧存量已清零（10 处全部修掉），不需要基线。
 
@@ -278,7 +279,7 @@ agentd NDK 交叉编译、真机 itest（RC=0 / 0 失败）。`check_stealth.sh`
 脚本，需 root 且要重新部署新二进制才能验本轮改动；本轮未部署，未验证。
 
 CI 侧新增 `code-rules` job（Linux，纯 Python 护栏）+ 在 `unit-tests` job 安装固定
-版本的 ruff / clang-format，让原本会打印 `[SKIP]` 的两道护栏在 CI 里真正生效。
+版本的 ruff / clang-format；工具缺失时护栏按 FAIL 处理，不再打印 `[SKIP]` 当通过。
 
 ## 七、为什么不关 `-fno-exceptions`
 
