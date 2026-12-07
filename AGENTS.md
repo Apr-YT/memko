@@ -23,9 +23,9 @@ scripts\test_all.bat                 :: 单测 + 集成 + 基准（缺前置会 
 tests\integration\run_itest.ps1      :: 真机（需 deploy.ps1 部署 + root）
 ```
 
-**双入口，别一直跑慢的**：改完先跑 `scripts\run_tests_fast.ps1`（20 秒级，
-命令表从 `run_tests.bat` 解析，结果必须一致）；合并前与提交前跑
-`run_tests.bat` 全量（约 2 分半）。两者不一致时先怀疑 fast，不要怀疑命令表。
+**双入口，别一直跑慢的**：改完先跑 `pwsh scripts\check_fast.ps1`（几秒，只跑
+Python 护栏与 ruff，不编译任何 C 代码）；合并前与提交前跑 `run_tests.bat` 全量。
+快速入口不覆盖 C 单测，也不能替代全量。
 
 KO 构建先编探针模块校验设备 BTF 布局，不等就 `GG_LAYOUT mismatch` 退出；
 版本三元组与 `STRUCT_MODULE_SIZE` 在 `ko/build.env` 留空即自动推导，换内核不用手改。
@@ -56,9 +56,10 @@ KO 构建先编探针模块校验设备 BTF 布局，不等就 `GG_LAYOUT mismat
 
 ## 并行（多 worktree / 多会话）
 
-`docs` / `server` / `ko` 三条可同时动，目录不重叠。不能并行的三处：
+`docs` / `server` / `ko` / `ui` 四条可同时动，目录归属与合并顺序见
+`docs/engineering/WORKSTREAMS.md`。不能并行的三处：
 
-- `ui/main.cpp` 单文件三千行，同一时刻只能一个主人
+- `ui/` 按文件分主人，同一文件同一时刻只能一个主人；`app_state` 与 `main.cpp` 只在集成里改
 - `ko/` 头文件与 `agentd/driver.h` 是同一处命令码，`check_kernel_cmd_sync.py` 要求三处同时一致
 - 设备（见上条硬约束）
 
