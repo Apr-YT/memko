@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # start_agentd.sh — 设备端启动/停止 agentd（KO 驱动方案）
-# 用法: su -c 'sh /data/adb/memko/start_agentd.sh [start|stop|status|autostart]'
+# 用法: su -c 'sh /data/adb/memko/start_agentd.sh [start|stop|restart|status|autostart]'
 #
 # 2026-08-18 hide 改造:
 #   - 目录 /data/local/tmp/ggmcp → /data/adb/memko（避开 ACE 重点扫描目录）
@@ -100,6 +100,27 @@ case "$1" in
             ''|*[!0-9a-fA-F]*) echo "[FAIL] $CONF 里的 key 不是十六进制或为空"; exit 1 ;;
         esac
     done
+    # 等 KO 内存节点就位再拉起 agentd：历史遗留的自启脚本可能抢在 insmod 之前执行，
+    # 那时 /proc/$NK_MEM 还不存在，attach 直接 ENOENT 且 agentd 进程不自愈。
+    # 超时不判失败：照样 spawn，由 agentd 内置重试线程兜底。
+    # 等待秒数可用环境变量 GG_NODE_WAIT_SEC 覆盖，默认 60。
+    _wait_sec="${GG_NODE_WAIT_SEC:-60}"
+    case "$_wait_sec" in
+        ''|*[!0-9]*) _wait_sec=60 ;;
+    esac
+    _waited=0
+    while [ ! -d "/proc/$NK_MEM" ]; do
+        if [ "$_waited" -ge "$_wait_sec" ]; then
+            echo "[WARN] 等待 KO 节点 /proc/$NK_MEM 超时（${_wait_sec}s 内未出现），仍继续启动 agentd"
+            break
+        fi
+        sleep 1
+        _waited=$((_waited+1))
+        # 每 5 秒打一次进度，避免开机静默长等被误判成卡死
+        if [ $((_waited % 5)) -eq 0 ]; then
+            echo "等待 KO 节点 /proc/$NK_MEM ... (${_waited}s)"
+        fi
+    done
     ARGS="--port $PORT --driver $KO_TYPE"
     # wire 握手密钥：文件不存在则生成 32 字节随机 hex（0600，root only）
     if [ ! -s "$WIRE_KEY_FILE" ]; then
@@ -146,6 +167,11 @@ case "$1" in
     done
     echo "[FAIL] agentd 启动失败(5s 内未就绪), 检查日志: $LOG"
     exit 1
+    ;;
+  restart)
+    # 先 stop 再 start：stop 杀真身并等退出，start 重新拉起（含节点等待与就绪轮询）
+    sh "$0" stop
+    sh "$0" start
     ;;
   stop)
     # 停之前先把真实 pid 找出来写进 pid 文件：pid 文件可能是 setsid 的短命 pid
@@ -206,6 +232,6 @@ KEOF
     echo "注意: KernelSU 需在管理器里对 vsec 模块保持启用, 重启后 service.sh 自动执行"
     ;;
   *)
-    echo "用法: $0 [start|stop|status|autostart|autostart-ksu]"
+    echo "用法: $0 [start|stop|restart|status|autostart|autostart-ksu]"
     ;;
 esac

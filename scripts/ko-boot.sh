@@ -115,4 +115,16 @@ BRK_KO=$(pick_ko brk-driver)
 load_one "$MEM_KO" "$MEM_KEY" "mem"
 load_one "$BRK_KO" "$BRK_KEY" "brk"
 
+# 开机唯一启动 agentd 的入口：两个模块加载完再拉起。历史遗留的
+# service.d/90gdm.sh 文件名排序在前，会抢在本脚本 insmod 之前把 agentd 拉起来，
+# 节点不存在时 attach 失败且不自愈；那条脚本由 deploy.ps1 删除，开机顺序统一在这里：
+# 先 insmod，再 start agentd。start_agentd.sh 自带节点等待（这里压到 10s），
+# 超时不阻断，留给 agentd 内置重试线程兜底。
+if [ -x "$D/gdm" ]; then
+    GG_NODE_WAIT_SEC=10 sh "$D/start_agentd.sh" start >> "$LOG" 2>&1
+    log "agentd start rc=$?"
+else
+    log "agentd start skipped: $D/gdm 不存在或不可执行"
+fi
+
 log "boot done"

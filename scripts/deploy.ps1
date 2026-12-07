@@ -237,6 +237,12 @@ Adb-Sh "su -c ""chmod 755 $DevDir/check_stealth.sh""" | Out-Null
 Adb-Sh "su -c ""mkdir -p /data/adb/service.d""" | Out-Null
 Adb-Sh "su -c ""cp $TmpDir/ko-boot.sh /data/adb/service.d/99-gg-ko.sh""" | Out-Null
 Adb-Sh "su -c ""chmod 755 /data/adb/service.d/99-gg-ko.sh""" | Out-Null
+# 清理历史遗留的 agentd 自启脚本 90gdm.sh（旧版 start_agentd.sh autostart 生成）：
+# 它文件名排序在 99-gg-ko.sh 之前，开机抢先把 agentd 拉起来 —— 那时 KO 还没 insmod，
+# /proc/<key> 节点不存在，attach 失败且进程不自愈。开机顺序统一由 99-gg-ko.sh 负责
+# （先 insmod 两个模块，再 start agentd）。rm -f 幂等，文件不存在也不报错；
+# service.d 下其它脚本一律不动。
+Adb-Sh "su -c ""rm -f /data/adb/service.d/90gdm.sh""" | Out-Null
 
 # 1.5) 驱动节点密钥（agentd.conf）
 # 密钥不再写死在 start_agentd.sh 里：那脚本会被 autostart 复制到 service.d /
