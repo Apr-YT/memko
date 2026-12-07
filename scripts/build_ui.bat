@@ -40,6 +40,7 @@ g++ -std=c++17 -O2 -w -static -static-libgcc -static-libstdc++ ^
   "%ROOT%\ui\batch.cpp" ^
   "%ROOT%\ui\pointer.cpp" ^
   "%ROOT%\ui\ai_link.cpp" ^
+  "%ROOT%\ui\gui.cpp" ^
   "%ROOT%\server\session.cpp" ^
   "%ROOT%\server\annotations.cpp" ^
   "%ROOT%\server\device\agent_client.cpp" ^

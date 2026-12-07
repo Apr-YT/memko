@@ -313,7 +313,7 @@ static int track_find_expr(const std::string &expr) {
 bool track_read_one(int idx); /* 定义在下面；入簿后要立刻读一次 */
 
 void track_add(uint64_t addr, const char *label, int type_idx, const char *value,
-                      const char *expr ) {
+               const char *expr) {
     if (addr == 0) return;
     if (track_find(addr) >= 0) {
         logf("[地址簿] 0x%llx 已在簿中", static_cast<unsigned long long>(addr));

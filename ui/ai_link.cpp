@@ -318,4 +318,3 @@ void ui_tick() {
             [j] { apply_follow_count(j.get()); });
     }
 }
-

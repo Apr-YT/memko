@@ -641,4 +641,3 @@ void draw_pointer_window() {
     ImGui::EndChild();
     ImGui::End();
 }
-
