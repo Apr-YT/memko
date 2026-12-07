@@ -11,8 +11,10 @@
 #include "tool_layer.h"
 #include "shared_ctx.h"
 #include "imgui.h"
+#include "wire_protocol.h"
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 
 
@@ -140,13 +142,154 @@ static void splitter_h(const char *id, float *h_var, float w, float def_h, float
     ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, cy - 1.0f), ImVec2(b.x, cy + 1.0f), col);
 }
 
+/* ===========================================================================
+ * 驱动通道状态与一键重连
+ *
+ * 这一层只做"如实反映 + 人手触发重建"，不做自愈：通道掉了 agentd 自己的
+ * driver_retry_loop 会在锁内按退避重试，界面重连按钮只是给人一个不等退避、
+ * 当场重试的口子。慢操作一律走 g_runner：run 在 worker 线程只 call_tool + 写
+ * job 自己的结构，apply 回到 UI 线程才允许改 g_app / logf / ui_publish。
+ *
+ * 字段名不对称（本模块最容易踩的坑）：DEVICE_INFO 回的是 drv_state /
+ * drv_state_str；KERNEL_STATUS 回的是 state / state_str /（本次重连成功时）
+ * reconnected。conn.cpp 用前者，这里两条 kernel_status 路径必须读后者，
+ * 照抄字段名会拿到空值、状态一直显示未知。
+ *
+ * 下面的记账状态都是本文件私有：跨编译单元无人需要，按拆分契约留 static，
+ * 不进 app_state.h（那是集成才动的文件）。
+ * =========================================================================== */
+
+/* 重连 job 在飞：按钮防重入。g_runner.busy() 挡排队，这个 bool 挡"同一通道
+ * 重复点"——busy 在 job 入队后即真，重连语义上仍属于本次重连，单独记账。 */
+static bool g_drv_reconnecting = false;
+/* 被动状态刷新上次投递时间（秒，ImGui 时钟）。 */
+static double g_drv_status_t = 0.0;
+/* 最近一次重连的上屏结果/原因：成功只存成功标记，失败存完整原因（tooltip 与
+ * 日志也读它；顶栏内联展示才做 UTF-8 截断）。 */
+static std::string g_drv_note_text;
+static bool g_drv_note_ok = false;
+static double g_drv_note_t = 0.0;
+
+/* 状态颜色集中在这一处：指示与上屏都由状态码取色。不许在绘制处写死绿色——
+ * 通道不可用/未知时亮绿，等于界面在说谎。 */
+static ImVec4 drv_state_color(int state) {
+    if (state == ST_DRIVER) return ImVec4(0.35f, 0.85f, 0.4f, 1.0f);
+    if (state == ST_UNAVAILABLE) return ImVec4(0.95f, 0.55f, 0.3f, 1.0f);
+    return ImVec4(0.6f, 0.6f, 0.6f, 1.0f);
+}
+
+/* 按字节预算截断，并回退到完整 UTF-8 字符边界：直接截 60 字节可能把一个
+ * 中文的尾半个字节切下来，贴到界面上就是乱码。 */
+static std::string drv_utf8_truncate(const std::string &s, size_t max_bytes) {
+    if (s.size() <= max_bytes) return s;
+    size_t cut = max_bytes;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    return s.substr(0, cut) + "…";
+}
+
+/* 状态点 tooltip：状态码含义 + 最近一次重连结果。最近一次为空就只写含义。 */
+static void drv_status_tooltip() {
+    std::string tip;
+    if (g_app.driver_state == ST_DRIVER) {
+        tip = "内核驱动通道可用（KO 已挂载并通过自检）";
+    } else if (g_app.driver_state == ST_UNAVAILABLE) {
+        tip = "通道不可用：KO 未加载、驱动节点丢失或自检未过";
+    } else {
+        tip = "状态未知";
+    }
+    if (!g_drv_note_text.empty()) {
+        tip += "\n最近重连: ";
+        tip += g_drv_note_ok ? "成功" : "失败 —— " + g_drv_note_text;
+    }
+    ImGui::SetTooltip("%s", tip.c_str());
+}
+
+struct drv_reconnect_job_t {
+    tool_result_t tr;
+};
+
+static void exec_drv_reconnect(gg::session_t *sess, drv_reconnect_job_t *j) {
+    /* op 只认 "reconnect"：PC 侧 tool_kernel_status 对其它值直接 fail；
+     * agentd 侧按 close → attach → self-test → anon fd 存活检查重建通道。 */
+    j->tr = call_tool(sess, "memko_kernel_status", json_t{{"op", "reconnect"}});
+}
+
+static void apply_drv_reconnect(drv_reconnect_job_t *j) {
+    g_drv_reconnecting = false;
+    if (!j->tr.ok) {
+        /* 失败不改 driver_state：旧状态是我们最后一次如实知道的样子，改成
+         * "不可用"或清空都会让指示变成猜测。原因原样落日志 + 上屏，不许静默。 */
+        g_drv_note_text = j->tr.err;
+        g_drv_note_ok = false;
+        g_drv_note_t = ImGui::GetTime();
+        logf("[驱动] 重连失败: %s", j->tr.err.c_str());
+        return;
+    }
+    /* 读 state / state_str（不是 drv_state / drv_state_str，见文件头注释）。 */
+    g_app.driver_state = j->tr.data.value("state", g_app.driver_state);
+    g_app.status = j->tr.data.value("state_str", g_app.status);
+    g_drv_note_text = "重连成功";
+    g_drv_note_ok = true;
+    g_drv_note_t = ImGui::GetTime();
+    logf("[驱动] 重连成功 state=%d (%s)", g_app.driver_state, g_app.status.c_str());
+    ui_publish("driver_reconnect");
+}
+
+static void post_drv_reconnect() {
+    if (!g_app.sess || g_drv_reconnecting || g_runner.busy()) return;
+    g_drv_reconnecting = true;
+    logf("[驱动] 正在重连通道 …");
+    auto j = std::make_shared<drv_reconnect_job_t>();
+    gg::session_t *sess = g_app.sess.get();
+    const bool queued = g_runner.post(
+        "驱动重连", [sess, j] { exec_drv_reconnect(sess, j.get()); },
+        [j] { apply_drv_reconnect(j.get()); });
+    /* runner 关停后 post 直接拒绝：把防重入标志退回，别永久卡住按钮。 */
+    if (!queued) g_drv_reconnecting = false;
+}
+
+struct drv_status_job_t {
+    tool_result_t tr;
+};
+
+static void exec_drv_status(gg::session_t *sess, drv_status_job_t *j) {
+    /* 不带 op：agentd fast-path 只读当前状态，不触发重建。 */
+    j->tr = call_tool(sess, "memko_kernel_status", json_t::object());
+}
+
+static void apply_drv_status(drv_status_job_t *j) {
+    if (!j->tr.ok) return; /* 轮询失败不刷屏、不改旧状态，下一轮再试。 */
+    const int state = j->tr.data.value("state", g_app.driver_state);
+    const std::string state_str = j->tr.data.value("state_str", g_app.status);
+    /* 变了才更新并写日志：每 3 秒一轮，状态没变也写一行会把有用日志顶掉。 */
+    if (state != g_app.driver_state || state_str != g_app.status) {
+        g_app.driver_state = state;
+        g_app.status = state_str;
+        logf("[驱动] 通道状态变化: state=%d (%s)", state, state_str.c_str());
+    }
+}
+
+/* 每 3 秒一次的被动状态核对：条件与结果集跟随同款——已连接、有会话、worker
+ * 空闲、不在重连中。跳过时不动时间戳，job 一结束下一帧立刻补一轮。 */
+static void drv_maybe_poll_status() {
+    if (!g_app.connected || !g_app.sess || g_runner.busy() || g_drv_reconnecting) return;
+    const double now = ImGui::GetTime();
+    if (now - g_drv_status_t < 3.0) return;
+    g_drv_status_t = now;
+    auto j = std::make_shared<drv_status_job_t>();
+    gg::session_t *sess = g_app.sess.get();
+    g_runner.post(
+        "通道状态", [sess, j] { exec_drv_status(sess, j.get()); },
+        [j] { apply_drv_status(j.get()); });
+}
+
 static void draw_top_bar() {
     ImGui::TextUnformatted("GG-UI");
     ImGui::SameLine();
     ImGui::TextDisabled("|");
     ImGui::SameLine();
     ImGui::BeginDisabled(g_runner.busy());
-    if (ImGui::Button("连接 / 重连")) post_connect();
+    if (ImGui::Button("连接设备")) post_connect();
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (g_runner.busy()) {
@@ -157,7 +300,44 @@ static void draw_top_bar() {
         ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.3f, 1.0f), "%c %s ...", s,
                            g_runner.current_label().c_str());
     } else if (g_app.connected) {
-        ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.4f, 1.0f), "● %s", g_app.status.c_str());
+        const ImVec4 col = drv_state_color(g_app.driver_state);
+        const std::string shown = g_app.status.empty()
+                                      ? (g_app.driver_state == ST_UNAVAILABLE ? "unavailable"
+                                         : g_app.driver_state == ST_DRIVER    ? "driver"
+                                                                              : "未知")
+                                      : g_app.status;
+        ImGui::TextColored(col, "● %s", shown.c_str());
+        if (ImGui::IsItemHovered()) drv_status_tooltip();
+
+        /* 重连驱动只在已连接时出现；紧跟状态文字，放不下就折到下一行。 */
+        same_line_or_wrap(100.0f);
+        {
+            const bool normal = g_app.driver_state == ST_DRIVER;
+            ImGui::BeginDisabled(g_drv_reconnecting || g_runner.busy() || normal);
+            if (ImGui::Button(g_drv_reconnecting ? "重连中…" : "重连驱动")) post_drv_reconnect();
+            ImGui::EndDisabled();
+            if (normal && ImGui::IsItemHovered()) ImGui::SetTooltip("通道正常，无需重连");
+        }
+        if (g_app.driver_state == ST_UNAVAILABLE) {
+            same_line_or_wrap(220.0f);
+            ImGui::TextDisabled("通道不可用，点「重连驱动」");
+        }
+
+        /* 重连结果上屏：成功亮 5 秒绿，失败亮 12 秒红；长原因内联截断，
+         * 完整原因留在状态点 tooltip 与日志里。 */
+        if (!g_drv_note_text.empty()) {
+            const double age = ImGui::GetTime() - g_drv_note_t;
+            const double ttl = g_drv_note_ok ? 5.0 : 12.0;
+            if (age < ttl) {
+                same_line_or_wrap(280.0f);
+                if (g_drv_note_ok) {
+                    ImGui::TextColored(ImVec4(0.35f, 0.85f, 0.4f, 1.0f), "重连成功");
+                } else {
+                    ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.35f, 1.0f), "重连失败: %s",
+                                       drv_utf8_truncate(g_drv_note_text, 60).c_str());
+                }
+            }
+        }
     } else {
         ImGui::TextColored(ImVec4(0.9f, 0.4f, 0.35f, 1.0f), "● 未连接");
     }
@@ -772,4 +952,5 @@ void draw_ui() {
     track_maybe_auto_refresh();
     view_maybe_auto_refresh();
     results_maybe_auto_refresh();
+    drv_maybe_poll_status();
 }

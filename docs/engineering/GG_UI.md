@@ -39,7 +39,7 @@ scripts\build_ui.bat
 ## 3. 界面
 
 ```
-┌ 顶栏: GG-UI | 连接/重连 | ● 驱动状态 | 目标: 进程名(pid) | AI 联动 开 | 模块 指针 刷新 ┐
+┌ 顶栏: GG-UI | 连接设备 | ● 驱动状态 [重连驱动] | 目标: 进程名(pid) | AI 联动 开 | 模块 指针 刷新 ┐
 ├──────────────┬──────────────────────────────────────────────────────┤
 │ 进程列表      │ 值 [100] 类型[dword] 区域[all] [精确搜索][区间搜索]    │
 │ (可过滤)      │ [模糊首次扫描] 然后: [变][不变][增][减] [撤销][清空]   │
@@ -148,6 +148,9 @@ UI 用 `anchor − 模块列表里的模块基址` 重算，拿不到基址的�
    单地址读写/冻结/undo/翻页仍同步（wire 往返 ms 级）。
    **不变式：worker 绝不碰 `g_app` / 日志 / `ui_publish`**，输入在 post 时快照进 job。
    并发语义钉在 `tests/unit/test_async_runner.cpp`。
+6. **状态颜色由 `driver_state` 决定，不许写死绿色**：圆点走统一取色函数，不可用是
+   橙红、未知是灰，只有 `ST_DRIVER` 才是绿。在绘制处各自硬编码绿色，会让通道已经
+   掉线的指示看起来还正常。
 
 ## 9. 已知限制
 
@@ -214,3 +217,62 @@ build\pc\memko-ui.exe --pid 2419 --pointer-path 0x7e475b7a40 --path-depth 1 --pa
 第一条做"连接 → attach → 加一条 → 打印 `[row] ...`"；第二条做"回溯到模块 → 打印
 `[chain] module+off expr=...` → 把第 N 条入簿"，参数 `--path-depth / --path-lookback /
 --path-module / --path-type`。两条都不建窗口、不写 `context.json`；退出码 0 = 成功。
+
+## 11. 驱动通道状态与一键重连
+
+顶栏的状态圆点如实反映内核驱动通道（KO）的当前状态，不靠会话连接状态推断。判据是
+`g_app.driver_state`（整数，取值见 `shared/wire_protocol.h` 的 `gg_engine_state_t`），
+颜色集中由同一个取色函数决定，绘制处不许各自写死绿色。
+
+### 三态与界面表现
+
+| `driver_state` | 颜色 | 文案 | 同行表现 |
+|---|---|---|---|
+| `ST_DRIVER`（通道可用） | 绿 | `● <status>` | 「重连驱动」按钮灰掉，tooltip：通道正常，无需重连 |
+| `ST_UNAVAILABLE`（通道不可用） | 橙红 | `● unavailable`（沿用 `status` 文本） | 补一句「通道不可用，点『重连驱动』」，按钮可点 |
+| 其它（含 -1，状态未知） | 灰 | `● <status>`；`status` 为空显示 `● 未知` | 按钮可点 |
+
+未连接时保持红色 `● 未连接`。圆点 hover 出 tooltip：状态码含义 + 最近一次重连的结果
+或失败原因；没有过重连就只写含义。
+
+### 异常时用户看到什么、点「重连驱动」会发生什么
+
+通道不可用不一定是 KO 掉了，也可能是驱动节点丢失或自检未过。界面不猜原因，把 agentd
+回的 `last_error` 原样落到日志和 tooltip。
+
+点「重连驱动」走 `memko_kernel_status`，参数 `op="reconnect"`。agentd 端按
+`close → attach → self-test → anon fd 存活检查` 重建整条通道：
+
+- 成功：把响应里的 `state` / `state_str` 刷新回界面状态；日志记
+  `驱动重连成功 state=... (...)`；顶栏短暂显示绿色「重连成功」；并
+  `ui_publish("driver_reconnect")`。
+- 失败：不改 `driver_state`（旧状态仍是最后一次如实知道的样子）；日志记完整原因；
+  顶栏显示红色「重连失败: <原因>」约 12 秒。原因较长时内联按 UTF-8 字符边界截断到
+  约 60 字节加省略号，完整原因在 tooltip 与日志里。失败不许静默。
+
+重连是异步 job：`run` 在 worker 线程只发工具调用、写 job 自己的结构；`apply` 回到 UI
+线程才改 `g_app` / 日志 / 发布事件。进行中按钮文案变「重连中…」并禁用，文件级防重入
+标记与 `g_runner.busy()` 双保险。
+
+### 被动刷新与自愈边界
+
+已连接、有会话、worker 空闲且不在重连中时，界面每 3 秒投一次不带 `op` 的
+`memko_kernel_status`（agentd fast-path 只读状态）；`apply` 里只有 `state` /
+`state_str` 与当前值不同才更新并写一行日志，避免每轮刷屏。
+
+**界面不做自愈**：通道掉线后的自动重试由 agentd 的 `driver_retry_loop` 在锁内按退避
+完成；界面只如实反映状态，不主动重建通道。顶栏「连接设备」是 PC 会话级重连（重建
+`session_t` + 拉 device_info），和这里的「重连驱动」（驱动通道热重建）不是一回事，
+文案刻意分开。
+
+### 字段名不对称（别照抄 conn.cpp）
+
+两条命令的响应字段名不一样：
+
+| 命令 | 整数状态 | 状态文本 | 附加 |
+|---|---|---|---|
+| `memko_device_info`（DEVICE_INFO） | `drv_state` | `drv_state_str` | — |
+| `memko_kernel_status`（KERNEL_STATUS） | `state` | `state_str` | 本次重连成功带 `reconnected: true`；`error` 可为空 |
+
+`conn.cpp` 填初始状态用的是前者；本模块两条 kernel_status 路径必须读后者。照抄
+`drv_state` / `drv_state_str` 会拿到空值，状态一直显示未知。
