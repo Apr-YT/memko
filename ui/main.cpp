@@ -1551,8 +1551,7 @@ static void track_refresh_slice(size_t n) {
     const size_t total = g_app.tracks.size();
     if (total == 0) return;
     const size_t cnt = n < total ? n : total;
-    for (size_t k = 0; k < cnt; k++)
-        track_read_one(static_cast<int>((g_track_cursor + k) % total));
+    for (size_t k = 0; k < cnt; k++) track_read_one(static_cast<int>((g_track_cursor + k) % total));
     g_track_cursor = (g_track_cursor + cnt) % total;
 }
 
