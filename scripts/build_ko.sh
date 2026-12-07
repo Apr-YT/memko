@@ -320,21 +320,6 @@ layout_probe() {
   echo "  OK: 16 项布局与设备真值一致"
 }
 
-gen_hwbp_makefile() {
-  local dir="$1"
-  # -Wno-error 来自 ko/ 快照（anti_ptrace_detection.h 的未用 static 函数会被
-  # 内核 -Werror 判死）；-Wno-missing-prototypes/-Wno-unused-function 来自旧
-  # build_hwbp_ko.sh。两者取并集，模块名 brk-driver。
-  cat > "$dir/Makefile" <<'MK'
-obj-m += brk-driver.o
-brk-driver-y := brk_driver.o
-ccflags-y += -Wno-error
-ccflags-y += -Wno-missing-prototypes -Wno-unused-function
-ccflags-y += -g0
-ccflags-y += -ffile-prefix-map=$(src)=/build
-MK
-}
-
 build_one() {
   local key="$1"
   local name target dir out work

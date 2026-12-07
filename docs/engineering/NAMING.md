@@ -44,8 +44,9 @@
 `brk-driver` ↔ `hwBreakpointProcModule/brk_driver`）。顺带一个好处：护栏不再去比上游那 142 个
 示例文件，覆盖范围从 182 个降到 40 个，正是参与构建的那份源码。
 
-`build_ko.sh` 只改了 `mksrc`（快照 Makefile 的路径）；`dir)` 仍指 `build/rwProcMem33/`
-——那儿是上游克隆的落地处，重排快照不动它。
+`build_ko.sh` 最初只改了 `mksrc`（快照 Makefile 的路径），`dir)` 仍指 `build/rwProcMem33/`
+——那儿是上游克隆的落地处。2026-12-07 起工作副本不再使用，`dir)` 一并切到
+`ko/rw-driver` / `ko/brk-driver`，构建落在 `build/ko_work/`（见 `AGENTS.md` 约定）。
 
 ### A2. 上游项目名占着目录名（已改）
 
