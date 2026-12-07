@@ -690,6 +690,56 @@ static void hide_process(int argc, char **argv) {
     for (int i = 0; environ && environ[i]; i++) memset(environ[i], 0, strlen(environ[i]));
 }
 
+/* ---------------- 驱动通道自愈重连（后台常驻线程） ----------------
+ *
+ * 冷启动时 KO 节点可能晚于本进程出现：首轮 rwproc_attach / self-test 置
+ * ST_UNAVAILABLE 后，旧实现每条命令继续失败，只能 stop/start 才恢复。本线程
+ * 常驻轮询，ST_UNAVAILABLE 时走与手工 KERNEL_STATUS op=reconnect 同一条
+ * driver_reconnect() 路径（close → attach → self-test → anon fd 存活检查）。
+ *
+ * 退避：通道健康 5s 一轮；连续失败 2s → 4s → 8s → 16s → 30s 封顶，重连成功
+ * 复位 5s。state 的读取/判定与 driver_reconnect 调用都在同一把 g_eng.mtx 内，
+ * 不引入无锁读竞争。线程 detach，随进程生命周期存在，永不退出。 */
+#define GG_RETRY_HEALTHY_SEC 5
+#define GG_RETRY_BACKOFF_MAX_SEC 30
+
+/* fails = 连续失败次数（0 = 健康）。序列 2,4,8,16,30，之后一直顶在 30。 */
+static int retry_backoff_sec(int fails) {
+    static const int seq[] = {2, 4, 8, 16, GG_RETRY_BACKOFF_MAX_SEC};
+    if (fails <= 0) return GG_RETRY_HEALTHY_SEC;
+    int idx = fails - 1;
+    if (idx >= (int)(sizeof(seq) / sizeof(seq[0]))) idx = (int)(sizeof(seq) / sizeof(seq[0])) - 1;
+    return seq[idx];
+}
+
+static void sleep_secs(long secs) {
+    /* 按 1s 分片睡：被 EINTR 打断只少睡一片，剩余片继续，不退避整轮。 */
+    while (secs-- > 0) usleep(1000000);
+}
+
+static void *driver_retry_loop(void *arg) {
+    (void)arg;
+    int fails = 0;
+    for (;;) {
+        int rc;
+        pthread_mutex_lock(&g_eng.mtx);
+        if (g_eng.drv.state == ST_UNAVAILABLE) {
+            rc = driver_reconnect(&g_eng.drv);
+        } else {
+            rc = 0; /* 通道健康：本轮不动作 */
+        }
+        pthread_mutex_unlock(&g_eng.mtx);
+
+        if (rc == 0) {
+            fails = 0;
+        } else {
+            fails++;
+        }
+        sleep_secs(retry_backoff_sec(fails));
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv) {
     /* 一切落盘路径都基于运行期部署根目录（/proc/self/exe 的目录），
        必须在解析参数和打开任何文件之前完成。 */
@@ -845,6 +895,19 @@ int main(int argc, char **argv) {
             driver_state_str(g_eng.drv.state));
     if (st < 0) {
         log_msg("WARNING: rwproc channel unavailable; attach/search will fail");
+    }
+
+    /* 后台自愈重连：节点晚于本进程出现时自动重试，不依赖外部 stop/start。
+     * 创建失败只记日志，不挡主流程（通道仍按现状在每条命令上报错）。 */
+    pthread_t retry_th;
+    /* pthread_create 直接返回错误码、不置 errno；必须拿返回值给 strerror，
+     * 读 errno 会打到陈旧值。 */
+    int prc = pthread_create(&retry_th, NULL, driver_retry_loop, NULL);
+    if (prc != 0) {
+        log_msg("WARNING: driver retry thread not started (%s)", strerror(prc));
+    } else {
+        pthread_detach(retry_th);
+        log_msg("driver retry thread started");
     }
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
