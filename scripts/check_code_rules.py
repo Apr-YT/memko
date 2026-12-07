@@ -26,15 +26,16 @@
   check_code_rules.py                    按基线检查，有新增则失败
   check_code_rules.py --list             只打印全部违规，不判基线
   check_code_rules.py --update-baseline  重写基线（存量整改后手动跑）
-  check_code_rules.py --no-format        跳过 clang-format 检查
+  check_code_rules.py --no-format        跳过 clang-format 检查（唯一显式口子，默认关）
 
-退出码: 0=通过, 1=有新增违规, 2=环境/参数错误
+退出码: 0=通过, 1=有新增违规, 2=环境/参数错误（含 clang-format 不可用）
 """
 
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -471,19 +472,45 @@ def iter_class_members(text, body_start, body_end):
 # ── 格式检查（交给 clang-format）────────────────────────────────────────────
 
 
+class FormatToolMissingError(RuntimeError):
+    """clang-format 不在 PATH，也不在 NDK 候选目录：格式检查无法执行。"""
+
+
+# clang-format 查找顺序：先 PATH（shutil.which）；未命中再回退本机 NDK r30
+# 工具链 bin（与 scripts/build_ndk.bat 的 NDK 根 / llvm 工具链路径一致）。
+# 候选目录只做回退探测，不构成静默跳过：两边都找不到按环境错误 FAIL（退出码 2）。
+NDK_LLVM_BIN_CANDIDATES = (r"D:\Kiln\android-ndk-r30\toolchains\llvm\prebuilt\windows-x86_64\bin",)
+
+
+def _find_clang_format():
+    """返回 clang-format 可执行路径；PATH 与 NDK 候选目录都找不到时抛异常。"""
+    exe = shutil.which("clang-format")
+    if exe:
+        return exe
+    for cand_dir in NDK_LLVM_BIN_CANDIDATES:
+        cand = os.path.join(cand_dir, "clang-format.exe")
+        if os.path.isfile(cand):
+            return cand
+    raise FormatToolMissingError()
+
+
 def rule_format(files):
-    """调用 clang-format --dry-run 判定格式。工具缺失时返回 None，由调用方标未检查。"""
+    """调用 clang-format --dry-run 判定格式。工具不可用抛 FormatToolMissingError。"""
+    exe = _find_clang_format()
     try:
-        subprocess.run(["clang-format", "--version"], capture_output=True, check=True)
+        subprocess.run([exe, "--version"], capture_output=True, check=True)
     except (OSError, subprocess.CalledProcessError):
-        return None
+        raise FormatToolMissingError() from None
     bad = []
     for path, _ in files:
-        r = subprocess.run(
-            ["clang-format", "--style=file", "--dry-run", "--Werror", path],
-            capture_output=True,
-            text=True,
-        )
+        try:
+            r = subprocess.run(
+                [exe, "--style=file", "--dry-run", "--Werror", path],
+                capture_output=True,
+                text=True,
+            )
+        except OSError:
+            raise FormatToolMissingError() from None
         if r.returncode != 0:
             bad.append(rel(path))
     return bad
@@ -512,7 +539,7 @@ PER_FILE_RULES = (
 
 
 def collect(check_format):
-    """跑全部规则，返回 {规则名: [(文件, 行, 说明)]}。"""
+    """跑全部规则，返回 (results, format_tool_missing)。"""
     files = source_files()
     results = {name: [] for name, _ in PER_FILE_RULES}
     results["malloc_new_mix"] = []
@@ -530,17 +557,19 @@ def collect(check_format):
     for item in rule_errno_unique(files):
         results["errno_unique"].append(item)
 
+    format_tool_missing = False
     if check_format:
-        bad = rule_format(files)
-        if bad is None:
-            results["format_state"] = "unavailable"
+        try:
+            bad = rule_format(files)
+        except FormatToolMissingError:
+            format_tool_missing = True
         else:
             results["format_state"] = "checked"
             results["format"] = [(f, 0, "格式不符合 .clang-format") for f in bad]
     else:
         results["format_state"] = "skipped"
 
-    return results
+    return results, format_tool_missing
 
 
 def print_results(results):
@@ -553,10 +582,7 @@ def print_results(results):
             print("  %s:%d  %s" % (f, line, msg))
         total += len(items)
     state = results.get("format_state", "skipped")
-    if state == "unavailable":
-        print("=== format ===")
-        print("  [NOT CHECKED] 未找到 clang-format，格式未经检查")
-    elif state == "skipped":
+    if state == "skipped":
         print("=== format ===")
         print("  [SKIPPED] --no-format，格式未检查")
     print()
@@ -668,7 +694,7 @@ def main(argv):
     ap.add_argument("--no-format", action="store_true", help="跳过格式检查")
     args = ap.parse_args(argv[1:])
 
-    results = collect(check_format=not args.no_format)
+    results, format_tool_missing = collect(check_format=not args.no_format)
 
     if args.update_baseline:
         save_baseline(results)
@@ -688,11 +714,19 @@ def main(argv):
         if new:
             grew.append((name, known, items, new))
 
+    if format_tool_missing:
+        msg = (
+            "[code-rules] FAIL: 未找到 clang-format（不在 PATH），格式检查未执行；"
+            "显式跳过请加 --no-format"
+        )
+        print(msg)
+        return 2
+
     if not grew:
         total = sum(len(v) for k, v in results.items() if k not in META_KEYS)
         print("[code-rules] OK：%d 处存量违规，无新增" % total)
-        if results.get("format_state") != "checked":
-            print("[code-rules] 注意：格式未检查（%s）" % results.get("format_state"))
+        if results.get("format_state") == "skipped":
+            print("  [SKIPPED] --no-format，格式未检查")
         return 0
 
     print("[code-rules] 新增违规：")
