@@ -432,8 +432,22 @@ dispatch 也没有 state 门禁。所以"state=UNAVAILABLE 导致 unhide 下发�
 
 - 段化后单次短拷的未交付范围从"当前 1 页"扩到"本次 flush 段尾若干页"；返回值仍按枚举
   长度上报，与 HEAD 同口径（既有缺陷类，本轮未改）。
-- 匿名 THP 与 devmap PMD leaf 都标 `pte == NULL`，类型标志不区分二者；大页/普通页混合
-  区间未在靶内复现（THP 专项靶子整段 32 个 2 MB 大页）。
+- **大页类型未区分（THP / devmap）——当前配置走不到，不等于已建防线**：匿名 THP 与
+  devmap PMD leaf 都标 `pte == NULL`，类型标志不区分二者；大页/普通页混合区间未在
+  靶内复现（THP 专项靶子整段 32 个 2 MB 大页）。设备 config 实证
+  `# CONFIG_ZONE_DEVICE is not set`、`# CONFIG_DEV_DAX is not set`，pgmap /
+  device-dax / GPU 直连这套设备内存子系统未编进内核，devmap PMD leaf 在这台机器上
+  **不可能被实例化**，这条路当前走不到。措辞要留住：不能写成"守卫识别并拒绝了设备
+  帧"——`pfn_to_online_page()` 里的设备识别分支在 `CONFIG_ZONE_DEVICE=n` 下被
+  config 短路，当前并没有一道我们自己的判据在挡。将来若真机内核打开 `ZONE_DEVICE`：
+  内核侧对已注册设备帧仍有两道闸返回 NULL（`memory_hotplug.c`
+  `pfn_to_online_page()` 的 section 在线闸 `online_section()` 与 `get_dev_pagemap()`
+  pgmap 慢路径）；**我们自己的代码侧目前没有防线**，需要时应在 `phy_mem.h` 的
+  `pmd_leaf` 分支显式区分 `pmd_devmap()`，把这类叶标记为不可并入段，不能只靠内核
+  簿记兜底。
+- **THP ↔ 普通页标志翻转断段（效率损失，非正确性问题）**：`thp` 标志取自
+  `pte == NULL`，类型翻转处先 flush 旧段再起新段；代价只是多一次段关闭 + 一次
+  `copy_to_user` 调用，不重读源页、不丢数据，不产生静默读错。
 - legacy（`#else` 慢路径）构建开关恒开，本轮未单独交叉编译验证。
 
 历史回顾：2026-12-06 首次尝试的 A 版负收益与回退过程见 §3.2；当时"跨页拷回用户一遇
