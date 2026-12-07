@@ -378,6 +378,14 @@ echo === tool refs: schema authority vs every quoted name in the repo ===
 "%PYEXE%" "%ROOT%\tests\unit\check_tool_refs.py" "%ROOT%"
 if errorlevel 1 ( echo [FAIL] tool name reference drift - see tests\unit\check_tool_refs.py & exit /b 1 )
 
+rem UI export contract guard: the 67 cross-TU exports fixed in
+rem tests/tools/ui_split/expected_exported.json must each have a header prototype
+rem and a non-static definition under ui/. A renamed/lost function or an accidental
+rem extra non-static free function fails here. Pure source check, no baseline build.
+echo === ui exports: expected prototypes vs non-static definitions ===
+"%PYEXE%" "%ROOT%\tests\unit\check_ui_exports.py" "%ROOT%"
+if errorlevel 1 ( echo [FAIL] ui export contract drift - see docs\engineering\UI_SPLIT_SPEC.md & exit /b 1 )
+
 goto :gg_guardrails_done
 
 :gg_skip_guardrails
@@ -412,9 +420,9 @@ if errorlevel 1 (
   echo [FAIL] ruff not installed: interpreter %PYEXE% has no ruff module; Python format/lint not checked. Install: python -m pip install ruff==0.9.9
   exit /b 1
 )
-"%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
+"%PYEXE%" -m ruff format --check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench" "%ROOT%\tests\tools\ui_split"
 if errorlevel 1 ( echo [FAIL] python format: run ruff format & exit /b 1 )
-"%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench"
+"%PYEXE%" -m ruff check "%ROOT%\scripts" "%ROOT%\tests\unit" "%ROOT%\tests\bench" "%ROOT%\tests\tools\ui_split"
 if errorlevel 1 ( echo [FAIL] python lint: see output above & exit /b 1 )
 
 rem Python guard 2: what ruff cannot see -- main()/sys.exit contract, swallowed

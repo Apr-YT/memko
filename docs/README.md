@@ -22,6 +22,7 @@
 | 不走 MCP，直接从设备扒内存 | [DEVICE_PROBE.md](engineering/DEVICE_PROBE.md) |
 | 触摸注入为什么现在调不通 | [TOUCH.md](engineering/TOUCH.md) |
 | PC 界面怎么用、怎么改 | [GG_UI.md](engineering/GG_UI.md) |
+| 界面拆分后函数/导出符号有没有搬丢 | [UI_SPLIT_SPEC.md](engineering/UI_SPLIT_SPEC.md) |
 | 指针链怎么搜、有什么限制 | [POINTER_PATH.md](engineering/POINTER_PATH.md) |
 | UE4 对象/坐标怎么定位 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) + [reference/UE4_ESP_TECH.md](reference/UE4_ESP_TECH.md) |
 | 某个名字为什么这么叫、要不要改 | [NAMING.md](engineering/NAMING.md) |
@@ -50,6 +51,7 @@
 | [BACKLOG.md](engineering/BACKLOG.md) | 未闭环待办 + 明确不做 + 性能基线。已完成的历史在 `archive/`。 |
 | [TOUCH.md](engineering/TOUCH.md) | 内核虚拟触摸设计稿（驱动侧未实现）：三条路径分工、实现规格、内核硬约束、伪装措施。 |
 | [GG_UI.md](engineering/GG_UI.md) | PC 界面：异步队列、分页、批量写入、与 AI 联动的两条文件通道。 |
+| [UI_SPLIT_SPEC.md](engineering/UI_SPLIT_SPEC.md) | `ui/` 分文件拆分的验收契约：11 个编译单元、67 个跨 TU 导出函数，函数体/符号/告警三条判据与复核命令。 |
 | [POINTER_PATH.md](engineering/POINTER_PATH.md) | `memko_pointer_path` 的编址约定、回溯算法、锚点选择、已知限制。 |
 | [UE4_REFLECTION.md](engineering/UE4_REFLECTION.md) | UE4 反射定位方法：签名→命中→反汇编→全局地址。 |
 | [DEVICE_PROBE.md](engineering/DEVICE_PROBE.md) | 绕过 MCP，直接用探针从设备读数据。 |
