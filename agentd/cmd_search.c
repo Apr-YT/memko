@@ -507,11 +507,42 @@ void h_results_refresh(int fd, uint32_t seq, cJSON *p) {
     cJSON_Delete(r);
 }
 
+/* VT → 协议词表里的类型名（与 server/session.cpp 的字符串映射同一套词）。
+ * 为什么要让客户端拿到类型：GET_RESULTS 的 value 一律是**原始位模式**的 u64 十进制，
+ * 浮点类型在客户端只能靠这个类型名反解；否则 float 1.0 会显示成 1065353216，
+ * 看起来像"搜出来的值不对"。类型由结果集自身（exact_vt/fuzzy_vt）决定，
+ * 所以只能从设备端问，客户端不该拿自己的搜索类型去猜。 */
+static const char *vt_proto_name(int vt) {
+    switch (vt) {
+    case VT_BYTE:
+        return "byte";
+    case VT_WORD:
+        return "word";
+    case VT_DWORD:
+        return "dword";
+    case VT_QWORD:
+        return "qword";
+    case VT_FLOAT:
+        return "float";
+    case VT_DOUBLE:
+        return "double";
+    default:
+        return "unknown";
+    }
+}
+
 void h_result_count(int fd, uint32_t seq, cJSON *p) {
     cJSON *r = cJSON_CreateObject();
     cJSON_AddNumberToObject(r, "count", (double)g_eng.results->count);
     cJSON_AddNumberToObject(r, "cap", (double)g_eng.results->cap);
     cJSON_AddBoolToObject(r, "fuzzy_active", g_eng.results->fuzzy_active ? 1 : 0);
+    /* 结果集类型：模糊态还没物化时 exact_vt 为 0，落 fuzzy_vt 上；两者都没有就
+     * 不给 type 字段（客户端按"原始位模式"显示，而不是瞎猜 dword）。 */
+    {
+        int rvt = g_eng.results->exact_vt > 0 ? g_eng.results->exact_vt : g_eng.results->fuzzy_vt;
+        if (rvt >= VT_BYTE && rvt <= VT_DOUBLE)
+            cJSON_AddStringToObject(r, "type", vt_proto_name(rvt));
+    }
     if (g_eng.results->fuzzy_active) {
         cJSON_AddNumberToObject(r, "fuzzy_candidates", (double)results_fuzzy_count(g_eng.results));
     }

@@ -125,8 +125,11 @@ struct proc_entry_t {
 struct hit_row_t {
     uint64_t addr = 0;
     std::string addr_hex; // 设备端本来就回字符串，刷新时存下来，别每帧再 snprintf
-    std::string value;
+    std::string value;    // 原始位模式的十进制串（agentd 的原样输出，比"变了没"就用它）
     std::string value_hex;
+    /* 按结果集类型解释后的显示值：float/double 才有别于 value（1.0 而不是 1065353216）。
+     * 在 refresh_results 里预算一次，绘制时直接贴，不在每帧做位重解释。 */
+    std::string disp;
     /* 值变化（CE 的 "changed" 标记）：刷新时与上一次同地址的值比较得出，
      * 保留 3 秒高亮；prev_value 存旧值只是为了 tooltip 能说"上次是 xxx"。 */
     std::string prev_value;
@@ -179,6 +182,10 @@ struct app_t {
     std::vector<hit_row_t> hits;
     int64_t hit_total = 0;
     int hit_sel = -1;
+    /* 结果集类型（agentd result_count 回传，-1 = 未知）。为什么不用搜索框里的
+     * type_idx：结果集可能是别的客户端（AI / 另一个界面）搜的，类型未必一致，
+     * 按错的宽度解释只会显示垃圾数。 */
+    int results_type = -1;
     /* 键盘/右键改了选中行之后，下一帧要把这行滚进可视区 —— 只发一次，
      * 否则用户手动滚走会被每帧拽回来。 */
     bool scroll_to_sel = false;
@@ -315,6 +322,32 @@ static tool_result_t call_tool(gg::session_t *sess, const char *name, const json
 
 static const char *TYPE_NAMES[] = {"byte", "word", "dword", "qword", "float", "double", "bytes"};
 static const char *REGION_NAMES[] = {"all", "anonymous", "writable"};
+
+/* 原始位模式 → 可读值。GET_RESULTS 的 value 是 u64 十进制的**原始位**（agentd 一律
+ * %llu 输出），float 1.0 到了这里就是 1065353216 —— 必须按结果集类型重解释，
+ * 否则界面上看到的"值"根本不是内存里那个浮点数。整型原样返回。 */
+static std::string format_bits(const std::string &raw, int type_idx) {
+    if ((type_idx != 4 && type_idx != 5) || raw.empty()) return raw;
+    const uint64_t bits = strtoull(raw.c_str(), nullptr, 10);
+    char buf[48];
+    if (type_idx == 4) {
+        const uint32_t b32 = static_cast<uint32_t>(bits);
+        float f;
+        memcpy(&f, &b32, sizeof(f));
+        snprintf(buf, sizeof(buf), "%.7g", static_cast<double>(f));
+    } else {
+        double d;
+        memcpy(&d, &bits, sizeof(d));
+        snprintf(buf, sizeof(buf), "%.10g", d);
+    }
+    return std::string(buf);
+}
+
+static int type_idx_from_name(const std::string &s) {
+    for (int i = 0; i < 6; i++)
+        if (s == TYPE_NAMES[i]) return i;
+    return -1;
+}
 /* 单页硬顶：与设备端一致（agentd/cmd_search.c: `if (limit > 10000) limit = 10000`）。
  * 曾经 UI 提供 20000 档，多出的部分被设备静默截断，而翻页仍按 page_limit 步进 ——
  * 3 万条结果时第 10001~20000 条永远翻不到（"第 X - Y" 行号也跟着错）。
@@ -500,7 +533,14 @@ static void post_attach(int pid) {
 static void refresh_results(int limit, bool quiet = false) {
     if (!g_app.sess) return;
     tool_result_t c = call_tool(g_app.sess.get(), "memko_result_count", json_t::object());
-    if (c.ok) g_app.hit_total = c.data.value("count", static_cast<int64_t>(0));
+    if (c.ok) {
+        g_app.hit_total = c.data.value("count", static_cast<int64_t>(0));
+        /* 类型每次都重读：外部客户端换了结果集，这里能立刻跟上；
+         * 没给 type（模糊态未物化 / 旧版 agentd）就置 -1，按原始位显示。 */
+        g_app.results_type = -1;
+        if (c.data.contains("type") && c.data["type"].is_string())
+            g_app.results_type = type_idx_from_name(c.data["type"].get<std::string>());
+    }
 
     // 结果数可能变小（refine / undo / 换搜索），offset 要夹回合法范围；
     // 否则会拉到空页，看起来像"结果没了"。
@@ -539,9 +579,10 @@ static void refresh_results(int limit, bool quiet = false) {
             h.addr = strtoull(h.addr_hex.c_str(), nullptr, 0);
             h.value = it.value("value", std::string());
             h.value_hex = it.value("value_hex", std::string());
+            h.disp = format_bits(h.value, g_app.results_type);
             auto pv = prev_val.find(h.addr);
             if (pv != prev_val.end() && !pv->second.empty() && pv->second != h.value) {
-                h.prev_value = pv->second;
+                h.prev_value = format_bits(pv->second, g_app.results_type);
                 h.changed = true;
                 /* 只有界面帧里才有 ImGui 上下文（首帧之前的 init 调用没有），
                  * 拿不到时间就从 0 起算 —— 高亮会显示到第一次刷新，不会崩。 */
@@ -2639,7 +2680,17 @@ static void draw_results() {
                               ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable |
                               ImGuiTableFlags_NoHostExtendX)) {
         ImGui::TableSetupColumn("地址", ImGuiTableColumnFlags_WidthFixed, 170);
-        ImGui::TableSetupColumn("值（十进制）", ImGuiTableColumnFlags_WidthFixed, 140);
+        /* 列头带上类型：值列现在是按结果集类型解释过的，类型不同显示规则不同
+         * （float 是 1.0，整型是 1065353216 的位），不标出来会让人以为数错了。
+         * 用 static 缓冲：TableSetupColumn 保存的是指针，栈上的串活不过这一帧之后的引用。 */
+        {
+            static char val_hdr[48];
+            if (g_app.results_type >= 0)
+                snprintf(val_hdr, sizeof(val_hdr), "值（%s）", TYPE_NAMES[g_app.results_type]);
+            else
+                snprintf(val_hdr, sizeof(val_hdr), "值（原始位）");
+            ImGui::TableSetupColumn(val_hdr, ImGuiTableColumnFlags_WidthFixed, 140);
+        }
         ImGui::TableSetupColumn("hex", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
@@ -2685,13 +2736,14 @@ static void draw_results() {
                 }
                 ImGui::TableSetColumnIndex(1);
                 /* 值变化高亮（CE 的 changed）：刷新时比对得出，亮 3 秒后回落。
-                 * 颜色而不是加符号，是为了不改变列宽 —— 值列是定宽的 140。 */
+                 * 颜色而不是加符号，是为了不改变列宽 —— 值列是定宽的 140。
+                 * 贴的是 disp（按结果集类型解释过的），不是原始位串。 */
                 const bool hot =
                     h.changed && (h.changed_t <= 0.0 || ImGui::GetTime() - h.changed_t < 3.0);
                 if (hot)
-                    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "%s", h.value.c_str());
+                    ImGui::TextColored(ImVec4(0.95f, 0.78f, 0.32f, 1.0f), "%s", h.disp.c_str());
                 else
-                    ImGui::TextUnformatted(h.value.c_str());
+                    ImGui::TextUnformatted(h.disp.c_str());
                 if (h.changed && ImGui::IsItemHovered())
                     ImGui::SetTooltip("上次 = %s（本行值在上次刷新时变过）", h.prev_value.c_str());
                 ImGui::TableSetColumnIndex(2);
@@ -2712,12 +2764,17 @@ static void draw_results() {
                     if (ImGui::MenuItem("解冻")) do_unfreeze(h.addr);
                     ImGui::Separator();
                     if (ImGui::MenuItem("加入地址簿")) {
-                        track_add(h.addr, "", g_app.type_idx,
-                                  h.value.empty() ? nullptr : h.value.c_str());
+                        /* 类型以结果集为准（results_type），不是搜索框里的选择：
+                         * 结果集可能是别的客户端搜的，带着错类型进簿子，之后冻结/写入
+                         * 都会按错宽度写。 */
+                        const int ty =
+                            (g_app.results_type >= 0) ? g_app.results_type : g_app.type_idx;
+                        track_add(h.addr, "", ty, h.disp.empty() ? nullptr : h.disp.c_str());
                         g_app.show_track = true;
                     }
                     if (ImGui::MenuItem("复制地址")) copy_text(h.addr_hex);
-                    if (ImGui::MenuItem("复制值")) copy_text(h.value);
+                    if (ImGui::MenuItem("复制值")) copy_text(h.disp);
+                    if (ImGui::MenuItem("复制 hex")) copy_text(h.value_hex);
                     ImGui::Separator();
                     if (ImGui::MenuItem("关闭")) ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
@@ -2765,7 +2822,8 @@ static void draw_single_actions() {
     ImGui::BeginDisabled(!has_sel);
     if (ImGui::Button("★ 加入地址簿")) {
         const hit_row_t &h = g_app.hits[g_app.hit_sel];
-        track_add(h.addr, "", g_app.type_idx, h.value.empty() ? nullptr : h.value.c_str());
+        const int ty = (g_app.results_type >= 0) ? g_app.results_type : g_app.type_idx;
+        track_add(h.addr, "", ty, h.disp.empty() ? nullptr : h.disp.c_str());
         g_app.show_track = true;
     }
     if (ImGui::IsItemHovered())

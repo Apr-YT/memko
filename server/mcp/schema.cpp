@@ -220,7 +220,10 @@ static const std::vector<tool_def_t> &build() {
         tool("memko_result_count",
              "当前搜索结果数量（含模糊候选数）。summary=true 时附值分布 top-8："
              "候选上万条时先看这个 —— 如果绝大多数条目的值相同，说明搜索条件太宽，"
-             "真正的目标在剩下那几百条里，接着用 memko_filter_results 收窄",
+             "真正的目标在剩下那几百条里，接着用 memko_filter_results 收窄。"
+             "返回的 type 是**结果集自身的值类型**（模糊态未物化时可能缺失）："
+             "get_results 的 value 是原始位模式的十进制串，float/double 要按这个类型"
+             "回读真值，否则看到的是位模式整数",
              json_t{
                  {"summary",
                   prop("boolean", "附带值分布 top-8（要读一遍全量候选，约 20ms/3 万条）")},

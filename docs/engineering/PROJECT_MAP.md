@@ -10,13 +10,13 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（30,364 行，不含测试与第三方）
+## 2. 进程边界与代码量（30,456 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,369 |
-| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 3,326 |
-| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,615 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,372 |
+| PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 2 | 3,384 |
+| 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,646 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 262 |
 | 内核侧 | `rw-driver.ko` / `brk-driver.ko` | C | Android kernel | 39 | 9,792 |
 
@@ -46,13 +46,13 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（13 文件 / 4,369 行）
+### PC 侧 `server/`（13 文件 / 4,372 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
 | `session.cpp` | 1565 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
 | `device/agent_client.cpp` | 809 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
-| `mcp/schema.cpp` | 701 | 工具 schema，与 handler 的单一对齐点 |
+| `mcp/schema.cpp` | 704 | 工具 schema，与 handler 的单一对齐点 |
 | `main.cpp` | 259 | 入口、配置校验、stdio/HTTP 双传输 |
 | `annotations.cpp` | 181 | 标注库（纯本地，不经设备） |
 | `shared_ctx.h` | 174 | UI ↔ AI 共享上下文的文件通道（header-only） |
@@ -60,7 +60,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `net_guard.h` | 147 | 监听地址白名单（header-only，可单测） |
 | 头文件 5 个 | 360 | `session.h` / `agent_client.h` / `annotations.h` / `protocol.h` / `schema.h` |
 
-### 设备侧 `agentd/`（32 文件 / 12,615 行）
+### 设备侧 `agentd/`（32 文件 / 12,646 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
@@ -68,7 +68,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | `driver.c` | 1,168 | 唯一内核通道：节点发现与类型校验、33B 头、匿名 fd、hwbp、触摸、自检 |
 | `cmd_analyze.c` | 839 | disasm / watch / aob_resolve / module_base / calc_offset / pointer_* |
 | `main.c` | 908 | dispatch（四道闸门）+ 连接生命周期 + 参数解析 |
-| `cmd_search.c` | 861 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
+| `cmd_search.c` | 892 | 搜索域 handler + 结果集 save/load/refresh + 过滤 |
 | `cmd_mem.c` | 755 | 读写 / 冻结 / 暂停恢复 / dump-restore 的 handler 薄壳 |
 | `watch.c` | 576 | 硬件断点监视（perf_event 路径 + ptrace 兜底）+ 命中 enrich |
 | `dump.c` | 546 | 区域快照纯函数层：32B 头、流式 FNV、分块循环、diff 状态机 |
