@@ -200,7 +200,7 @@ UI 用 `anchor − 模块列表里的模块基址` 重算，拿不到基址的�
 
 **整型读值一律以 `value_hex` 为准，这是三处共用的口径**：`memko_read` 对
 byte/word/dword/qword 会额外给 `value_hex`（`agentd/cmd_mem.c`），因为 `value` 走 JSON
-double，`0xFFFFFFFFFFFFFFF0` 会回成 `18446744073709552000`。`ol_read_one` 打日志、
+double，`0xFFFFFFFFFFFFFFF0` 会回成 `18446744073709552000`。`do_read_one` 打日志、
 `track_read_one` 填值、`resolve_addr_expr` 取指针，走同一个判断。曾经有一版注释断言
 "`memko_read` 没有 `value_hex`"，照此只取 `value`——那句是错的，会把 qword 大值显示歪。
 
