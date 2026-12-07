@@ -10,11 +10,11 @@
 PC 上的 MCP 服务器 + 安卓 root 端 agentd + 两个内核模块，让 AI agent 通过标准 MCP
 读写游戏进程内存。**只走 KO 通道**：没有用户态回退，没有 KPM，没有 hook 链路。
 
-## 2. 进程边界与代码量（32,309 行，不含测试与第三方）
+## 2. 进程边界与代码量（32,298 行，不含测试与第三方）
 
 | 层 | 产物 | 语言 | 位置 | 文件 | 行数 |
 |---|---|---|---:|---:|---:|
-| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,372 |
+| PC 侧 | `memko-mcp.exe` | C++17 | Windows | 13 | 4,361 |
 | PC 界面 | `memko-ui.exe` | C++17 + imgui | Windows | 22 | 4,768 |
 | 设备侧 | `memko-agentd` | C（NDK arm64） | Android root | 32 | 12,646 |
 | 协议 | `wire_protocol.h` | 纯 C | 双端共用 | 1 | 262 |
@@ -46,11 +46,11 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 
 ## 4. 模块职责
 
-### PC 侧 `server/`（13 文件 / 4,372 行）
+### PC 侧 `server/`（13 文件 / 4,361 行）
 
 | 文件 | 行数 | 职责 |
 |---|---:|---|
-| `session.cpp` | 1565 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
+| `session.cpp` | 1554 | 全部工具 handler（表驱动 `TOOLS[]`）+ 参数规范化 + `save_to` 落盘收敛 |
 | `device/agent_client.cpp` | 809 | 帧收发、七态失败语义、截止时间、分片重组、adb forward |
 | `mcp/schema.cpp` | 704 | 工具 schema，与 handler 的单一对齐点 |
 | `main.cpp` | 259 | 入口、配置校验、stdio/HTTP 双传输 |
@@ -218,7 +218,7 @@ MCP client ──JSON-RPC──▶ memko-mcp ──20B 头 + JSON──▶ adb f
 | PC 编译 | ✅ | `scripts\build_pc.bat` |
 | agentd 编译 | ✅ | `scripts\build_ndk.bat`（NDK r30 + capstone 5.0.1，`-Wall` 零告警） |
 | KO 编译 | ✅ | `scripts\build_ko.bat all`（WSL + 设备 config + 16 项布局 assert） |
-| PC 单测 | ✅ | `tests\unit\run_tests.bat`，22 个源 / 5,122 行 |
+| PC 单测 | ✅ | `tests\unit\run_tests.bat`，22 个源 / 5,165 行 |
 | 结构护栏 | ✅ | 20 道，挂在 `run_tests.bat`，任一失败即退出 |
 | 快速预检 | ✅ | `scripts\check_fast.ps1`：秒级复跑上面那批 Python 护栏（不编译 C），清单与 `run_tests.bat` 强制同步；`-FixDocs` 机械对齐 PROJECT_MAP 数字并复核 |
 | 单测单跑 | ✅ | `scripts\run_one_test.ps1 <测试名>`：gcc 命令从 `run_tests.bat` 解析（flags 不漂移），退出码按 32 位解码，`-Diagnose` 以 `-g -O0` 重编译并给 gdb 回溯 |
